@@ -1,0 +1,43 @@
+# Runbook — deploy, secrets, rollback, kill switch
+
+## Build (reproducible)
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck && pnpm test:all
+pnpm build            # -> dist/worker.js, dist/deploy/manifest.json (gitSha, bundleSha256, chunk hashes, bindings)
+pnpm scan:secrets     # tree + full git history + dist/ ; must report 0 findings
+```
+
+## Deploy
+Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean commit (`manifest.dirty === false`).
+
+1. **Wrangler** (any machine with a Cloudflare API token): `cd apps/worker && npx wrangler deploy --var BUILD_SHA:$(git rev-parse HEAD) --var SENTINEL_LIVE_ENABLED:true`.
+2. **Hash-verified chunk upload** (used from the build session, which has no Cloudflare token but has the owner-authorized Cloudflare
+   MCP connection): every 20,000-character chunk of `dist/worker.js` is written to the KV namespace `meku-sentinel-deploy-staging` only
+   after its SHA-256 matches the manifest; a final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
+   manifest's bindings (`SENTINEL_CORE` Durable Object with SQLite migration `v1`, `AI`, plain-text vars incl. `BUILD_SHA`).
+   The workers.dev route is then enabled for `meku-sentinel` only. No other Worker, route, zone or DNS record is touched.
+
+Secrets (set by the owner; never by the build agent, never in git):
+| Secret | Required | Notes |
+|---|---|---|
+| `COINGECKO_API_KEY` | for live market data | Cloudflare dashboard → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → Add → type Secret. Or `npx wrangler secret put COINGECKO_API_KEY`. |
+| `SENTINEL_ADMIN_TOKEN` | optional | ≥24 random chars; enables `POST /api/v1/admin/kill-switch`. |
+| `SENTINEL_SIGNING_KEY` | optional | private Ed25519 JWK for the live issuer; if unset the Durable Object generates and stores its own key. |
+
+## Verify after deploy
+`GET /api/v1/health` → `buildSha` equals the deployed commit; providers OK; `GET /.well-known/sentinel-keys.json`; run the Developers
+screen self-check; record results in docs/EVIDENCE_LEDGER.md.
+
+## Kill switch / disable
+- Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.
+- With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes current watch receipts.
+
+## Rollback
+Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).
+On rollback: receipts already issued expire within ≤30 s by construction; active watches resume on the next alarm and re-check before any
+favorable result. Durable Object storage is preserved across versions (schema migrations are additive only).
+
+## Access end
+CoinGecko Analyst access ends 2026-12-31T23:59:59Z (`SENTINEL_ACCESS_ENDS_AT`). After that, CoinGecko calls stop and every assessment
+is REVIEW with `PROVIDER_ACCESS_ENDED`. No plan purchase or renewal happens automatically.
