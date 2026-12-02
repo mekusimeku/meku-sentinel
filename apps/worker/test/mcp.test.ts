@@ -1,0 +1,592 @@
+/**
+ * UNIT tests (environment: in-process, Web Request/Response only, synthetic fake SentinelService; no network).
+ * Covers the hand-rolled MCP Streamable HTTP handler: transport validation, lifecycle/version negotiation
+ * (legacy 2025-03-26/2025-06-18/2025-11-25 and modern 2026-07-28), tools/list shapes, every tool, auth, errors.
+ */
+import { ApiError, type SignedReceipt } from '@sentinel/contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { createMcpHttpHandler, SERVER_INSTRUCTIONS, type McpHandlerOptions } from '../src/mcp/handler';
+import { PROVENANCE_NOTE } from '../src/mcp/tools';
+import { createFakeService, fakeAuthenticate, FAKE_TOKENS, HOSTILE_NAME, MINT_ALLOW, MINT_REVIEW, type FakeService } from './mcp-fake-service';
+
+const URL_ = 'https://sentinel.example.test/mcp';
+const ORIGIN = 'https://sentinel.example.test';
+const TOOL_NAMES = ['sentinel_assess', 'sentinel_get_assessment', 'sentinel_watch_start', 'sentinel_watch_status', 'sentinel_watch_stop', 'sentinel_receipt_verify'];
+const ENVELOPE = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': {},
+  'io.modelcontextprotocol/clientInfo': { name: 'unit', version: '1.0.0' },
+};
+
+type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+function setup(over: Partial<McpHandlerOptions> & { noVerifier?: boolean } = {}) {
+  const svc = createFakeService();
+  const auth = vi.fn(fakeAuthenticate);
+  const { noVerifier, ...o } = over;
+  const handler = createMcpHttpHandler(svc, auth, {
+    serverName: 'meku-sentinel',
+    serverVersion: '1.0.0-test',
+    allowedOrigins: [ORIGIN],
+    maxBodyBytes: 32 * 1024,
+    ...(noVerifier ? {} : { verifyReceipt: svc.verify }),
+    ...o,
+  });
+  return { svc, auth, handler };
+}
+
+interface Opts {
+  headers?: Record<string, string>;
+  token?: string | null;
+  version?: string | null;
+  method?: string;
+  raw?: string;
+}
+
+async function post(handler: (r: Request) => Promise<Response>, body: unknown, o: Opts = {}) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+  if (o.version !== null) headers['mcp-protocol-version'] = o.version ?? '2025-11-25';
+  if (o.token !== null && o.token !== undefined) headers.authorization = `Bearer ${o.token}`;
+  Object.assign(headers, o.headers);
+  for (const [k, v] of Object.entries(headers)) if (v === '') delete headers[k];
+  const res = await handler(new Request(URL_, { method: o.method ?? 'POST', headers, body: o.raw ?? JSON.stringify(body) }));
+  const text = await res.text();
+  let json: J | null = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { res, status: res.status, text, json: json as J };
+}
+
+const call = (name: string, args: unknown, id: number | string = 7) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+const intent = (over: J = {}) => ({ chain: 'solana', mint: MINT_ALLOW, side: 'ACQUIRE', usdNotional: '100', policyId: 'demo-conservative-v1', requestId: 'req-unit-0001', ...over });
+const alice = { token: FAKE_TOKENS.alice };
+const bob = { token: FAKE_TOKENS.bob };
+
+describe('transport validation', () => {
+  it('GET and DELETE answer 405 with Allow: POST and no session header', async () => {
+    const { handler } = setup();
+    for (const method of ['GET', 'DELETE', 'PUT']) {
+      const res = await handler(new Request(URL_, { method, headers: { accept: 'text/event-stream' } }));
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe('POST');
+      expect(res.headers.get('mcp-session-id')).toBeNull();
+    }
+    const head = await handler(new Request(URL_, { method: 'HEAD' }));
+    expect(head.status).toBe(405);
+  });
+
+  it('rejects a disallowed or malformed Origin with 403 and accepts the allowed one', async () => {
+    const { handler } = setup();
+    for (const origin of ['https://evil.example', 'null', 'not a url', 'http://sentinel.example.test']) {
+      const r = await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { origin } });
+      expect(r.status).toBe(403);
+      expect(r.json.id).toBeNull();
+      expect(r.json.error.code).toBe(-32600);
+    }
+    const ok = await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { origin: 'HTTPS://Sentinel.Example.Test' } });
+    expect(ok.status).toBe(200);
+    expect(ok.json.result).toEqual({});
+  });
+
+  it('requires Content-Type application/json (415) and an Accept that allows JSON (406)', async () => {
+    const { handler } = setup();
+    expect((await post(handler, {}, { headers: { 'content-type': 'text/plain' } })).status).toBe(415);
+    expect((await post(handler, {}, { headers: { 'content-type': 'application/json; charset=latin1' } })).status).toBe(415);
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { 'content-type': 'Application/JSON; charset=UTF-8' } })).status).toBe(200);
+    expect((await post(handler, {}, { headers: { accept: 'text/html' } })).status).toBe(406);
+    expect((await post(handler, {}, { headers: { accept: 'application/json;q=0' } })).status).toBe(406);
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { accept: '*/*' } })).status).toBe(200);
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { accept: '' } })).status).toBe(200);
+  });
+
+  it('caps the body size (413) with and without Content-Length', async () => {
+    const { handler } = setup({ maxBodyBytes: 1024 });
+    const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(2000) } });
+    expect((await post(handler, null, { raw: big })).status).toBe(413);
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(big));
+        c.close();
+      },
+    });
+    const res = await handler(new Request(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: stream, duplex: 'half' } as RequestInit));
+    expect(res.status).toBe(413);
+  });
+
+  it('maps bad JSON / bad UTF-8 to -32700 and malformed envelopes to -32600', async () => {
+    const { handler } = setup();
+    const bad = await post(handler, null, { raw: '{"jsonrpc": "2.0", "id": 1,' });
+    expect(bad.status).toBe(400);
+    expect(bad.json).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    const res = await handler(new Request(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: new Uint8Array([0x7b, 0xff, 0x7d]) }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as J).error.code).toBe(-32700);
+    for (const m of [{ jsonrpc: '1.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', id: null, method: 'ping' }, { jsonrpc: '2.0', id: 1.5, method: 'ping' }, 42, { jsonrpc: '2.0', id: 1 }]) {
+      const r = await post(handler, m);
+      expect(r.status).toBe(400);
+      expect(r.json.error.code).toBe(-32600);
+    }
+  });
+
+  it('accepts notifications and posted responses with 202 and no body', async () => {
+    const { handler, auth } = setup();
+    for (const m of [{ jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }, { jsonrpc: '2.0', id: 9, result: {} }]) {
+      const r = await post(handler, m);
+      expect(r.status).toBe(202);
+      expect(r.text).toBe('');
+    }
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unsupported MCP-Protocol-Version header with 400 / -32022 listing supported versions', async () => {
+    const { handler } = setup();
+    const r = await post(handler, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, { version: '2024-01-01' });
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe(-32022);
+    expect(r.json.error.data.supported).toEqual(['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
+    expect(r.json.id).toBe(3);
+  });
+
+  it('never leaks internals when the handler itself fails', async () => {
+    const { handler } = setup();
+    const req = new Request(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    Object.defineProperty(req, 'body', { get: () => { throw new Error('secret internal detail'); } });
+    const res = await handler(req);
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain('secret');
+  });
+});
+
+describe('lifecycle and version negotiation (legacy era)', () => {
+  it.each([
+    ['2025-11-25', '2025-11-25'],
+    ['2025-06-18', '2025-06-18'],
+    ['2025-03-26', '2025-03-26'],
+    ['2024-11-05', '2025-11-25'],
+    ['1999-01-01', '2025-11-25'],
+  ])('initialize %s -> %s', async (requested, expected) => {
+    const { handler, auth } = setup();
+    const r = await post(handler, { jsonrpc: '2.0', id: 'init-1', method: 'initialize', params: { protocolVersion: requested, capabilities: {}, clientInfo: { name: 't', version: '1' } } }, { version: null });
+    expect(r.status).toBe(200);
+    expect(r.res.headers.get('content-type')).toBe('application/json');
+    expect(r.res.headers.get('mcp-session-id')).toBeNull();
+    expect(r.json.id).toBe('init-1');
+    expect(r.json.result.protocolVersion).toBe(expected);
+    expect(r.json.result.capabilities).toEqual({ tools: { listChanged: false } });
+    expect(r.json.result.serverInfo.name).toBe('meku-sentinel');
+    expect(r.json.result.serverInfo.version).toBe('1.0.0-test');
+    expect(r.json.result.serverInfo.title === undefined).toBe(expected === '2025-03-26');
+    expect(r.json.result.instructions).toBe(SERVER_INSTRUCTIONS);
+    expect(r.json.result.instructions).toMatch(/never trades/);
+    expect(r.json.result.instructions).toMatch(/HYPOTHETICAL/);
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it('initialize without protocolVersion is invalid params', async () => {
+    const { handler } = setup();
+    const r = await post(handler, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    expect(r.json.error.code).toBe(-32602);
+  });
+
+  it('ping works and unknown methods are -32601 in-band', async () => {
+    const { handler } = setup();
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, method: 'ping' })).json.result).toEqual({});
+    const r = await post(handler, { jsonrpc: '2.0', id: 2, method: 'resources/list' });
+    expect(r.status).toBe(200);
+    expect(r.json.error.code).toBe(-32601);
+    const d = await post(handler, { jsonrpc: '2.0', id: 3, method: 'server/discover' }); // no envelope => legacy => not a legacy method
+    expect(d.json.error.code).toBe(-32601);
+  });
+});
+
+describe('tools/list', () => {
+  it('lists exactly the six tools with strict input schemas, output schemas and correct annotations', async () => {
+    const { handler, auth } = setup();
+    const r = await post(handler, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(r.status).toBe(200);
+    expect(auth).not.toHaveBeenCalled();
+    const tools = r.json.result.tools as J[];
+    expect(tools.map((t) => t.name)).toEqual(TOOL_NAMES);
+    for (const t of tools) {
+      expect(t.name).toMatch(/^[A-Za-z0-9_.-]{1,128}$/);
+      expect(typeof t.title).toBe('string');
+      expect(t.description.length).toBeGreaterThan(40);
+      expect(t.inputSchema.type).toBe('object');
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.outputSchema.type).toBe('object');
+      expect(Array.isArray(t.outputSchema.required)).toBe(true);
+      for (const k of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) expect(typeof t.annotations[k]).toBe('boolean');
+      expect(t.annotations.title).toBe(t.title);
+      expect(t.name).not.toMatch(/trade|swap|sign|transfer|send|wallet|buy|sell|execute|withdraw|key/i);
+      expect(JSON.stringify(t)).not.toMatch(/sendTransaction|privateKey|secret/i);
+    }
+    const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
+    expect(by.sentinel_watch_stop).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
+    expect(by.sentinel_assess).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+    expect(by.sentinel_watch_start).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
+    for (const n of ['sentinel_get_assessment', 'sentinel_watch_status', 'sentinel_receipt_verify']) expect(by[n]).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+    const intentSchema = tools[0]!.inputSchema.properties.intent;
+    expect(intentSchema.additionalProperties).toBe(false);
+    expect(intentSchema.required).toEqual(['chain', 'mint', 'side', 'usdNotional', 'policyId', 'requestId']);
+    expect(tools[5]!.inputSchema.properties.intent.required).toEqual(['chain', 'mint', 'side', 'usdNotional', 'policyId']);
+    expect(tools[5]!.inputSchema.properties.receipt.properties.payload.additionalProperties).toBe(false);
+  });
+
+  it('2025-03-26 (header absent) omits outputSchema and top-level title', async () => {
+    const { handler } = setup();
+    const r = await post(handler, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { version: null });
+    for (const t of r.json.result.tools as J[]) {
+      expect(t.outputSchema).toBeUndefined();
+      expect(t.title).toBeUndefined();
+      expect(t.annotations.title).toBeTruthy();
+    }
+  });
+
+  it('rejects an unknown cursor', async () => {
+    const { handler } = setup();
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { cursor: 'abc' } })).json.error.code).toBe(-32602);
+  });
+});
+
+describe('auth', () => {
+  it('tools/call without a token -> HTTP 401, WWW-Authenticate Bearer, JSON-RPC error with id', async () => {
+    const { handler, svc } = setup();
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }, 'a1'));
+    expect(r.status).toBe(401);
+    expect(r.res.headers.get('www-authenticate')).toBe('Bearer realm="sentinel"');
+    expect(r.json.id).toBe('a1');
+    expect(r.json.error.code).toBe(-31401);
+    expect(svc.calls).toEqual([]);
+  });
+
+  it('invalid token -> 401 with error="invalid_token"; unknown tools also require auth first', async () => {
+    const { handler, svc } = setup();
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }), { token: 'tok_nobody_000000000000' });
+    expect(r.status).toBe(401);
+    expect(r.res.headers.get('www-authenticate')).toBe('Bearer realm="sentinel", error="invalid_token"');
+    expect((await post(handler, call('no_such_tool', {}))).status).toBe(401);
+    expect(svc.calls).toEqual([]);
+  });
+
+  it('an authenticate() failure is treated as unauthenticated (fail closed)', async () => {
+    const svc = createFakeService();
+    const handler = createMcpHttpHandler(svc, async () => { throw new Error('kv down'); }, { serverName: 's', serverVersion: '1', allowedOrigins: [], maxBodyBytes: 32768 });
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }), alice);
+    expect(r.status).toBe(401);
+    expect(r.text).not.toContain('kv down');
+  });
+});
+
+describe('tools/call', () => {
+  it('sentinel_assess returns structuredContent + one text summary with decision, receipt id and provenance', async () => {
+    const { handler, svc } = setup();
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }), alice);
+    expect(r.status).toBe(200);
+    const res = r.json.result;
+    expect(res.isError).toBeUndefined();
+    expect(res.content).toHaveLength(1);
+    const a = res.structuredContent.assessment;
+    expect(a.decision).toBe('ALLOW');
+    const text: string = res.content[0].text;
+    expect(text).toContain('ALLOW');
+    expect(text).toContain(a.receipt.payload.receiptId);
+    expect(text).toContain(PROVENANCE_NOTE);
+    expect(text).toContain('never trades');
+    expect(text).not.toContain(HOSTILE_NAME);
+    expect(res.structuredContent.provenance).toMatchObject({ note: PROVENANCE_NOTE, environment: 'live', factSources: { CG_REST: 2, SOLANA_RPC: 1, REPLAY_FIXTURE: 0 } });
+    expect(Object.keys(res.structuredContent).sort()).toEqual(['assessment', 'provenance']);
+    expect(svc.calls).toEqual(['assess:sess-alice']);
+    // idempotent replay
+    const again = await post(handler, call('sentinel_assess', { intent: intent() }), alice);
+    expect(again.json.result.structuredContent.assessment.assessmentId).toBe(a.assessmentId);
+    expect(again.json.result.content[0].text).toContain('Idempotent replay');
+  });
+
+  it('REVIEW and BLOCK decisions are passed through unchanged', async () => {
+    const { handler } = setup();
+    const rv = await post(handler, call('sentinel_assess', { intent: intent({ mint: MINT_REVIEW, requestId: 'req-review-01' }) }), alice);
+    expect(rv.json.result.structuredContent.assessment.decision).toBe('REVIEW');
+    expect(rv.json.result.content[0].text).toContain('PRICE_STALE');
+    const bl = await post(handler, call('sentinel_assess', { intent: intent({ usdNotional: '1000', requestId: 'req-block-01' }) }), alice);
+    expect(bl.json.result.structuredContent.assessment.decision).toBe('BLOCK');
+    expect(bl.json.result.isError).toBeUndefined();
+  });
+
+  it('invalid arguments are tool execution errors (isError) without reaching the service', async () => {
+    const { handler, svc } = setup();
+    const cases: unknown[] = [
+      {},
+      { intent: intent({ mint: 'not-a-mint' }) },
+      { intent: intent({ usdNotional: '1e9' }) },
+      { intent: intent({ side: 'SELL' }) },
+      { intent: intent({ extra: 1 }) },
+      { intent: intent(), extra: true },
+    ];
+    for (const args of cases) {
+      const r = await post(handler, call('sentinel_assess', args), alice);
+      expect(r.status).toBe(200);
+      expect(r.json.result.isError).toBe(true);
+      expect(r.json.result.structuredContent.error.code).toBe('INVALID_REQUEST');
+      expect(r.json.result.structuredContent.error.retryable).toBe(false);
+      expect(r.json.result.content[0].text).toMatch(/^SENTINEL error INVALID_REQUEST/);
+    }
+    expect(svc.calls).toEqual([]);
+  });
+
+  it('maps ApiError codes to structured tool errors and hides unknown errors', async () => {
+    const { handler, svc } = setup();
+    svc.failNext(new ApiError('RATE_LIMITED', 'too many assessments', 30));
+    const rl = await post(handler, call('sentinel_assess', { intent: intent() }), alice);
+    expect(rl.json.result.isError).toBe(true);
+    expect(rl.json.result.structuredContent.error).toMatchObject({ code: 'RATE_LIMITED', retryable: true, retryAfterSec: 30 });
+    svc.failNext(new ApiError('KILL_SWITCH', 'kill switch active'));
+    expect((await post(handler, call('sentinel_assess', { intent: intent() }), alice)).json.result.structuredContent.error.code).toBe('KILL_SWITCH');
+    const boom = new Error('db password=hunter2');
+    boom.stack = 'at secret.ts:1';
+    svc.failNext(boom);
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }), alice);
+    expect(r.json.result.structuredContent.error).toMatchObject({ code: 'INTERNAL', message: 'Internal error' });
+    expect(r.text).not.toMatch(/hunter2|secret\.ts/);
+  });
+
+  it('sentinel_get_assessment is owner-scoped: cross-owner access maps to NOT_FOUND', async () => {
+    const { handler } = setup();
+    const a = (await post(handler, call('sentinel_assess', { intent: intent() }), alice)).json.result.structuredContent.assessment;
+    const own = await post(handler, call('sentinel_get_assessment', { assessmentId: a.assessmentId }), alice);
+    expect(own.json.result.structuredContent.assessment.assessmentId).toBe(a.assessmentId);
+    const other = await post(handler, call('sentinel_get_assessment', { assessmentId: a.assessmentId }), bob);
+    expect(other.json.result.isError).toBe(true);
+    expect(other.json.result.structuredContent.error.code).toBe('NOT_FOUND');
+    expect(other.text).not.toContain(a.receipt.payload.receiptId);
+    const badId = await post(handler, call('sentinel_get_assessment', { assessmentId: '../../etc' }), alice);
+    expect(badId.json.result.structuredContent.error.code).toBe('INVALID_REQUEST');
+  });
+
+  it('watch lifecycle: start, status, stop (idempotent), cross-owner NOT_FOUND, quota error', async () => {
+    const { handler } = setup();
+    const st = await post(handler, call('sentinel_watch_start', { intent: intent(), durationSec: 120 }), alice);
+    const sc = st.json.result.structuredContent;
+    expect(sc.watch.lifecycle).toBe('ACTIVE');
+    expect(sc.assessment.subject.watchId).toBe(sc.watch.watchId);
+    expect(st.json.result.content[0].text).toContain(sc.watch.watchId);
+    const watchId = sc.watch.watchId;
+    const status = await post(handler, call('sentinel_watch_status', { watchId }), alice);
+    expect(status.json.result.structuredContent.currentReceipt.payload.receiptId).toBe(sc.watch.currentReceiptId);
+    expect(status.json.result.structuredContent.events.map((e: J) => e.type)).toEqual(['WATCH_STARTED', 'ASSESSMENT_ISSUED']);
+    expect((await post(handler, call('sentinel_watch_status', { watchId }), bob)).json.result.structuredContent.error.code).toBe('NOT_FOUND');
+    expect((await post(handler, call('sentinel_watch_stop', { watchId }), bob)).json.result.structuredContent.error.code).toBe('NOT_FOUND');
+    const stop = await post(handler, call('sentinel_watch_stop', { watchId }), alice);
+    expect(stop.json.result.structuredContent.watch.lifecycle).toBe('STOPPED');
+    const stop2 = await post(handler, call('sentinel_watch_stop', { watchId }), alice);
+    expect(stop2.json.result.structuredContent.watch.lifecycle).toBe('STOPPED');
+    const after = await post(handler, call('sentinel_watch_status', { watchId }), alice);
+    expect(after.json.result.structuredContent.currentReceipt).toBeNull();
+    expect(after.json.result.content[0].text).toContain('WATCH_STOPPED');
+    for (const d of [59, 3601, 1.5, '120']) {
+      const r = await post(handler, call('sentinel_watch_start', { intent: intent(), durationSec: d }), alice);
+      expect(r.json.result.structuredContent.error.code).toBe('INVALID_REQUEST');
+    }
+    await post(handler, call('sentinel_watch_start', { intent: intent({ requestId: 'req-w-0002' }) }), alice);
+    await post(handler, call('sentinel_watch_start', { intent: intent({ requestId: 'req-w-0003' }) }), alice);
+    const q = await post(handler, call('sentinel_watch_start', { intent: intent({ requestId: 'req-w-0004' }) }), alice);
+    expect(q.json.result.structuredContent.error).toMatchObject({ code: 'QUOTA_EXCEEDED', retryable: true, retryAfterSec: 60 });
+  });
+
+  it('sentinel_receipt_verify: proceed for a current ALLOW; refuses tampered, mismatched, revoked, malformed', async () => {
+    const { handler } = setup();
+    const st = (await post(handler, call('sentinel_watch_start', { intent: intent() }), alice)).json.result.structuredContent;
+    const receipt: SignedReceipt = st.assessment.receipt;
+    const { requestId: _drop, ...expected } = intent();
+    const ok = await post(handler, call('sentinel_receipt_verify', { receipt, intent: expected }), alice);
+    expect(ok.json.result.structuredContent).toMatchObject({ proceed: true, refusals: [], receiptId: receipt.payload.receiptId, decision: 'ALLOW' });
+    expect(ok.json.result.content[0].text).toMatch(/^Receipt verification: PROCEED/);
+    const tampered = { ...receipt, payload: { ...receipt.payload, decision: 'ALLOW', revision: 9 } };
+    const t = await post(handler, call('sentinel_receipt_verify', { receipt: tampered, intent: expected }), alice);
+    expect(t.json.result.structuredContent.proceed).toBe(false);
+    expect(t.json.result.structuredContent.refusals).toContain('BAD_SIGNATURE');
+    const mm = await post(handler, call('sentinel_receipt_verify', { receipt, intent: { ...expected, usdNotional: '101' } }), alice);
+    expect(mm.json.result.structuredContent.refusals).toContain('INTENT_MISMATCH');
+    await post(handler, call('sentinel_watch_stop', { watchId: st.watch.watchId }), alice);
+    const rv = await post(handler, call('sentinel_receipt_verify', { receipt, intent: expected }), alice);
+    expect(rv.json.result.structuredContent).toMatchObject({ proceed: false, refusals: ['STATUS_NOT_CURRENT'] });
+    expect(rv.json.result.content[0].text).toMatch(/^Receipt verification: REFUSE/);
+    const bad = await post(handler, call('sentinel_receipt_verify', { receipt: { payload: {}, signature: 'x' }, intent: expected }), alice);
+    expect(bad.json.result.structuredContent).toMatchObject({ proceed: false, refusals: ['SCHEMA'] });
+    const noIntent = await post(handler, call('sentinel_receipt_verify', { receipt }), alice);
+    expect(noIntent.json.result.structuredContent.error.code).toBe('INVALID_REQUEST');
+  });
+
+  it('sentinel_receipt_verify fails closed when no verifier is wired or the verifier throws', async () => {
+    const { handler } = setup({ noVerifier: true });
+    const a = (await post(handler, call('sentinel_assess', { intent: intent() }), alice)).json.result.structuredContent.assessment;
+    const { requestId: _d, ...expected } = intent();
+    const r = await post(handler, call('sentinel_receipt_verify', { receipt: a.receipt, intent: expected }), alice);
+    expect(r.json.result.isError).toBe(true);
+    expect(r.json.result.structuredContent.error.code).toBe('PROVIDER_UNAVAILABLE');
+    const thrower = setup({ verifyReceipt: async () => { throw new Error('network'); } });
+    const a2 = (await post(thrower.handler, call('sentinel_assess', { intent: intent() }), alice)).json.result.structuredContent.assessment;
+    const r2 = await post(thrower.handler, call('sentinel_receipt_verify', { receipt: a2.receipt, intent: expected }), alice);
+    expect(r2.json.result.isError).toBe(true);
+    expect(r2.json.result.content[0].text).toMatch(/do not act/);
+    const liar = setup({ verifyReceipt: async () => ({ proceed: true, refusals: ['EXPIRED'] }) });
+    const a3 = (await post(liar.handler, call('sentinel_assess', { intent: intent() }), alice)).json.result.structuredContent.assessment;
+    const r3 = await post(liar.handler, call('sentinel_receipt_verify', { receipt: a3.receipt, intent: expected }), alice);
+    expect(r3.json.result.structuredContent).toMatchObject({ proceed: false, refusals: ['EXPIRED'] });
+  });
+
+  it('unknown tool, oversized arguments and non-object arguments are protocol errors (-32602)', async () => {
+    const { handler, svc } = setup();
+    const u = await post(handler, call('sentinel_execute_trade', {}), alice);
+    expect(u.status).toBe(200);
+    expect(u.json.error).toMatchObject({ code: -32602, message: 'Unknown tool: sentinel_execute_trade' });
+    const weird = await post(handler, call('<script>', {}), alice);
+    expect(weird.json.error.message).toBe('Unknown tool');
+    const big = await post(handler, call('sentinel_assess', { intent: intent(), pad: 'x'.repeat(8200) }), alice);
+    expect(big.json.error.code).toBe(-32602);
+    expect(big.json.error.message).toMatch(/8192 bytes/);
+    const arr = await post(handler, call('sentinel_assess', [1, 2]), alice);
+    expect(arr.json.error.code).toBe(-32602);
+    const noName = await post(handler, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} }, alice);
+    expect(noName.json.error.code).toBe(-32602);
+    expect(svc.calls).toEqual([]);
+  });
+
+  it('2025-03-26 results carry the JSON as a second text item instead of structuredContent', async () => {
+    const { handler } = setup();
+    const r = await post(handler, call('sentinel_assess', { intent: intent() }), { ...alice, version: null });
+    expect(r.json.result.structuredContent).toBeUndefined();
+    expect(r.json.result.content).toHaveLength(2);
+    expect(JSON.parse(r.json.result.content[1].text).assessment.decision).toBe('ALLOW');
+  });
+});
+
+describe('JSON-RPC batching (2025-03-26 only)', () => {
+  it('processes a batch when no version header is sent (2025-03-26)', async () => {
+    const { handler } = setup();
+    const r = await post(
+      handler,
+      [{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { jsonrpc: '2.0', id: 3, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, 'junk'],
+      { version: null },
+    );
+    expect(r.status).toBe(200);
+    expect(r.json.map((x: J) => x.id)).toEqual([1, 2, 3, null]);
+    expect(r.json[2].error.code).toBe(-32600);
+    expect(r.json[3].error.code).toBe(-32600);
+    const n = await post(handler, [{ jsonrpc: '2.0', method: 'notifications/initialized' }], { version: '2025-03-26' });
+    expect(n.status).toBe(202);
+  });
+
+  it('batch tools/call without auth yields 401 with WWW-Authenticate', async () => {
+    const { handler } = setup();
+    const r = await post(handler, [call('sentinel_assess', { intent: intent() }, 1), { jsonrpc: '2.0', id: 2, method: 'ping' }], { version: null });
+    expect(r.status).toBe(401);
+    expect(r.res.headers.get('www-authenticate')).toContain('Bearer');
+    expect(r.json[0].error.code).toBe(-31401);
+    expect(r.json[1].result).toEqual({});
+  });
+
+  it('rejects batches for 2025-06-18+, empty and oversized batches', async () => {
+    const { handler } = setup();
+    for (const v of ['2025-06-18', '2025-11-25', '2026-07-28']) {
+      const r = await post(handler, [{ jsonrpc: '2.0', id: 1, method: 'ping' }], { version: v });
+      expect(r.status).toBe(400);
+      expect(r.json.error.code).toBe(-32600);
+    }
+    expect((await post(handler, [], { version: null })).status).toBe(400);
+    expect((await post(handler, Array.from({ length: 9 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })), { version: null })).status).toBe(400);
+    const modernInBatch = await post(handler, [{ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: ENVELOPE } }], { version: null });
+    expect(modernInBatch.status).toBe(400);
+  });
+});
+
+describe('modern era (2026-07-28)', () => {
+  const modern = (method: string, params: J = {}, extra: Record<string, string> = {}) => ({
+    body: { jsonrpc: '2.0', id: 11, method, params: { ...params, _meta: ENVELOPE } },
+    opts: { version: '2026-07-28', headers: { 'mcp-method': method, ...extra } } as Opts,
+  });
+
+  it('server/discover advertises versions, capabilities, cache hints and serverInfo', async () => {
+    const { handler, auth } = setup();
+    const m = modern('server/discover');
+    const r = await post(handler, m.body, m.opts);
+    expect(r.status).toBe(200);
+    expect(r.json.result).toMatchObject({
+      resultType: 'complete',
+      supportedVersions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'],
+      capabilities: { tools: { listChanged: false } },
+      ttlMs: 300000,
+      cacheScope: 'public',
+      _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'meku-sentinel', version: '1.0.0-test' } },
+    });
+    expect(r.json.result.instructions).toBe(SERVER_INSTRUCTIONS);
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it('tools/list and tools/call carry resultType, serverInfo and structured results', async () => {
+    const { handler } = setup();
+    const l = modern('tools/list');
+    const lr = await post(handler, l.body, l.opts);
+    expect(lr.json.result.resultType).toBe('complete');
+    expect(lr.json.result.ttlMs).toBe(300000);
+    expect(lr.json.result.tools.map((t: J) => t.name)).toEqual(TOOL_NAMES);
+    const c = modern('tools/call', { name: 'sentinel_assess', arguments: { intent: intent() } }, { 'mcp-name': 'sentinel_assess' });
+    const cr = await post(handler, c.body, { ...c.opts, ...alice });
+    expect(cr.json.result.resultType).toBe('complete');
+    expect(cr.json.result.structuredContent.assessment.decision).toBe('ALLOW');
+    expect(cr.json.result._meta['io.modelcontextprotocol/serverInfo'].name).toBe('meku-sentinel');
+    const b64 = modern('tools/call', { name: 'sentinel_assess', arguments: { intent: intent() } }, { 'mcp-name': `=?base64?${btoa('sentinel_assess')}?=` });
+    expect((await post(handler, b64.body, { ...b64.opts, ...alice })).json.result.resultType).toBe('complete');
+  });
+
+  it('enforces standard headers and the envelope (-32020 / -32602 / -32022 with HTTP 400)', async () => {
+    const { handler } = setup();
+    const base = modern('tools/call', { name: 'sentinel_assess', arguments: { intent: intent() } }, { 'mcp-name': 'sentinel_assess' });
+    const cases: Array<[J, Opts, number]> = [
+      [base.body, { ...base.opts, headers: { 'mcp-method': 'tools/call' } }, -32020], // missing Mcp-Name
+      [base.body, { ...base.opts, headers: { 'mcp-method': 'tools/call', 'mcp-name': 'sentinel_watch_stop' } }, -32020],
+      [base.body, { ...base.opts, headers: { 'mcp-name': 'sentinel_assess' } }, -32020], // missing Mcp-Method
+      [base.body, { ...base.opts, headers: { 'mcp-method': 'tools/list', 'mcp-name': 'sentinel_assess' } }, -32020],
+      [base.body, { ...base.opts, version: null }, -32020], // envelope without header
+      [base.body, { ...base.opts, version: '2025-11-25' }, -32020], // header/body disagree
+      [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { version: '2026-07-28', headers: { 'mcp-method': 'tools/list' } }, -32602], // header modern, no envelope
+      [{ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } }, { version: '2026-07-28', headers: { 'mcp-method': 'tools/list' } }, -32602],
+      [{ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: { ...ENVELOPE, 'io.modelcontextprotocol/protocolVersion': '2027-01-01' } } }, { version: '2027-01-01', headers: { 'mcp-method': 'tools/list' } }, -32022],
+    ];
+    for (const [body, o, code] of cases) {
+      const r = await post(handler, body, { ...o, ...alice });
+      expect(r.status, JSON.stringify(o)).toBe(400);
+      expect(r.json.error.code).toBe(code);
+    }
+  });
+
+  it('unknown and removed methods (ping) answer 404 / -32601', async () => {
+    const { handler } = setup();
+    for (const method of ['ping', 'resources/list', 'logging/setLevel']) {
+      const m = modern(method);
+      const r = await post(handler, m.body, m.opts);
+      expect(r.status).toBe(404);
+      expect(r.json.error.code).toBe(-32601);
+    }
+  });
+
+  it('subscriptions/listen is acknowledged with an empty filter and closed gracefully over SSE', async () => {
+    const { handler } = setup();
+    const m = modern('subscriptions/listen', { notifications: { toolsListChanged: true } });
+    const r = await post(handler, m.body, m.opts);
+    expect(r.status).toBe(200);
+    expect(r.res.headers.get('content-type')).toBe('text/event-stream');
+    const events = r.text.split('\n\n').filter(Boolean).map((e) => JSON.parse(e.split('\n').find((l) => l.startsWith('data: '))!.slice(6)));
+    expect(events[0]).toMatchObject({ method: 'notifications/subscriptions/acknowledged', params: { notifications: {}, _meta: { 'io.modelcontextprotocol/subscriptionId': 11 } } });
+    expect(events[1]).toMatchObject({ id: 11, result: { resultType: 'complete' } });
+    const noSse = await post(handler, m.body, { ...m.opts, headers: { ...m.opts.headers, accept: 'application/json' } });
+    expect(noSse.status).toBe(406);
+  });
+
+  it('modern clients must not POST responses', async () => {
+    const { handler } = setup();
+    expect((await post(handler, { jsonrpc: '2.0', id: 1, result: {} }, { version: '2026-07-28' })).status).toBe(400);
+  });
+});
