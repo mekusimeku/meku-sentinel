@@ -68,6 +68,10 @@ async function rpc(req) {
   }
 }
 
+// Every Solana RPC host the Worker is configured with (env.ts default primary + wrangler.jsonc SOLANA_RPC_FALLBACK_URLS). Serving
+// only one of them made the others answer 400, which opened the SOLANA_RPC circuit before the served fallback was reached.
+const RPC_HOSTS = new Set(['solana-rpc.publicnode.com', 'solana.api.onfinality.io', 'endpoints.omniatech.io', 'api.mainnet-beta.solana.com']);
+
 export async function outbound(req) {
   const url = new URL(req.url);
   const now = Date.now();
@@ -77,7 +81,7 @@ export async function outbound(req) {
   }
   state.calls.push(`${req.method} ${url.hostname}${url.pathname}`);
   if (url.hostname === 'pro-api.coingecko.com') return coingecko(url, now);
-  if (url.hostname === 'api.mainnet-beta.solana.com') return rpc(req);
+  if (RPC_HOSTS.has(url.hostname)) return rpc(req);
   return new Response('blocked by test outbound (synthetic)', { status: 400 });
 }
 export const FIXTURE = { MINT, POOL1, POOL2 };
