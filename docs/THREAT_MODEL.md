@@ -16,6 +16,8 @@
 | Anonymous unbounded monitoring | Guest sessions (per-IP and global rate limits), 2 watches/session, 10 global, ≤60 min | quota tests |
 | SSRF / arbitrary proxy | Fixed provider hosts and path templates; mint/pool validated base58 before use; redirects refused; bounded body sizes | evidence tests |
 | XSS | UI builds DOM with textContent only; strict CSP (`script-src 'self'`, no inline) | UI tests |
+| Wrong network / lying or degraded RPC endpoint | Each endpoint must return the mainnet genesis hash before any mint data is read from it. Ordered per-method failover (PublicNode → OnFinality → Omnia → Solana Foundation, or a founder-provided keyed RPC first). Supply/decimals are cross-checked against the decoded mint; disagreement → SUPPLY_MISMATCH (REVIEW). Endpoint refusals (403/429) never trip the shared circuit; call records name the endpoint host only. Residual risk: a mainnet endpoint that returns false account data is trusted infrastructure, so operators are reputable named providers | rpc-failover tests; hosted call records |
+| AI provider slow or unavailable | Per-call caps inside one shared deadline; one bounded repair attempt for malformed plans only; the circuit opens after 3 consecutive failures; the deterministic decision always stands and the trace says what happened | planner tests; hosted G16 rows |
 | Replay presented as live | Separate DO/storage/keys/issuer/routes/UI banner; live verifier refuses | environment matrix |
 | Accidental private-code publication | Standalone repo, no imported MEKU code; scan before publication | release checklist |
 
