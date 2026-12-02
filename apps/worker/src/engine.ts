@@ -197,6 +197,7 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
       reasons: result.reasons,
       coverage: result.coverage,
       metrics: result.metrics,
+      capabilities: result.capabilities ?? [],
       evidence: {
         facts,
         digest,
