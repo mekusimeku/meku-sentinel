@@ -2,7 +2,7 @@
   "name": "meku-sentinel",
   "private": true,
   "version": "0.1.0",
-  "description": "MEKU SENTINEL — an evidence-backed, revocable decision firewall for AI agents around Solana long-tail assets.",
+  "description": "MEKU SENTINEL \u2014 an evidence-backed, revocable decision firewall for AI agents around Solana long-tail assets.",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "engines": {
@@ -16,7 +16,9 @@
     "test:all": "vitest run",
     "build": "node scripts/build.mjs",
     "scan:secrets": "node scripts/secret-scan.mjs",
-    "check": "pnpm typecheck && pnpm test:all && pnpm build && pnpm scan:secrets"
+    "check": "pnpm typecheck && pnpm test:all && pnpm test:ui && pnpm build && pnpm scan:secrets",
+    "test:web": "vitest run --project web",
+    "test:ui": "node apps/web/build.mjs --strict-budget && playwright test --config tests/ui/playwright.config.ts --trace off"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261201.1",

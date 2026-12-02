@@ -19,6 +19,7 @@ export default defineConfig({
       { resolve: { alias }, test: { name: 'matrix', environment: 'node', include: ['tests/matrix/**/*.test.ts'] } },
       { resolve: { alias }, test: { name: 'integration', environment: 'node', include: ['apps/worker/test/mcp*.test.ts', 'tests/integration/**/*.test.ts'], testTimeout: 60_000 } },
       './apps/worker/vitest.config.ts',
+      './apps/web/vitest.config.ts',
     ],
   },
 });
