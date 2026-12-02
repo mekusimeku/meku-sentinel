@@ -3,8 +3,9 @@
  * ProviderCallRecords. Staleness is NOT judged here (policy compares observedAt/fetchedAt with its limits).
  *
  * Order: Solana RPC (genesis, account, supply, largest) starts immediately and runs concurrently with the
- * CoinGecko token+top_pools lookup; once a pool is selected, trades(primary), trades(secondary) and
- * OHLCV(primary) run in parallel.
+ * CoinGecko token+top_pools lookup; once a pool is selected (pools.ts: recognized counterpart, traded in the last hour,
+ * greatest reserve), trades(primary), trades(secondary) and OHLCV(primary) run in parallel.
+ * An optional overall deadline (EvidenceDeps.limits.collectionBudgetMs) bounds the whole collection.
  */
 import {
   isSolanaAddress,
@@ -34,9 +35,11 @@ import {
   normalizeTradesResponse,
   OHLCV_MINUTE_LIMIT,
   selectReturn5m,
+  type Return5mSelection,
   type TokenSnapshot,
   type TradeObservation,
 } from './coingecko';
+import { describeExcluded, planPools, type PoolPlan } from './pools';
 import { buildContext, cgGet, type CgGetResult, type EvidenceContext } from './context';
 import {
   EXPLORER_ADDRESS_URL,
@@ -163,15 +166,17 @@ async function tradesFor(ctx: EvidenceContext, mint: string, pool: PoolCandidate
   return fromCg(await cgGet(ctx, CG_ROUTES.trades, url, calls), (d) => normalizeTradesResponse(d, mint, pool));
 }
 
-async function return5mFor(ctx: EvidenceContext, mint: string, pool: PoolCandidate | null, toleranceSec: number, calls: ProviderCallRecord[], absentNote: string): Promise<Outcome<Return5mInput>> {
+async function return5mFor(ctx: EvidenceContext, mint: string, pool: PoolCandidate | null, toleranceSec: number, calls: ProviderCallRecord[], absentNote: string): Promise<Outcome<Return5mSelection>> {
   if (pool === null) return { ok: false, status: 'MISSING', note: absentNote, fetchedAtMs: null };
   const side = pool.orientation === 'BASE' ? 'base' : 'quote';
   const url = ctx.cgBase === null ? null : cgOhlcvUrl(ctx.cgBase, pool.address, 'minute', side, OHLCV_MINUTE_LIMIT);
   const r = fromCg(await cgGet(ctx, CG_ROUTES.ohlcvMinute, url, calls, true), (d) => normalizeOhlcvCandles(d, mint, pool));
   if (!r.ok) return r;
-  const sel = selectReturn5m(r.value, pool.address, toleranceSec);
+  const sel = selectReturn5m(r.value, pool.address, toleranceSec, OHLCV_MINUTE_LIMIT);
   return sel.ok ? { ok: true, value: sel.value, fetchedAtMs: r.fetchedAtMs } : { ok: false, status: sel.status, note: sel.note, fetchedAtMs: r.fetchedAtMs };
 }
+
+const INACTIVE_PRICE_NOTE = 'not collected: the selected pool reported no buys and no sells in the last hour, so no price or candle is taken from it';
 
 export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string, policy: PolicyConfig): Promise<EvidenceBundle> {
   if (!isSolanaAddress(mint)) throw new TypeError('mint must be a canonical base58 Solana address');
@@ -180,34 +185,22 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
 
   const rpcPromise = collectRpc(ctx, mint, calls);
   const tokenUrl = ctx.cgBase === null ? null : cgTokenUrl(ctx.cgBase, mint);
-  let token: Outcome<TokenSnapshot> = fromCg(await cgGet(ctx, CG_ROUTES.token, tokenUrl, calls), (d) => normalizeTokenResponse(d, mint));
-  // Pool eligibility (published policy parameter): only pools pairing the mint with a recognized counterpart asset.
-  // A pool against an obscure counterpart can report an inflated USD reserve through that counterpart's own price.
-  const allowedCounterparts = new Set(policy.eligibleCounterpartMints ?? []);
-  let excludedPools = 0;
-  if (token.ok && allowedCounterparts.size > 0) {
-    const keep = (p: PoolCandidate) => allowedCounterparts.has(p.counterpartMint);
-    const pools = token.value.pools.filter(keep);
-    excludedPools = token.value.pools.length - pools.length;
-    const zero = token.value.zeroReservePool && keep(token.value.zeroReservePool) ? token.value.zeroReservePool : null;
-    token = { ...token, value: { ...token.value, pools, zeroReservePool: pools.length === 0 ? zero : null } };
-  }
-
-  let selected: PoolCandidate | null = null;
-  let secondary: PoolCandidate | null = null;
+  const token: Outcome<TokenSnapshot> = fromCg(await cgGet(ctx, CG_ROUTES.token, tokenUrl, calls), (d) => normalizeTokenResponse(d, mint));
+  // Pool eligibility (published policy parameter + activity rule, see pools.ts): recognized counterpart assets only, and
+  // a pool with zero buys and sells in the last hour never supplies a price while an active eligible pool exists.
+  const plan: PoolPlan | null = token.ok ? planPools(token.value, policy.eligibleCounterpartMints) : null;
+  const selected: PoolCandidate | null = plan?.selected ?? null;
+  const secondary: PoolCandidate | null = plan?.secondary ?? null;
+  const priced: PoolCandidate | null = plan !== null && plan.pricesFromSelected ? selected : null;
   let poolsAbsentNote = 'not collected: no pool selected';
-  if (token.ok) {
-    selected = token.value.pools[0] ?? token.value.zeroReservePool;
-    secondary = token.value.pools.length > 0 ? (token.value.pools[1] ?? null) : null;
-  } else {
-    poolsAbsentNote = `not collected: token/pool lookup ${token.status.toLowerCase()}`;
-  }
+  if (!token.ok) poolsAbsentNote = `not collected: token/pool lookup ${token.status.toLowerCase()}`;
+  else if (plan?.mode === 'INACTIVE_ONLY') poolsAbsentNote = INACTIVE_PRICE_NOTE;
 
   const infoUrl = ctx.cgBase === null ? null : cgTokenInfoUrl(ctx.cgBase, mint);
   const [primaryTrade, secondaryTrade, ret, info] = await Promise.all([
-    tradesFor(ctx, mint, selected, calls, poolsAbsentNote),
-    tradesFor(ctx, mint, secondary, calls, selected === null ? poolsAbsentNote : 'no second eligible pool for a cross-check'),
-    return5mFor(ctx, mint, selected, policy.return5mToleranceSec, calls, poolsAbsentNote),
+    tradesFor(ctx, mint, priced, calls, poolsAbsentNote),
+    tradesFor(ctx, mint, secondary, calls, priced === null ? poolsAbsentNote : 'no second eligible pool for a cross-check'),
+    return5mFor(ctx, mint, priced, policy.return5mToleranceSec, calls, poolsAbsentNote),
     cgGet(ctx, CG_ROUTES.tokenInfo, infoUrl, calls).then((r) => fromCg(r, (d) => normalizeTokenInfo(d, mint))),
   ]);
   const rpc = await rpcPromise;
@@ -239,38 +232,82 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     });
   }
 
+  // --- pool eligibility (explainable exclusions) ---
+  const allowedCounterparts = policy.eligibleCounterpartMints ?? [];
+  const exclusionStatus: FactStatus = token.ok ? 'OK' : token.status;
+  const excludedCounterpart = plan?.excludedCounterpart ?? [];
+  const inactivePools = plan?.inactive ?? [];
+  await facts.add({
+    id: FACT_IDS.poolsExcluded,
+    source: 'DERIVED',
+    route: 'derived: pool eligibility filter',
+    mint,
+    metric: 'pools_excluded_unrecognized_counterpart',
+    value: token.ok ? { type: 'integer', value: excludedCounterpart.length } : null,
+    unit: 'COUNT',
+    fetchedAt: tokenFetchedAt ?? nowIso,
+    provenanceUrl: null,
+    status: exclusionStatus,
+    limitations: [
+      `eligible counterparts: ${allowedCounterparts.join(', ') || 'any'}; pools against other counterparts are ignored because their USD reserve can be inflated by the counterpart's own price`,
+      ...describeExcluded(excludedCounterpart, (p) => `counterpart ${p.counterpartMint}, reported reserve ${p.reserveUsd} USD (excluded)`),
+    ],
+  });
+  const inactiveLim = [
+    'pools whose snapshot reports zero buys and zero sells in the last hour never supply the primary or cross-check price while an active eligible pool exists',
+    ...(plan?.mode === 'INACTIVE_ONLY' ? ['no eligible pool traded in the last hour: the largest inactive pool is reported for its reserve only; no price or candle is taken from it'] : []),
+    ...describeExcluded(inactivePools, (p) => `reported reserve ${p.reserveUsd} USD, 0 buys and 0 sells in the last hour`),
+  ];
+  await facts.add({
+    id: FACT_IDS.poolsInactive,
+    source: 'DERIVED',
+    route: 'derived: pool activity filter',
+    mint,
+    metric: 'pools_excluded_inactive_h1',
+    value: token.ok ? { type: 'integer', value: inactivePools.length } : null,
+    unit: 'COUNT',
+    fetchedAt: tokenFetchedAt ?? nowIso,
+    provenanceUrl: null,
+    status: exclusionStatus,
+    limitations: inactiveLim,
+  });
+
   // --- pool selection ---
   let poolField: EvidenceField<PoolSelection>;
   {
-    const ids = [FACT_IDS.poolSelected, FACT_IDS.poolOrientation, FACT_IDS.poolCounterpart, FACT_IDS.poolReserveUsd, FACT_IDS.poolCandidates];
+    const ids = [FACT_IDS.poolSelected, FACT_IDS.poolOrientation, FACT_IDS.poolCounterpart, FACT_IDS.poolReserveUsd, FACT_IDS.poolCandidates, FACT_IDS.poolsExcluded, FACT_IDS.poolsInactive];
     const fetchedAt = tokenFetchedAt ?? nowIso;
-    if (selected !== null && token.ok) {
+    if (selected !== null && plan !== null) {
       const p = selected;
-      const zero = token.value.pools.length === 0;
+      const candidates = plan.usable.length;
       const prov = GECKOTERMINAL_POOL_URL(p.address);
       const base = { source: 'CG_REST' as const, route: CG_ROUTES.token, mint, pool: p.address, fetchedAt, provenanceUrl: prov, status: 'OK' as const };
-      const selNote = zero
-        ? 'no pool with a positive provider reserve; the greatest (zero) reserve pool is reported'
-        : `selected by greatest provider reserve among ${token.value.pools.length} eligible pool(s); pools are never summed`;
+      const set = `${excludedCounterpart.length} excluded for counterpart, ${inactivePools.length} inactive in the last hour`;
+      const selNote =
+        plan.mode === 'ZERO_RESERVE'
+          ? 'no pool with a positive provider reserve; the greatest (zero) reserve pool is reported'
+          : plan.mode === 'INACTIVE_ONLY'
+            ? `no eligible pool reported a buy or sell in the last hour; the greatest-reserve inactive pool is reported for its reserve only and no price is taken from it (${set})`
+            : `selected by greatest provider reserve among ${candidates} active eligible pool(s); pools are never summed (${set})`;
       await facts.add({ ...base, id: FACT_IDS.poolSelected, metric: 'pool_selected', value: { type: 'address', value: p.address }, unit: 'NONE', limitations: [selNote] });
       await facts.add({ ...base, id: FACT_IDS.poolOrientation, metric: 'pool_orientation', value: { type: 'enum', value: p.orientation }, unit: 'NONE' });
       await facts.add({ ...base, id: FACT_IDS.poolCounterpart, metric: 'pool_counterpart_mint', value: { type: 'address', value: p.counterpartMint }, unit: 'NONE' });
       await facts.add({ ...base, id: FACT_IDS.poolReserveUsd, metric: 'pool_reserve_usd', value: { type: 'decimal', value: p.reserveUsd }, unit: 'USD', limitations: [RESERVE_LIMITATION] });
-      await facts.add({ ...base, id: FACT_IDS.poolCandidates, metric: 'eligible_pool_count', value: { type: 'integer', value: token.value.pools.length }, unit: 'COUNT' });
+      await facts.add({ ...base, id: FACT_IDS.poolCandidates, metric: 'eligible_pool_count', value: { type: 'integer', value: candidates }, unit: 'COUNT' });
       const value: PoolSelection = {
         address: p.address,
         orientation: p.orientation,
         counterpartMint: p.counterpartMint,
         reserveUsd: p.reserveUsd,
         dex: p.dex,
-        candidates: token.value.pools.length,
+        candidates,
         name: p.name,
       };
-      poolField = evidenceField('OK', value, ids, null, fetchedAt, zero ? selNote : null);
+      poolField = evidenceField('OK', value, ids, null, fetchedAt, plan.mode === 'ACTIVE' ? null : selNote);
     } else {
       const status: BadStatus = token.ok ? 'MISSING' : token.status;
       const note = token.ok
-        ? `no pool with the intent mint and a valid reserve in the provider top pools${token.value.ignoredPools > 0 ? ` (${token.value.ignoredPools} ignored)` : ''}`
+        ? `no pool with the intent mint, an eligible counterpart and a valid reserve in the provider top pools${token.value.ignoredPools > 0 ? ` (${token.value.ignoredPools} ignored)` : ''}${excludedCounterpart.length > 0 ? ` (${excludedCounterpart.length} excluded for counterpart)` : ''}`
         : token.note;
       for (const [id, metric, unit] of [
         [FACT_IDS.poolSelected, 'pool_selected', 'NONE'],
@@ -300,7 +337,7 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     await facts.add({ ...common, value: null, status, limitations: [note] });
     return evidenceField<PricePoint>(status, null, [id], null, fetchedAt, note);
   };
-  const pricePrimary = await priceField(FACT_IDS.pricePrimary, 'price_usd_primary', selected, primaryTrade);
+  const pricePrimary = await priceField(FACT_IDS.pricePrimary, 'price_usd_primary', priced, primaryTrade);
   const priceSecondary = await priceField(FACT_IDS.priceSecondary, 'price_usd_secondary', secondary, secondaryTrade);
 
   // --- 5-minute return inputs ---
@@ -308,13 +345,17 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
   {
     const ids = [FACT_IDS.return5mCloseNow, FACT_IDS.return5mClose5m];
     const fetchedAt = ret.fetchedAtMs === null ? null : ctx.iso(ret.fetchedAtMs);
-    const common = { source: 'CG_REST' as const, route: CG_ROUTES.ohlcvMinute, mint, pool: selected?.address ?? null, unit: 'USD_PER_TOKEN' as const, fetchedAt: fetchedAt ?? nowIso, provenanceUrl: selected ? GECKOTERMINAL_POOL_URL(selected.address) : null };
+    const common = { source: 'CG_REST' as const, route: CG_ROUTES.ohlcvMinute, mint, pool: priced?.address ?? null, unit: 'USD_PER_TOKEN' as const, fetchedAt: fetchedAt ?? nowIso, provenanceUrl: priced ? GECKOTERMINAL_POOL_URL(priced.address) : null };
     if (ret.ok) {
-      const v = ret.value;
-      const lim = ['minute candle close in USD; candles exist only for minutes with trades'];
+      const v = ret.value.input;
+      const lim = ['minute candle close in USD; candles exist only for minutes with trades (or provider-filled empty minutes)'];
+      const lim5m = ret.value.carriedForward
+        ? [...lim, `no candle (no trade) between this candle and the 5-minute comparison point ${v.t5m}; its close is carried forward to that point`]
+        : lim;
       await facts.add({ ...common, id: FACT_IDS.return5mCloseNow, metric: 'ohlcv_close_now', value: { type: 'decimal', value: v.closeNow }, observedAt: v.tNow, status: 'OK', limitations: lim });
-      await facts.add({ ...common, id: FACT_IDS.return5mClose5m, metric: 'ohlcv_close_5m', value: { type: 'decimal', value: v.close5m }, observedAt: v.t5m, status: 'OK', limitations: lim });
-      return5m = evidenceField('OK', v, ids, v.tNow, fetchedAt);
+      await facts.add({ ...common, id: FACT_IDS.return5mClose5m, metric: 'ohlcv_close_5m', value: { type: 'decimal', value: v.close5m }, observedAt: ctx.iso(ret.value.sourceT5mSec * 1000), status: 'OK', limitations: lim5m });
+      const note = ret.value.carriedForward ? `close5m carried forward from the last traded minute ${ctx.iso(ret.value.sourceT5mSec * 1000)} (no trade until the comparison point)` : null;
+      return5m = evidenceField<Return5mInput>('OK', { closeNow: v.closeNow, close5m: v.close5m, tNow: v.tNow, t5m: v.t5m, pool: v.pool }, ids, v.tNow, fetchedAt, note);
     } else {
       for (const [id, metric] of [
         [FACT_IDS.return5mCloseNow, 'ohlcv_close_now'],
@@ -410,12 +451,19 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     if (l.ok) {
       const v = l.value;
       const ids: string[] = [FACT_IDS.topAccounts];
-      await facts.add({ ...common, id: FACT_IDS.topAccounts, metric: 'top_token_accounts_sampled', value: { type: 'integer', value: v.sampleSize }, unit: 'COUNT', slot: v.slot, provenanceUrl: mintProv, status: 'OK', limitations: ['largest token accounts (not owners); one owner may hold several accounts and pools/exchanges hold accounts too'] });
+      // Identity cross-check (like supplyCheck): token-account decimals must equal the decoded mint's decimals.
+      const acct = mintAccount.status === 'OK' && mintAccount.value?.state === 'MINT' ? mintAccount.value : null;
+      const mismatch = acct !== null && v.decimals !== null && acct.decimals !== v.decimals;
+      const status: FactStatus = mismatch ? 'INVALID' : 'OK';
+      const note = mismatch ? 'getTokenLargestAccounts decimals differ from the decoded mint account (identity mismatch)' : null;
+      const lim = ['largest token accounts (not owners); one owner may hold several accounts and pools/exchanges hold accounts too', ...(note ? [note] : [])];
+      await facts.add({ ...common, id: FACT_IDS.topAccounts, metric: 'top_token_accounts_sampled', value: { type: 'integer', value: v.sampleSize }, unit: 'COUNT', slot: v.slot, provenanceUrl: mintProv, status, limitations: lim });
       for (let i = 0; i < v.rawAmounts.length; i++) {
         const addr = v.addresses[i] as string;
-        ids.push(await facts.add({ ...common, id: topAccountFactId(i + 1), metric: 'token_account_amount_raw', value: { type: 'u64', value: v.rawAmounts[i] as string }, unit: 'RAW_BASE_UNITS', slot: v.slot, provenanceUrl: EXPLORER_ADDRESS_URL(addr), status: 'OK' }));
+        ids.push(await facts.add({ ...common, id: topAccountFactId(i + 1), metric: 'token_account_amount_raw', value: { type: 'u64', value: v.rawAmounts[i] as string }, unit: 'RAW_BASE_UNITS', slot: v.slot, provenanceUrl: EXPLORER_ADDRESS_URL(addr), status, limitations: note ? [note] : [] }));
       }
-      topAccounts = evidenceField<TopAccountsInput>('OK', { rawAmounts: v.rawAmounts, sampleSize: v.sampleSize, slot: v.slot }, ids, null, fetchedAt);
+      // A mismatch keeps the observed amounts in the (INVALID) facts for display, but never hands them to policy.
+      topAccounts = evidenceField<TopAccountsInput>(status, mismatch ? null : { rawAmounts: v.rawAmounts, sampleSize: v.sampleSize, slot: v.slot }, ids, null, fetchedAt, note);
     } else {
       await facts.add({ ...common, id: FACT_IDS.topAccounts, metric: 'top_token_accounts_sampled', value: null, unit: 'COUNT', provenanceUrl: mintProv, status: l.status, limitations: [l.note, 'coverage is never assumed when the RPC refuses this method'] });
       topAccounts = evidenceField<TopAccountsInput>(l.status, null, [FACT_IDS.topAccounts], null, fetchedAt, l.note);
@@ -468,8 +516,6 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
       issuerContext = evidenceField<IssuerContextInput>(info.status, null, [FACT_IDS.issuerContext], null, fetchedAt, info.note);
     }
   }
-  await facts.add({ id: FACT_IDS.poolsExcluded, source: 'DERIVED', route: 'derived: pool eligibility filter', mint, metric: 'pools_excluded_unrecognized_counterpart', value: { type: 'integer', value: excludedPools }, unit: 'COUNT', fetchedAt: tokenFetchedAt ?? nowIso, provenanceUrl: null, status: token.ok ? 'OK' : 'MISSING', limitations: [`eligible counterparts: ${[...allowedCounterparts].join(', ') || 'any'}; pools against other counterparts are ignored because their USD reserve can be inflated by the counterpart's own price`] });
-
   const evidence: PolicyEvidence = {
     network,
     mintAccount,
@@ -488,7 +534,7 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     mint,
     facts: facts.list(),
     evidence,
-    pools: token.ok ? token.value.pools : [],
+    pools: plan?.usable ?? [],
     calls,
     context: { symbol, name },
   };

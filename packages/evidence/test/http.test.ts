@@ -1,11 +1,11 @@
 /**
  * UNIT tests (no network): bounded HTTP helper with a fake fetch, fake clock and fake sleep.
  * Covers retries, Retry-After, size caps (declared and streamed), timeout, budget denial, no-retry statuses,
- * redirect refusal, host allowlist and API-key header confinement.
+ * redirect refusal, host allowlist, API-key header confinement and the overall collection deadline.
  */
 import { describe, expect, it } from 'vitest';
 import { fixedClock, type ProviderCallRecord } from '@sentinel/contracts';
-import { backoffDelay, checkUrl, parseRetryAfter, requestJson, RETRY_CAP_MS, type HttpEnv, type HttpRequest } from '../src/http';
+import { backoffDelay, checkUrl, MIN_ATTEMPT_MS, parseRetryAfter, requestJson, RETRY_CAP_MS, type HttpEnv, type HttpRequest } from '../src/http';
 
 type Script = Array<(init: RequestInit | undefined) => Promise<Response> | Response>;
 
@@ -294,5 +294,64 @@ describe('requestJson (unit, fake fetch)', () => {
       const v = (r.data as { v: Array<{ source: string }> }).v.map((x) => x.source);
       expect(v).toEqual(['0.24153117016379202', '1e-7', '22951.72279746789']);
     }
+  });
+});
+
+describe('requestJson overall deadline (unit)', () => {
+  const hang = (init: RequestInit | undefined): Promise<Response> =>
+    new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    });
+
+  it('not started when less than MIN_ATTEMPT_MS remain: DEADLINE, no budget reservation, no record, no fetch', async () => {
+    const t = env([() => new Response('{}')]);
+    t.e.deadlineAtMs = t.clock.now() + MIN_ATTEMPT_MS - 1;
+    const calls: ProviderCallRecord[] = [];
+    const r = await requestJson(t.e, req(), calls);
+    expect(r).toMatchObject({ ok: false, outcome: 'DEADLINE', detail: 'not started: evidence collection deadline reached', attempts: 0, fetchedAtMs: null });
+    expect(t.attempts()).toBe(0);
+    expect(t.reserves).toEqual([]);
+    expect(t.reports).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("each attempt's timeout is clamped to the time left before the deadline", async () => {
+    const t = env([hang], { timeoutMs: 60_000 });
+    t.e.deadlineAtMs = t.clock.now() + 300; // fake clock does not move: the real timer must fire after ~300 ms, not 60 s
+    const started = performance.now();
+    const calls: ProviderCallRecord[] = [];
+    const r = await requestJson(t.e, req(), calls);
+    expect(r.ok === false && r.outcome).toBe('TIMEOUT');
+    expect(performance.now() - started).toBeLessThan(5_000);
+    // the retry would need backoff + MIN_ATTEMPT_MS beyond the 300 ms budget: not scheduled
+    expect(r.ok === false && r.deadlineStopped).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(t.sleeps).toEqual([]);
+  });
+
+  it('retries continue while they fit before the deadline, then stop with the last failure', async () => {
+    const t = env([() => new Response('', { status: 503 })]);
+    t.e.deadlineAtMs = t.clock.now() + 999; // backoff 250 fits (0 + 250 + 250 <= 999); then 500 does not (250 + 500 + 250 > 999)
+    const calls: ProviderCallRecord[] = [];
+    const r = await requestJson(t.e, req(), calls);
+    expect(r).toMatchObject({ ok: false, outcome: 'HTTP_ERROR', httpStatus: 503, deadlineStopped: true });
+    expect(calls).toHaveLength(2);
+    expect(t.sleeps).toEqual([250]);
+  });
+
+  it('a retry that exactly fits is still made (boundary)', async () => {
+    const t = env([() => new Response('', { status: 503 })]);
+    t.e.deadlineAtMs = t.clock.now() + 1_000; // 250 + 500 + 250 = 1000: the third attempt starts with exactly 250 ms left
+    const calls: ProviderCallRecord[] = [];
+    const r = await requestJson(t.e, req(), calls);
+    expect(calls).toHaveLength(3);
+    expect(r.ok === false && r.deadlineStopped).toBeUndefined();
+  });
+
+  it('no deadline configured => unchanged (3 attempts)', async () => {
+    const t = env([() => new Response('', { status: 503 })]);
+    const calls: ProviderCallRecord[] = [];
+    await requestJson(t.e, req(), calls);
+    expect(calls).toHaveLength(3);
   });
 });

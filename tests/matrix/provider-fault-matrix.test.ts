@@ -16,14 +16,36 @@
  * retryable fault recovers within 2 retries the field is OK. In all cases: every attempt is recorded, the
  * budget is reserved before every attempt, no endpoint sees more than 1 + 2 retries, collection never throws,
  * unaffected fields stay OK and the API key never leaks into the bundle.
+ * Decision level (REAL published policy DEMO_CONSERVATIVE_V1, also used for collection): the fixture pools pair the mint
+ * with the real USDC mint, so the fault-free baseline at the same latency is ALLOW (asserted per case; otherwise "never
+ * ALLOW" would hold vacuously). A fault that outlives the retries on required evidence never yields ALLOW; a recovered
+ * fault, or a lost optional 5-minute return, yields exactly the baseline decision.
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { PolicyEvidence } from '@sentinel/contracts';
 import { collectMandatoryEvidence, MAX_RETRIES } from '@sentinel/evidence';
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
-import { TEST_POLICY } from '../../packages/evidence/test/fixtures/policy';
-import { baseWorld, fakeEnv, MINT, POOL_A, POOL_B, TEST_API_KEY, type Endpoint, type Fault, type FaultVariant } from '../../packages/evidence/test/fixtures/world';
+import { baseWorld, fakeEnv, MINT, POOL_A, POOL_B, TEST_API_KEY, type Endpoint, type Fault, type FaultVariant, type World } from '../../packages/evidence/test/fixtures/world';
+
+/** Real USDC mint: an eligible counterpart under the published policy, so the fault-free decision can be ALLOW. */
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const POLICY = DEMO_CONSERVATIVE_V1;
+const INTENT = { chain: 'solana', mint: MINT, side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' } as const;
+function matrixWorld(): World {
+  return baseWorld({
+    pools: [
+      { address: POOL_A, base: MINT, quote: USDC, reserve: '250000.5', name: 'FIX / USDC', dex: 'fixture-dex' },
+      { address: POOL_B, base: MINT, quote: USDC, reserve: '125000', name: 'FIX / USDC', dex: 'fixture-dex-2' },
+    ],
+  });
+}
+/** Fault-free run at the same provider latency: the decision a recovered fault must reproduce. */
+async function baselineDecision(delayMs: number): Promise<string> {
+  const f = fakeEnv(matrixWorld(), [], { delayMs });
+  const b = await collectMandatoryEvidence(f.deps(), MINT, POLICY);
+  return evaluatePolicy(INTENT, b.evidence, POLICY, f.clock.now()).decision;
+}
 
 interface MatrixCase {
   id: string;
@@ -104,6 +126,7 @@ interface CaseReport {
   budgetReservations: number;
   retriesSlept: number;
   decision?: string;
+  baselineDecision?: string;
   pass: boolean;
 }
 
@@ -118,6 +141,24 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     expect(cases).toHaveLength(50);
   });
 
+  it('fault-free baseline: every field OK and the published policy ALLOWs (the decision invariant is not vacuous)', async () => {
+    const f = fakeEnv(matrixWorld());
+    const b = await collectMandatoryEvidence(f.deps(), MINT, POLICY);
+    for (const field of FIELDS) expect(b.evidence[field].status, field).toBe('OK');
+    expect(evaluatePolicy(INTENT, b.evidence, POLICY, f.clock.now()).decision).toBe('ALLOW');
+  });
+
+  it('concentration lost from BOTH sources (chain top accounts and CoinGecko holders) => never ALLOW', async () => {
+    const f = fakeEnv(matrixWorld(), [
+      { endpoint: 'rpc.getTokenLargestAccounts', variant: '403', failures: 9 },
+      { endpoint: 'cg.info', variant: '500', failures: 9 },
+    ]);
+    const b = await collectMandatoryEvidence(f.deps(), MINT, POLICY);
+    expect(b.evidence.topAccounts.status).toBe('ERROR');
+    expect(b.evidence.holderConcentration?.status).toBe('ERROR');
+    expect(evaluatePolicy(INTENT, b.evidence, POLICY, f.clock.now()).decision).not.toBe('ALLOW');
+  });
+
   it.each(cases.map((c) => [c.id, c] as const))('%s', async (_id, c) => {
     const targets = targetsFor(c);
     const recovered = RETRYABLE.has(c.variant) && c.parameters.attempts <= MAX_RETRIES;
@@ -128,7 +169,7 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
       ...(c.variant === '429' && c.seed % 2 === 0 ? { retryAfter: '1' } : {}),
       ...(c.variant === 'oversized' ? { declareLength: c.seed % 2 === 0 } : {}),
     }));
-    const f = fakeEnv(baseWorld(), faults, { delayMs: c.parameters.delayMs });
+    const f = fakeEnv(matrixWorld(), faults, { delayMs: c.parameters.delayMs });
     const report: CaseReport = {
       id: c.id,
       seed: c.seed,
@@ -146,7 +187,7 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     reports.push(report);
 
     // never throws
-    const bundle = await collectMandatoryEvidence(f.deps(), MINT, TEST_POLICY);
+    const bundle = await collectMandatoryEvidence(f.deps(), MINT, POLICY);
 
     const byEndpoint = new Map<string, number>();
     for (const l of f.log) byEndpoint.set(l.endpoint, (byEndpoint.get(l.endpoint) ?? 0) + 1);
@@ -201,17 +242,33 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     }
     expect(bundle.evidence.findings).toEqual([]);
     expect(JSON.stringify(bundle)).not.toContain(TEST_API_KEY);
-    // decision-level invariant through the REAL published policy (lead integration): a fault that outlives the retry
-    // budget must never yield ALLOW.
-    const result = evaluatePolicy({ chain: 'solana', mint: MINT, side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' }, bundle.evidence, DEMO_CONSERVATIVE_V1, f.clock.now());
+    // decision-level invariant through the REAL published policy: a fault that outlives the retry budget on required
+    // evidence never yields ALLOW, measured against a fault-free baseline that IS ALLOW at the same latency.
+    const baseline = await baselineDecision(c.parameters.delayMs);
+    report.baselineDecision = baseline;
+    expect(baseline, 'fault-free baseline at this latency').toBe('ALLOW');
+    const result = evaluatePolicy(INTENT, bundle.evidence, POLICY, f.clock.now());
     const decision = result.decision;
     report.decision = decision;
-    const REQUIRED: FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'topAccounts', 'pool', 'pricePrimary', 'priceSecondary'];
+    // Unconditionally required under the published policy (requirePriceCrossCheck: true).
+    const REQUIRED: FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'pool', 'pricePrimary', 'priceSecondary'];
     const requiredHit = !recovered && REQUIRED.some((fld) => affected.has(fld));
-    if (requiredHit) expect(decision, 'no favorable result on missing required evidence').not.toBe('ALLOW');
-    if (!recovered && affected.has('return5m') && !requiredHit) {
-      // optional metric ("when available"): ALLOW is permitted, but the gap must be surfaced, never hidden
-      expect(result.reasons.map((r) => r.code)).toContain('RETURN_5M_UNAVAILABLE');
+    // Concentration is required from EITHER chain top accounts or CoinGecko holders (calibration C2). The holders
+    // endpoint is never a fault target here, so a lost topAccounts field is covered by the alternative source.
+    const concentrationLost = !recovered && affected.has('topAccounts') && bundle.evidence.holderConcentration?.status !== 'OK';
+    const codes = result.reasons.map((r) => r.code);
+    if (requiredHit || concentrationLost) {
+      expect(decision, 'no favorable result on missing required evidence').not.toBe('ALLOW');
+    } else {
+      if (!recovered && affected.has('topAccounts')) {
+        expect(bundle.evidence.holderConcentration?.status).toBe('OK');
+        expect(codes, 'the alternative concentration source is surfaced').toContain('CONCENTRATION_FROM_HOLDERS');
+      }
+      if (!recovered && affected.has('return5m')) {
+        // optional metric ("when available"): the gap must be surfaced, never hidden
+        expect(codes).toContain('RETURN_5M_UNAVAILABLE');
+      }
+      expect(decision, 'recovered fault / covered gap reproduces the fault-free decision').toBe(baseline);
     }
     report.pass = true;
   });

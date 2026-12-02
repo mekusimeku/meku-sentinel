@@ -52,6 +52,11 @@ function isObj(v: unknown): v is Record<string, unknown> {
 }
 
 export function httpFailureNote(f: HttpFailure): string {
+  const base = httpFailureBase(f);
+  return f.deadlineStopped === true && f.outcome !== 'INVALID' ? `${base}; no retry: evidence collection deadline` : base;
+}
+
+function httpFailureBase(f: HttpFailure): string {
   switch (f.outcome) {
     case 'TIMEOUT':
       return 'request timed out';
@@ -68,6 +73,8 @@ export function httpFailureNote(f: HttpFailure): string {
       return f.detail;
     case 'CONFIG':
       return `refused: ${f.detail}`;
+    case 'DEADLINE':
+      return f.detail;
   }
 }
 

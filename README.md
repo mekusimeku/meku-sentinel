@@ -74,7 +74,7 @@ Analyst plan, server-side only (header `x-cg-pro-api-key`; the key is a Worker s
 Details and sampled latencies are in [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md).
 | Endpoint / channel | Used for |
 |---|---|
-| `GET /onchain/networks/solana/tokens/{mint}?include=top_pools` | token identity and candidate pools. Only pools against recognized counterparts (WSOL, USDC, USDT) are eligible. Excluded pools are recorded as a fact |
+| `GET /onchain/networks/solana/tokens/{mint}?include=top_pools` | token identity and candidate pools. Only pools against recognized counterparts (WSOL, USDC, USDT) that traded in the last hour are eligible. The largest reported reserve among them is primary, the next is the cross-check, and excluded pools are counted in facts |
 | `GET /onchain/networks/solana/pools/{pool}/trades` | timestamped price of the exact mint in the selected pool and in a second pool (cross-check) |
 | `GET /onchain/networks/solana/pools/{pool}/ohlcv/minute?include_empty_intervals=true` | 5-minute return (volatility guard, informational) |
 | `GET /onchain/networks/solana/tokens/{mint}/info` | issuer context (listed, GeckoTerminal-verified, honeypot flag) and top-20 holder distribution (beta) |

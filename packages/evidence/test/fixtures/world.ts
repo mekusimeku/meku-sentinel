@@ -43,6 +43,8 @@ export interface FixturePool {
   reserve: string | null;
   name?: string;
   dex?: string;
+  /** Last-hour transaction counters in the pool snapshot (default 40 buys / 38 sells). */
+  h1?: { buys: number | null; sells: number | null };
 }
 
 export interface World {
@@ -146,7 +148,7 @@ export function poolResource(p: FixturePool, extra: Record<string, unknown> = {}
       name: p.name ?? 'FIX / QUOTE',
       pool_created_at: '2026-01-01T00:00:00Z',
       price_change_percentage: { m5: '0.04', h1: '-0.3' },
-      transactions: { m5: { buys: 3, sells: 4, buyers: 3, sellers: 2, unique_traders: 5 }, h1: { buys: 40, sells: 38, buyers: 20, sellers: 18, unique_traders: 30 } },
+      transactions: { m5: { buys: 3, sells: 4, buyers: 3, sellers: 2, unique_traders: 5 }, h1: { buys: p.h1 ? p.h1.buys : 40, sells: p.h1 ? p.h1.sells : 38, buyers: 20, sellers: 18, unique_traders: 30 } },
       volume_usd: { m5: '1024.5', h1: '20480.25' },
       reserve_in_usd: p.reserve,
       ...extra,

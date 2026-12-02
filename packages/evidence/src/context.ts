@@ -16,6 +16,9 @@ import { normalizeCgBaseUrl } from './coingecko';
 import { httpFailureNote } from './solana';
 import type { EvidenceDeps } from './types';
 
+/** Upper bound for EvidenceDeps.limits.collectionBudgetMs. */
+export const MAX_COLLECTION_BUDGET_MS = 120_000;
+
 export interface EvidenceContext {
   env: HttpEnv;
   cgBase: string | null; // null => refused configuration
@@ -48,6 +51,8 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
     if (h !== null && !rpcUrls.includes(u)) { rpcUrls.push(u); allowed.add(h); }
   }
   const timeoutMs = deps.limits?.timeoutMs !== undefined && deps.limits.timeoutMs > 0 ? Math.min(deps.limits.timeoutMs, 60_000) : DEFAULT_TIMEOUT_MS;
+  const budgetMs = deps.limits?.collectionBudgetMs;
+  const deadlineAtMs = typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0 ? deps.clock.now() + Math.min(budgetMs, MAX_COLLECTION_BUDGET_MS) : null;
   const cap = deps.limits?.maxBodyBytes;
   const env: HttpEnv = {
     fetch: deps.fetch,
@@ -59,6 +64,7 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
     maxRetries: clampRetries(deps.limits?.maxRetries),
     sleep: deps.runtime?.sleep ?? defaultSleep,
     random: deps.runtime?.random ?? defaultRandom,
+    deadlineAtMs,
   };
   const apiKey = typeof deps.coingecko.apiKey === 'string' && deps.coingecko.apiKey.length > 0 && !/[\r\n]/.test(deps.coingecko.apiKey) ? deps.coingecko.apiKey : null;
   return {
