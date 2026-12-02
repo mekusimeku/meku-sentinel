@@ -277,7 +277,7 @@ describe('stdio bridge (packages/mcp-stdio, official SDK server) via the officia
   it('spawns, lists the same tools/annotations as the hosted endpoint, and bridges calls with an auto-created guest session', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [STDIO_ENTRY],
+      args: ['--experimental-strip-types', STDIO_ENTRY], // flag needed on Node 22.6-22.17; default-on from 22.18
       env: { PATH: process.env.PATH ?? '', SENTINEL_BASE_URL: base, SENTINEL_TIMEOUT_MS: '10000' },
       stderr: 'pipe',
     });
