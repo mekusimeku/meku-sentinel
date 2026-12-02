@@ -14,11 +14,16 @@ async () => {
   const code = parts.join('');
   const bundleHash = await hex(code);
   if (bundleHash !== M.bundleSha256) return { deployed: false, reason: 'bundle hash mismatch', bundleHash };
+  let currentTag = null;
+  try {
+    const st = await cloudflare.request({ method: 'GET', path: `/accounts/${accountId}/workers/scripts/${M.name}/settings` });
+    currentTag = st.result?.migration_tag ?? null;
+  } catch { currentTag = null; } // first deploy: script does not exist yet
   const metadata = {
     main_module: 'worker.js',
     compatibility_date: M.compatibility_date,
     bindings: M.bindings,
-    migrations: M.migrations,
+    ...(currentTag === M.migrations.new_tag ? {} : { migrations: currentTag ? { ...M.migrations, old_tag: currentTag } : M.migrations }),
     observability: { enabled: true },
     keep_bindings: ['secret_text'],
     tags: [`git:${M.gitSha.slice(0, 12)}`],
@@ -28,5 +33,5 @@ async () => {
   form.append('worker.js', new Blob([code], { type: 'application/javascript+module' }), 'worker.js');
   const up = await cloudflare.request({ method: 'PUT', path: `/accounts/${accountId}/workers/scripts/${M.name}`, body: form });
   const sub = await cloudflare.request({ method: 'POST', path: `/accounts/${accountId}/workers/scripts/${M.name}/subdomain`, body: { enabled: true, previews_enabled: false } });
-  return { deployed: up.success, id: up.result?.id, etag: up.result?.etag, deploymentId: up.result?.deployment_id ?? null, bundleHash, gitSha: M.gitSha, subdomainEnabled: sub.success };
+  return { deployed: up.success, migrationApplied: currentTag !== M.migrations.new_tag, id: up.result?.id, etag: up.result?.etag, deploymentId: up.result?.deployment_id ?? null, bundleHash, gitSha: M.gitSha, subdomainEnabled: sub.success };
 }
