@@ -1,0 +1,162 @@
+/**
+ * Explanations. Numeric sentences are generated deterministically by the server from PolicyResult;
+ * the model may only add digit-free, evidence-cited prose that does not contradict the decision.
+ */
+import type { AgentSentence, AgentTrace, NormalizedFact, PolicyResult } from '@sentinel/contracts';
+import { attempt, raceTimeout, remainingMs, resolveDeadline } from './deadline';
+import { parseModelJson } from './json';
+import { AGENT_LIMITS } from './limits';
+import type { ExplainInput, ModelProvider } from './ports';
+import { buildExplainUser, explainSystemPrompt } from './prompts';
+import { explainSchema } from './schemas';
+import { checkProse, cleanText, findForbiddenKeys, isForbiddenKey, safeLabel, truncate } from './text';
+import { failureCode, statusForFailure, worseStatus } from './trace';
+
+type Rejection = AgentTrace['rejected'][number];
+
+function unique(xs: string[]): string[] {
+  return [...new Set(xs)];
+}
+
+function boundWord(c: PolicyResult['metrics'][number]['comparator']): string {
+  return c === '>' || c === '>=' ? 'maximum' : c === '<' || c === '<=' ? 'minimum' : 'threshold';
+}
+
+/** Deterministic, server-generated sentences (the only place numbers appear). Always included. */
+export function serverSentences(result: PolicyResult, facts: NormalizedFact[]): AgentSentence[] {
+  const known = new Set(facts.map((f) => f.id));
+  const ids = (xs: readonly string[]) => unique(xs.filter((x) => known.has(x)));
+  const out: AgentSentence[] = [];
+  out.push({
+    text: `Deterministic policy decision: ${result.decision}. Valid required evidence fields: ${result.coverage.valid} of ${result.coverage.required}.`,
+    evidenceIds: [],
+    origin: 'SERVER',
+  });
+  for (const m of result.metrics) {
+    const label = truncate(cleanText(m.label || m.name), 120);
+    let text: string;
+    if (m.value === null || m.status === 'UNAVAILABLE') {
+      text = `${label}: unavailable (inputs missing, stale or invalid).`;
+    } else {
+      const unit = m.name.endsWith('Sec') ? ' s' : '';
+      const approx = m.approximate ? ' (approximate)' : '';
+      const vs = m.threshold !== null ? ` vs ${boundWord(m.comparator)} ${m.threshold}${unit}` : '';
+      const verdict = m.status === 'VIOLATION' ? 'outside the policy limit' : 'within the policy limit';
+      text = `${label} is ${m.value}${unit}${approx}${vs}: ${verdict}.`;
+    }
+    out.push({ text, evidenceIds: ids(m.inputs), origin: 'SERVER' });
+  }
+  for (const r of result.reasons) {
+    const msg = truncate(cleanText(r.message), 240);
+    out.push({ text: `${r.severity} ${r.code}: ${msg}`, evidenceIds: ids(r.factIds), origin: 'SERVER' });
+  }
+  return out;
+}
+
+export async function explain(provider: ModelProvider | null, a: ExplainInput): Promise<AgentTrace> {
+  const trace: AgentTrace = {
+    ...a.trace,
+    modelCalls: [...a.trace.modelCalls],
+    rejected: [...a.trace.rejected],
+    explanation: [],
+  };
+  const server = serverSentences(a.result, a.facts);
+  trace.explanation = server;
+  if (provider === null) {
+    trace.status = worseStatus(trace.status, 'DISABLED');
+    return trace;
+  }
+  if (trace.provider === null) trace.provider = provider.provider;
+  if (trace.model === null) trace.model = provider.model;
+  const reject = (r: Rejection) => {
+    if (trace.rejected.length < 96) trace.rejected.push(r);
+  };
+
+  const { clock } = a;
+  const deadline = resolveDeadline(a.deadlineMs, clock.now());
+  const left = remainingMs(clock, deadline);
+  if (left < AGENT_LIMITS.minModelCallMs) {
+    trace.status = worseStatus(trace.status, 'TIMEOUT');
+    return trace;
+  }
+  const timeoutMs = Math.min(AGENT_LIMITS.explainCallCapMs, left);
+  const listed = a.facts.slice(0, 64);
+  const known = new Set(a.facts.map((f) => f.id));
+  const t0 = clock.now();
+  let text: string | null = null;
+  let tokens = { inputTokens: null as number | null, outputTokens: null as number | null };
+  let failure: ReturnType<typeof failureCode> | null = null;
+  try {
+    const c = await raceTimeout(
+      attempt(() =>
+        provider.complete({
+          system: explainSystemPrompt(a.result.decision),
+          user: buildExplainUser({ intent: a.intent, result: a.result, facts: a.facts }),
+          jsonSchema: explainSchema(listed.map((f) => f.id)),
+          maxTokens: AGENT_LIMITS.explainMaxTokens,
+          timeoutMs,
+        }),
+      ),
+      timeoutMs,
+    );
+    text = typeof c?.text === 'string' ? c.text : null;
+    tokens = { inputTokens: c?.inputTokens ?? null, outputTokens: c?.outputTokens ?? null };
+  } catch (e) {
+    failure = failureCode(e);
+  }
+  if (failure === null && text === null) failure = 'EMPTY_OUTPUT';
+  if (failure !== null || text === null) {
+    const code = failure ?? 'EMPTY_OUTPUT';
+    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms: Math.max(0, clock.now() - t0), ...tokens, error: code });
+    trace.status = worseStatus(trace.status, statusForFailure(code));
+    return trace;
+  }
+  const ms = Math.max(0, clock.now() - t0);
+  const parsed = parseModelJson(text);
+  if (!parsed.ok) {
+    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'INVALID_JSON' });
+    reject({ kind: 'SCHEMA', detail: `explanation: ${parsed.detail}` });
+    trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+    return trace;
+  }
+  const v = parsed.value;
+  for (const k of Object.keys(v)) {
+    if (k === 'sentences') continue;
+    reject(isForbiddenKey(k) ? { kind: 'POLICY_OVERRIDE', detail: `explanation field ${safeLabel(k, 32)} ignored` } : { kind: 'SCHEMA', detail: `unexpected explanation field ${safeLabel(k, 32)} ignored` });
+    for (const p of findForbiddenKeys(v[k], `$.${safeLabel(k, 32)}`)) reject({ kind: 'POLICY_OVERRIDE', detail: `nested field ${p} ignored` });
+  }
+  if (!Array.isArray(v.sentences)) {
+    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'SCHEMA' });
+    reject({ kind: 'SCHEMA', detail: 'explanation: sentences missing or not an array' });
+    trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+    return trace;
+  }
+  trace.modelCalls.push({ phase: 'EXPLAIN', ok: true, ms, ...tokens, error: null });
+  const accepted: AgentSentence[] = [];
+  const items = v.sentences as unknown[];
+  items.forEach((s, i) => {
+    if (i >= AGENT_LIMITS.maxSentences) {
+      if (i === AGENT_LIMITS.maxSentences) reject({ kind: 'SCHEMA', detail: `more than ${AGENT_LIMITS.maxSentences} sentences; extra ignored` });
+      return;
+    }
+    if (typeof s !== 'object' || s === null || Array.isArray(s)) return reject({ kind: 'SCHEMA', detail: `sentence ${i}: not an object` });
+    const o = s as Record<string, unknown>;
+    for (const k of Object.keys(o)) {
+      if (k === 'text' || k === 'evidence_ids') continue;
+      reject(isForbiddenKey(k) ? { kind: 'POLICY_OVERRIDE', detail: `sentence ${i}: field ${safeLabel(k, 32)} ignored` } : { kind: 'SCHEMA', detail: `sentence ${i}: field ${safeLabel(k, 32)} ignored` });
+    }
+    const evid = o.evidence_ids;
+    if (!Array.isArray(evid) || evid.length === 0 || evid.length > AGENT_LIMITS.maxEvidenceIdsPerSentence) {
+      return reject({ kind: 'UNKNOWN_EVIDENCE_ID', detail: `sentence ${i}: must cite between one and ${AGENT_LIMITS.maxEvidenceIdsPerSentence} evidence ids` });
+    }
+    const bad = evid.find((x) => typeof x !== 'string' || !known.has(x));
+    if (bad !== undefined) return reject({ kind: 'UNKNOWN_EVIDENCE_ID', detail: `sentence ${i}: evidence id ${safeLabel(bad, 64)} is not in the evidence` });
+    const c = checkProse(o.text, a.result.decision, AGENT_LIMITS.maxSentenceChars);
+    if (!c.ok) return reject({ kind: c.kind, detail: `sentence ${i}: ${c.detail}` });
+    if (accepted.some((x) => x.text === c.text)) return;
+    accepted.push({ text: c.text, evidenceIds: unique(evid as string[]), origin: 'MODEL' });
+  });
+  if (items.length > 0 && accepted.length === 0) trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+  trace.explanation = [...server, ...accepted];
+  return trace;
+}
