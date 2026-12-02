@@ -201,6 +201,35 @@ describe('safeText neutralises every bidi and invisible character class', () => 
     for (const c of nasty) expect(safeText(`a${c}b`), JSON.stringify(c)).toBe('a�b');
     expect(safeText('Plain ASCII, ümlaut, 日本語 and emoji 🙂 stay.')).toBe('Plain ASCII, ümlaut, 日本語 and emoji 🙂 stay.');
   });
+
+  it('replaces EVERY code point of categories Cc, Cf, Zl and Zp, every lone surrogate, and the listed fillers and variation selectors', () => {
+    const byProperty = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]$/u;
+    const explicit: Array<[number, number]> = [
+      [0x034f, 0x034f], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2060, 0x206f], [0x3164, 0x3164],
+      [0xfe00, 0xfe0f], [0xffa0, 0xffa0], [0xfff9, 0xfffb], [0xe0000, 0xe007f], [0xe0100, 0xe01ef],
+    ];
+    const missed: string[] = [];
+    const scanned = { property: 0, surrogate: 0, explicit: 0 };
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      const c = String.fromCodePoint(cp);
+      if (cp >= 0xd800 && cp <= 0xdfff) scanned.surrogate++;
+      else if (byProperty.test(c)) scanned.property++;
+      else if (explicit.some(([lo, hi]) => cp >= lo && cp <= hi)) scanned.explicit++;
+      else continue;
+      if (safeText(`a${c}b`, 10) !== 'a\ufffdb') missed.push(cp.toString(16));
+    }
+    expect(missed).toEqual([]);
+    // Every Cc/Cf/Zl/Zp code point this engine's Unicode tables know (237 in Unicode 15.1), all 2048 surrogates, and the other listed characters.
+    expect(scanned.property).toBeGreaterThanOrEqual(237);
+    expect(scanned.surrogate).toBe(2048);
+    expect(scanned.explicit).toBeGreaterThan(250);
+    // The ones the previous character list missed (musical, shorthand, Egyptian, Arabic/Syriac/Kaithi format controls).
+    for (const cp of [0x1d173, 0x1d17a, 0x1bca0, 0x1bca3, 0x13430, 0x1343f, 0x0600, 0x0605, 0x06dd, 0x070f, 0x0890, 0x0891, 0x08e2, 0x110bd, 0x110cd]) {
+      expect(safeText(String.fromCodePoint(cp)), cp.toString(16)).toBe('\ufffd');
+    }
+    // Visible text, including ordinary spaces and astral letters, is left alone.
+    for (const keep of [' ', '\u00a0', '\u3000', 'A', '٣', '𝔸', '🙂', '\u{1d15e}']) expect(safeText(keep)).toBe(keep);
+  });
 });
 
 describe('WatchMemory keeps the submitted intent per watch for this tab only', () => {

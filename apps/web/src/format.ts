@@ -71,14 +71,15 @@ export const shortHash = (h: string, n = 12): string => (h.length > n + 1 ? `${h
 const UNIT: Partial<Record<Unit, string>> = { USD_PER_TOKEN: 'USD / token', RAW_BASE_UNITS: 'raw base units', DECIMALS: 'decimals', RATIO: 'ratio', SECONDS: 's', SLOT: 'slot', COUNT: 'count' };
 
 /**
- * Control, bidi-override and invisible characters that can disguise text on screen: C0/C1 controls,
- * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul fillers, Khmer inherent vowels,
- * Mongolian vowel separator, zero-width and directional marks, line/paragraph separators, bidi
- * embeddings/overrides/isolates, word joiner and invisible operators, variation selectors, BOM,
- * interlinear annotation controls, and Unicode tag characters.
+ * Characters that can disguise text on screen, by Unicode property: every control (Cc), format (Cf:
+ * soft hyphen, bidi marks/embeddings/overrides/isolates, zero-width characters, word joiner and invisible
+ * operators, BOM, interlinear annotation, tag characters, Arabic/Syriac/Kaithi/Egyptian/shorthand/musical
+ * format controls, …), line separator (Zl), paragraph separator (Zp) and lone surrogate (Cs) code point;
+ * plus invisible characters of other categories: combining grapheme joiner, Hangul fillers, Khmer
+ * inherent vowels, Mongolian free variation selectors, variation selectors (incl. supplement), and the
+ * unassigned slots of the invisible-operator and tag blocks.
  */
-// eslint-disable-next-line no-control-regex
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 /** Hostile provider, model or receipt text: bounded, control/bidi/invisible characters made visible, never parsed. */
 export function safeText(s: string, max = 160): string {
