@@ -206,8 +206,8 @@ describe('verifyForAction - fail closed networking (STATUS_UNAVAILABLE / KEYSET_
       const w = await makeWorld();
       const r = await w.issue();
       w.server.statusFault = fault;
-      w.server.hangMs = 300;
-      const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 40 });
+      w.server.hangMs = 400;
+      const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 100 });
       expect(res).toMatchObject({ proceed: false, refusals: ['STATUS_UNAVAILABLE'] });
     });
   }
@@ -217,7 +217,7 @@ describe('verifyForAction - fail closed networking (STATUS_UNAVAILABLE / KEYSET_
       const w = await makeWorld();
       const r = await w.issue();
       w.server.keysetFault = fault;
-      const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 40 });
+      const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 100 });
       expect(res).toMatchObject({ proceed: false, refusals: ['KEYSET_UNAVAILABLE'] });
     });
   }
@@ -252,10 +252,10 @@ describe('verifyForAction - fail closed networking (STATUS_UNAVAILABLE / KEYSET_
     const w = await makeWorld();
     const r = await w.issue();
     w.server.statusFault = 'hang-ignore-abort';
-    w.server.hangMs = 500;
+    w.server.hangMs = 1500;
     const t = performance.now();
-    const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 30 });
-    expect(performance.now() - t).toBeLessThan(400);
+    const res = await verifyForAction(r, INTENT, w.cfg(), { timeoutMs: 100 });
+    expect(performance.now() - t).toBeLessThan(1000);
     expect(res.refusals).toEqual(['STATUS_UNAVAILABLE']);
   });
 

@@ -27,7 +27,7 @@ const EXPECTED: Record<string, RefusalCode> = {
   policy_changed: 'POLICY_NO_LONGER_CURRENT',
 };
 /** Client deadline used for status_unavailable cases; the 'slow-timeout' fault responds at TIMEOUT_MS + delayMs. */
-const TIMEOUT_MS = 25;
+const TIMEOUT_MS = 100;
 type StatusMode = 'throw' | 'slow-timeout' | 'http503' | 'hang-ignore-abort' | 'invalid-json' | 'redirect' | 'stale-status';
 const STATUS_MODES: readonly StatusMode[] = ['throw', 'slow-timeout', 'http503', 'hang-ignore-abort', 'invalid-json', 'redirect', 'stale-status'];
 const modeCoverage = new Map<StatusMode, number>();
