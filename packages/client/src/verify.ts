@@ -107,6 +107,8 @@ export const DEFAULT_TIMEOUT_MS = 5_000;
 export const DEFAULT_MAX_ACTION_DELAY_MS = 2_000;
 export const MAX_KEYSET_BYTES = 64 * 1024;
 export const MAX_STATUS_BYTES = 8 * 1024;
+/** Upper bound for a receipt's JSON form; a genuine receipt is well under 2 KiB. */
+export const MAX_RECEIPT_JSON_CHARS = 8 * 1024;
 /** Receipt ids that may be placed in a status URL. Anything else is refused without a request. */
 export const SAFE_RECEIPT_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
 
@@ -128,6 +130,22 @@ function readNow(clock: Clock): number {
   const t = clock.now();
   if (!Number.isFinite(t)) throw new TypeError('clock returned a non-finite time');
   return t;
+}
+
+/**
+ * Plain-data snapshot of an untrusted receipt: every later check reads the same immutable values, so getters,
+ * proxies or toJSON tricks cannot show one value to the signature check and another to the policy checks.
+ * Cycles, BigInt, oversize input => null (refused as SCHEMA).
+ */
+function snapshot(x: unknown): unknown {
+  if (x === null || typeof x !== 'object') return x;
+  try {
+    const s = JSON.stringify(x);
+    if (typeof s !== 'string' || s.length > MAX_RECEIPT_JSON_CHARS) return null;
+    return JSON.parse(s) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 /** intentHash of the consumer's own expected intent, or null if that intent is not a valid normalized intent. */
@@ -157,10 +175,11 @@ async function signatureValid(p: ReceiptPayload, signature: string, key: Trusted
  * Verify a receipt for a hypothetical action. `proceed` is true only when `refusals` is empty.
  * Throws TypeError only for programmer errors in `cfg`/`options`; every receipt or network problem is a refusal.
  */
-export async function verifyForAction(receipt: unknown, expectedIntent: NormalizedIntent, cfg: VerifierConfig, options: VerifyOptions = {}): Promise<VerifyResult> {
+export async function verifyForAction(untrustedReceipt: unknown, expectedIntent: NormalizedIntent, cfg: VerifierConfig, options: VerifyOptions = {}): Promise<VerifyResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   assertConfig(cfg, timeoutMs);
   const t0 = readNow(cfg.clock);
+  const receipt = snapshot(untrustedReceipt);
   const refusals = new Set<RefusalCode>();
 
   const shape = validateSignedReceiptShape(receipt);

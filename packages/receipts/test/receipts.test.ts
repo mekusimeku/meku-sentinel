@@ -193,6 +193,14 @@ describe('verifyReceiptSignature', () => {
     expect((await verifyReceiptSignature(null as unknown as SignedReceipt, ks, T0)).reason).toBe('SCHEMA');
   });
 
+  it('cyclic or oversized inputs are SCHEMA, never a throw', async () => {
+    const { ks, r } = await setup();
+    const cyclic: Record<string, unknown> = { ...r };
+    cyclic.self = cyclic;
+    expect((await verifyReceiptSignature(cyclic as unknown as SignedReceipt, ks, T0)).reason).toBe('SCHEMA');
+    expect((await verifyReceiptSignature({ ...r, payload: { ...r.payload, audience: 'x'.repeat(9000) } }, ks, T0)).reason).toBe('SCHEMA');
+  });
+
   it('rejects malformed and non-canonical signatures', async () => {
     const { ks, r } = await setup();
     const sigBytes = base64UrlDecode(r.signature);

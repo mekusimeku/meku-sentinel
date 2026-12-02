@@ -76,6 +76,28 @@ describe('verifyForAction - each refusal code', () => {
     expect(w.server.requests).toHaveLength(0);
   });
 
+  it('snapshots the receipt once: getters cannot show different values to different checks', async () => {
+    const w = await makeWorld();
+    const real = await w.issue({ decision: 'REVIEW' });
+    let reads = 0;
+    const payload: Record<string, unknown> = { ...real.payload };
+    Object.defineProperty(payload, 'decision', { enumerable: true, get: () => (reads++ === 0 ? 'REVIEW' : 'ALLOW') });
+    const res = await verifyForAction({ signature: real.signature, payload }, INTENT, w.cfg());
+    expect(reads).toBe(1);
+    expect(res.refusals).toEqual(['NOT_ALLOW']);
+  });
+
+  it('cyclic, BigInt-bearing and oversized receipts are SCHEMA refusals (no throw, no network)', async () => {
+    const w = await makeWorld();
+    const r = await w.issue();
+    const cyclic: Record<string, unknown> = { ...r };
+    cyclic.self = cyclic;
+    for (const bad of [cyclic, { ...r, payload: { ...r.payload, revision: 1n } }, { ...r, payload: { ...r.payload, audience: 'x'.repeat(9000) } }]) {
+      expect((await verifyForAction(bad, INTENT, w.cfg())).refusals).toEqual(['SCHEMA']);
+    }
+    expect(w.server.requests).toHaveLength(0);
+  });
+
   it('ALG: alg other than Ed25519 is refused (with SCHEMA)', async () => {
     const w = await makeWorld();
     const r = await w.issue();

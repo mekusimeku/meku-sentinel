@@ -167,7 +167,14 @@ export function keyValidAt(entry: PublicKeyEntry, t: number): boolean {
  */
 export async function verifyReceiptSignature(r: SignedReceipt, keyset: KeySet, nowMs: number): Promise<{ ok: boolean; reason: SignatureFailure | null }> {
   const fail = (reason: SignatureFailure) => ({ ok: false, reason });
-  const rec = r as unknown;
+  // Plain-data snapshot so every check below sees the same values (no getters/proxies/toJSON games).
+  let rec: unknown;
+  try {
+    const json = JSON.stringify(r);
+    rec = typeof json === 'string' && json.length <= 8192 ? (JSON.parse(json) as unknown) : null;
+  } catch {
+    rec = null;
+  }
   if (isPlainObject(rec) && isPlainObject(rec.payload) && rec.payload.alg !== 'Ed25519') return fail('ALG');
   const shape = validateSignedReceiptShape(rec);
   if (!shape.ok) return fail('SCHEMA');
