@@ -1,0 +1,13 @@
+# Policy calibration log — demo-conservative-v1 (pre-release)
+
+Thresholds are illustrative risk controls, not investment advice or empirical fraud thresholds. Changes before the first public release
+are made from non-cherry-picked live samples and recorded here; any change after release requires a new policy id/version.
+
+| # | Parameter | Proposed (handoff) | Live evidence | Decision |
+|---|---|---|---|---|
+| C1 | marketPriceMaxAgeSec | 60 s | CAL-1 (7 tokens) and CAL-2 (4 pools × 6 rounds, p50 25.7 s, 16/24 ≤ 60 s; one pool stale 372→690 s) | keep 60 s |
+| C2 | concentration source | chain top-20 token accounts, required | Public mainnet RPC returns 429 "Too many requests for a specific RPC call" for getTokenLargestAccounts on every probe (2026-12-02T12:50Z) | keep required, but accept either defined source: chain top-20 **accounts** (preferred) or CoinGecko top-20 **holders** distribution (`/tokens/{mint}/info`, `holders.distribution_percentage.top_10 + 11_20`, provider `last_updated` ≤ 24 h). If both are available the larger share is used. Neither → REVIEW. Labels never conflate accounts and owners. |
+| C3 | priceAlignmentToleranceSec | not specified | to be measured on hosted assessments | 60 s pending hosted samples |
+
+All other values are the handoff defaults (min reserve $50,000; exposure ≤ 0.005; divergence ≤ 0.05; |5m return| ≤ 0.15 when available;
+top-20 share ≤ 0.75; RPC max age 90 s; receipt TTL ≤ 30 s; skew 5 s; notional cap $10,000).
