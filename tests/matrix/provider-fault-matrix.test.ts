@@ -21,6 +21,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { PolicyEvidence } from '@sentinel/contracts';
 import { collectMandatoryEvidence, MAX_RETRIES } from '@sentinel/evidence';
+import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
 import { TEST_POLICY } from '../../packages/evidence/test/fixtures/policy';
 import { baseWorld, fakeEnv, MINT, POOL_A, POOL_B, TEST_API_KEY, type Endpoint, type Fault, type FaultVariant } from '../../packages/evidence/test/fixtures/world';
 
@@ -36,7 +37,7 @@ interface MatrixCase {
 const matrix = JSON.parse(readFileSync(new URL('../verification_matrix.json', import.meta.url), 'utf8')) as { cases: MatrixCase[] };
 const cases = matrix.cases.filter((c) => c.family === 'provider_fault');
 
-type FieldName = Exclude<keyof PolicyEvidence, 'findings' | 'conditions'>;
+type FieldName = Exclude<keyof PolicyEvidence, 'findings' | 'conditions' | 'holderConcentration'>;
 const FIELDS: FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'topAccounts', 'pool', 'pricePrimary', 'priceSecondary', 'return5m'];
 
 const CG_TARGETS: Endpoint[] = ['cg.token', `cg.trades.${POOL_A}`, `cg.trades.${POOL_B}`, `cg.ohlcv.minute.${POOL_A}`];
@@ -102,6 +103,7 @@ interface CaseReport {
   calls: number;
   budgetReservations: number;
   retriesSlept: number;
+  decision?: string;
   pass: boolean;
 }
 
@@ -199,6 +201,18 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     }
     expect(bundle.evidence.findings).toEqual([]);
     expect(JSON.stringify(bundle)).not.toContain(TEST_API_KEY);
+    // decision-level invariant through the REAL published policy (lead integration): a fault that outlives the retry
+    // budget must never yield ALLOW.
+    const result = evaluatePolicy({ chain: 'solana', mint: MINT, side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' }, bundle.evidence, DEMO_CONSERVATIVE_V1, f.clock.now());
+    const decision = result.decision;
+    report.decision = decision;
+    const REQUIRED: FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'topAccounts', 'pool', 'pricePrimary', 'priceSecondary'];
+    const requiredHit = !recovered && REQUIRED.some((fld) => affected.has(fld));
+    if (requiredHit) expect(decision, 'no favorable result on missing required evidence').not.toBe('ALLOW');
+    if (!recovered && affected.has('return5m') && !requiredHit) {
+      // optional metric ("when available"): ALLOW is permitted, but the gap must be surfaced, never hidden
+      expect(result.reasons.map((r) => r.code)).toContain('RETURN_5M_UNAVAILABLE');
+    }
     report.pass = true;
   });
 

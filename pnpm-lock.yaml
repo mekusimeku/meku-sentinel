@@ -33,6 +33,8 @@ importers:
         specifier: 4.170.0
         version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(bufferutil@4.2.0)(utf-8-validate@6.1.0)(vitest@4.1.12(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)))
 
+  apps/worker: {}
+
   packages/agent: {}
 
   packages/client: {}
