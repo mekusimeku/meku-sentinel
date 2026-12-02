@@ -287,7 +287,7 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
     };
     const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents, evidenceAt: col.evidenceAt }, signAt);
     if (committed.ok) return assessment;
-    // REVISION_CONFLICT: re-read the head; STALE_EVIDENCE: re-collect (next iteration); KILL_SWITCH: the next iteration
+    // Lost CAS: re-read the head; STALE_EVIDENCE: re-collect (next iteration); KILL_SWITCH: the next iteration
     // re-reads the conditions, so the decision becomes REVIEW (KILL_SWITCH_ACTIVE). Nothing was written in any case.
   }
   throw new ApiError('CONFLICT', 'concurrent revision conflict; retry');

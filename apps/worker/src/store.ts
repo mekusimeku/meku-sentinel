@@ -52,15 +52,20 @@ export interface CommitInput {
   nextCheckAt: number | null;
   extraEvents?: PendingEvent[];
   /**
-   * When the evidence behind this decision was collected (epoch ms; the collection start of its bundle). The subject's
-   * current decision is ordered by evidence time, not commit time: a candidate whose evidence is older than the current
-   * decision's is refused (STALE_EVIDENCE) and never becomes current (release review CORRECTNESS-3).
+   * Additive (release review CORRECTNESS-3): when the evidence behind this decision was collected (epoch ms; the collection
+   * start of its bundle). The subject's current decision is ordered by evidence time, not commit time: a candidate whose
+   * evidence is older than the current decision's is refused (STALE_EVIDENCE) and never becomes current. The engine always
+   * sends it; a caller that omits it gets no ordering check and leaves the subject's recorded evidence time unchanged.
    */
-  evidenceAt: number;
+  evidenceAt?: number;
 }
 
-export type CommitRefusal = 'REVISION_CONFLICT' | 'STALE_EVIDENCE' | 'KILL_SWITCH';
-export type CommitResult = { ok: true; previousReceiptId: string | null; previousState: 'SUPERSEDED' | 'REVOKED' | null } | { ok: false; reason: CommitRefusal; currentRevision: number };
+/**
+ * A lost revision CAS keeps its original shape `{ ok: false, currentRevision }`; the additive refusals carry `reason`:
+ * STALE_EVIDENCE (older evidence than the current decision) and KILL_SWITCH (an ALLOW while the switch is on).
+ */
+export type CommitRefusal = 'STALE_EVIDENCE' | 'KILL_SWITCH';
+export type CommitResult = { ok: true; previousReceiptId: string | null; previousState: 'SUPERSEDED' | 'REVOKED' | null } | { ok: false; currentRevision: number; reason?: CommitRefusal };
 
 /** The subject's revision and the evidence time of its current decision (null: unknown, e.g. a row from before the column). */
 export interface SubjectHead { revision: number; evidenceAt: number | null }
@@ -99,11 +104,12 @@ export class Store {
       const subj = this.db.first<{ revision: number; current_receipt_id: string | null; evidence_at: number | null }>(
         'SELECT revision, current_receipt_id, evidence_at FROM subjects WHERE subject_key = ?', input.subjectKey);
       const currentRev = subj ? subj.revision : 0;
-      if (currentRev !== input.expectedRevision) return { ok: false, reason: 'REVISION_CONFLICT', currentRevision: currentRev };
+      if (currentRev !== input.expectedRevision) return { ok: false, currentRevision: currentRev };
       // Evidence order, not commit order: an assessment that collected its evidence before the current decision's
       // evidence (e.g. an interactive assessment that awaited the model while a watch re-check committed) must not
       // supersede it. The engine re-collects and tries again.
-      if (subj && typeof subj.evidence_at === 'number' && input.evidenceAt < subj.evidence_at) return { ok: false, reason: 'STALE_EVIDENCE', currentRevision: currentRev };
+      const evidenceAt = typeof input.evidenceAt === 'number' && Number.isFinite(input.evidenceAt) ? input.evidenceAt : null;
+      if (subj && typeof subj.evidence_at === 'number' && evidenceAt !== null && evidenceAt < subj.evidence_at) return { ok: false, reason: 'STALE_EVIDENCE', currentRevision: currentRev };
       // The kill switch is re-checked in the same transaction as the write: an assessment that was already in flight when
       // the operator turned it on can never commit an ALLOW (release review CORRECTNESS-1).
       if (p.decision === 'ALLOW' && this.killSwitchOn()) return { ok: false, reason: 'KILL_SWITCH', currentRevision: currentRev };
@@ -134,8 +140,9 @@ export class Store {
       }
       this.db.run(
         `INSERT INTO subjects (subject_key, principal, intent_hash, revision, current_receipt_id, evidence_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(subject_key) DO UPDATE SET revision = excluded.revision, current_receipt_id = excluded.current_receipt_id, evidence_at = excluded.evidence_at`,
-        input.subjectKey, input.principal, input.intentHash, p.revision, p.receiptId, input.evidenceAt,
+         ON CONFLICT(subject_key) DO UPDATE SET revision = excluded.revision, current_receipt_id = excluded.current_receipt_id,
+           evidence_at = COALESCE(excluded.evidence_at, subjects.evidence_at)`,
+        input.subjectKey, input.principal, input.intentHash, p.revision, p.receiptId, evidenceAt,
       );
       this.db.run(
         'INSERT INTO assessments (id, principal, created_at, subject_key, revision, decision, watch_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',

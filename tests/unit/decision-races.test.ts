@@ -177,6 +177,19 @@ describe('commit ordering follows evidence time, not commit time (CORRECTNESS-3)
     expect(r).toEqual({ ok: false, reason: 'STALE_EVIDENCE', currentRevision: 1 });
     expect(sh.store.subjectHead(sk).revision).toBe(1);
     expect(sh.store.receiptStatus('rcpt_StaleEvidence00001', sh.clock.now(), await currentPolicyHash())).toBeNull();
+    // A lost revision CAS keeps its original result shape (no reason field) ...
+    const lost = sh.store.commit({
+      subjectKey: sk, principal: 'p1', intentHash: first.intentHash, expectedRevision: 0, receipt: { ...stale, payload: { ...stale.payload, revision: 1 } },
+      assessment: { ...first, assessmentId: 'asm_LostCasWriter0000001' }, watchId: null, nextCheckAt: null, evidenceAt: head.evidenceAt! + 10,
+    }, sh.clock.now());
+    expect(lost).toEqual({ ok: false, currentRevision: 1 });
+    // ... and a caller that sends no evidence time gets no ordering check and leaves the recorded one unchanged.
+    const legacy = sh.store.commit({
+      subjectKey: sk, principal: 'p1', intentHash: first.intentHash, expectedRevision: 1, receipt: stale,
+      assessment: { ...first, assessmentId: 'asm_NoEvidenceTime00001' }, watchId: null, nextCheckAt: null,
+    }, sh.clock.now());
+    expect(legacy.ok).toBe(true);
+    expect(sh.store.subjectHead(sk)).toEqual({ revision: 2, evidenceAt: head.evidenceAt });
   });
 });
 
