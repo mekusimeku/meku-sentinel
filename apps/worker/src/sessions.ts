@@ -1,13 +1,19 @@
-import { ApiError, base64UrlEncode, sha256Hex } from '@sentinel/contracts';
+import { ApiError, base64UrlDecode, base64UrlEncode, sha256Hex, timingSafeEqual, toHex, utf8 } from '@sentinel/contracts';
 import type { Db } from './db';
-import { HOUR, tryConsume } from './counters';
+import { HOUR, consumeInTx, peek, windowStart } from './counters';
 import type { Principal } from './service';
 
 export const SESSION_TTL_MS = HOUR;
+/** Per client bucket: one IPv6 /64 or one IPv4 address (/32). */
 export const SESSIONS_PER_IP_PER_HOUR = 12;
+/** Per client network: one IPv6 /48 or one IPv4 /24, so no single allocation can take more than 10 % of the global cap. */
+export const SESSIONS_PER_NETWORK_PER_HOUR = 60;
 export const ASSESSMENTS_PER_SESSION_PER_HOUR = 30;
 export const GLOBAL_SESSIONS_PER_HOUR = 600;
+/** Session rows (and the keyed bucket hash they hold) are deleted this long after the session expired. */
+export const SESSION_ROW_RETENTION_MS = 24 * HOUR;
 const TOKEN_RE = /^sntl_[A-Za-z0-9_-]{43}$/;
+const BUCKET_RE = /^[0-9a-f]{32}$/;
 
 export function newSessionToken(): string {
   const b = new Uint8Array(32);
@@ -19,23 +25,119 @@ export async function sessionIdFor(token: string): Promise<string> {
   return `ses_${(await sha256Hex(`sentinel-session:${token}`)).slice(0, 40)}`;
 }
 
-export async function createSession(db: Db, ipHash: string, now: number): Promise<{ sessionToken: string; sessionId: string; expiresAt: number }> {
-  if (!tryConsume(db, `rl:sess:ip:${ipHash}`, 1, SESSIONS_PER_IP_PER_HOUR, now, HOUR)) throw new ApiError('RATE_LIMITED', 'too many sessions from this network; try again later', 600);
-  if (!tryConsume(db, 'rl:sess:global', 1, GLOBAL_SESSIONS_PER_HOUR, now, HOUR)) throw new ApiError('RATE_LIMITED', 'demo capacity reached; try again later', 600);
+// ---------- client address buckets (never stored raw) ----------
+
+function parseIpv4(s: string): number[] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.every((x) => x <= 255) ? o : null;
+}
+
+/** Strict RFC 4291 text form (incl. `::` compression, an embedded IPv4 tail and a zone id) -> 8 groups, else null. */
+export function parseIpv6(input: string): number[] | null {
+  let s = input.split('%')[0]!;
+  if (s.length < 2 || s.length > 45 || !/^[0-9A-Fa-f:.]+$/.test(s)) return null;
+  if (s.includes('.')) {
+    const i = s.lastIndexOf(':');
+    const q = i < 0 ? null : parseIpv4(s.slice(i + 1));
+    if (!q) return null;
+    s = `${s.slice(0, i + 1)}${((q[0]! << 8) | q[1]!).toString(16)}:${((q[2]! << 8) | q[3]!).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groups = (h: string) => (h === '' ? [] : h.split(':'));
+  const a = groups(halves[0]!);
+  const b = halves.length === 2 ? groups(halves[1]!) : [];
+  if ([...a, ...b].some((g) => !/^[0-9A-Fa-f]{1,4}$/.test(g))) return null;
+  const missing = 8 - a.length - b.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  return [...a, ...Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...b].map((g) => parseInt(g, 16));
+}
+
+/**
+ * Rate-limit buckets for a client address: `host` is the IPv6 /64 (one subscriber LAN; address rotation inside it does not
+ * help) or the IPv4 address; `net` is the IPv6 /48 or the IPv4 /24. IPv4-mapped IPv6 counts as IPv4. Anything else
+ * (no or malformed `cf-connecting-ip`, i.e. local development only) shares one 'unknown' bucket.
+ */
+export function ipBuckets(raw: string | null): { host: string; net: string } {
+  const ip = (raw ?? '').trim();
+  let v4 = parseIpv4(ip);
+  const v6 = v4 ? null : parseIpv6(ip);
+  if (v6 && v6.slice(0, 5).every((x) => x === 0) && v6[5] === 0xffff) v4 = [v6[6]! >> 8, v6[6]! & 255, v6[7]! >> 8, v6[7]! & 255];
+  if (v4) return { host: `v4:${v4.join('.')}`, net: `v4:${v4.slice(0, 3).join('.')}.0/24` };
+  if (v6) {
+    const hex = (n: number) => n.toString(16).padStart(4, '0');
+    return { host: `v6:${v6.slice(0, 4).map(hex).join(':')}::/64`, net: `v6:${v6.slice(0, 3).map(hex).join(':')}::/48` };
+  }
+  return { host: 'unknown', net: 'unknown' };
+}
+
+/**
+ * Keyed, daily-rotated bucket hash: HMAC-SHA-256 with a random 256-bit pepper that lives only in this Durable Object's
+ * storage and is replaced at the first use of each UTC day (the old pepper is overwritten, so older hashes can no
+ * longer be linked to an address by anyone, operator included). 128-bit hex output.
+ */
+export async function keyedBucketHash(db: Db, bucket: string, now: number): Promise<string> {
+  const day = new Date(now).toISOString().slice(0, 10);
+  let rec: { day: string; key: string } | null = null;
+  try {
+    const v = JSON.parse(db.getMeta('ip_pepper') ?? 'null') as { day?: unknown; key?: unknown } | null;
+    if (v && typeof v.day === 'string' && typeof v.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v.key)) rec = { day: v.day, key: v.key };
+  } catch { rec = null; }
+  if (!rec || rec.day !== day) {
+    const k = new Uint8Array(32);
+    crypto.getRandomValues(k);
+    rec = { day, key: base64UrlEncode(k) };
+    db.setMeta('ip_pepper', JSON.stringify(rec));
+  }
+  const key = await crypto.subtle.importKey('raw', base64UrlDecode(rec.key) as Uint8Array<ArrayBuffer>, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(`sentinel-client-bucket:${bucket}`)));
+  return toHex(mac).slice(0, 32);
+}
+
+function retryAfterSec(now: number): number {
+  return Math.max(1, Math.ceil((windowStart(now, HOUR) + HOUR - now) / 1000));
+}
+
+/**
+ * Creates a guest session. Limits (fixed hourly windows, all-or-nothing): 12 per client bucket (/64 or IPv4 address),
+ * 60 per client network (/48 or /24) and 600 in total. The raw address is never stored: only the keyed bucket hash.
+ */
+export async function createSession(db: Db, clientIp: string | null, now: number): Promise<{ sessionToken: string; sessionId: string; expiresAt: number; bucket: string }> {
+  const b = ipBuckets(clientIp);
+  const host = await keyedBucketHash(db, `host:${b.host}`, now);
+  const net = await keyedBucketHash(db, `net:${b.net}`, now);
+  const limits: Array<[string, number, string]> = [
+    [`rl:sess:ip:${host}`, SESSIONS_PER_IP_PER_HOUR, 'too many sessions from this network; try again later'],
+    [`rl:sess:net:${net}`, SESSIONS_PER_NETWORK_PER_HOUR, 'too many sessions from this network; try again later'],
+    ['rl:sess:global', GLOBAL_SESSIONS_PER_HOUR, 'demo capacity reached; try again later'],
+  ];
+  const refused = db.tx(() => {
+    for (const [key, cap, message] of limits) if (peek(db, key, now, HOUR) + 1 > cap) return message;
+    for (const [key, cap] of limits) consumeInTx(db, key, 1, cap, now, HOUR);
+    return null;
+  });
+  if (refused !== null) throw new ApiError('RATE_LIMITED', refused, retryAfterSec(now));
   const sessionToken = newSessionToken();
   const sessionId = await sessionIdFor(sessionToken);
   const expiresAt = now + SESSION_TTL_MS;
-  db.run('INSERT INTO sessions (id, created_at, expires_at, ip_hash) VALUES (?, ?, ?, ?)', sessionId, now, expiresAt, ipHash);
-  db.run('DELETE FROM sessions WHERE expires_at < ?', now - 24 * HOUR);
-  return { sessionToken, sessionId, expiresAt };
+  db.run('INSERT INTO sessions (id, created_at, expires_at, ip_hash) VALUES (?, ?, ?, ?)', sessionId, now, expiresAt, host);
+  db.run('DELETE FROM sessions WHERE expires_at < ?', now - SESSION_ROW_RETENTION_MS);
+  return { sessionToken, sessionId, expiresAt, bucket: host };
 }
 
 export async function authenticateToken(db: Db, token: string | null, now: number): Promise<Principal | null> {
   if (!token || !TOKEN_RE.test(token)) return null;
   const id = await sessionIdFor(token);
-  const r = db.first<{ expires_at: number; revoked: number }>('SELECT expires_at, revoked FROM sessions WHERE id = ?', id);
+  const r = db.first<{ expires_at: number; revoked: number; ip_hash: string }>('SELECT expires_at, revoked, ip_hash FROM sessions WHERE id = ?', id);
   if (!r || r.revoked || r.expires_at <= now) return null;
-  return { kind: 'session', sessionId: id };
+  return BUCKET_RE.test(r.ip_hash) ? { kind: 'session', sessionId: id, bucket: r.ip_hash } : { kind: 'session', sessionId: id };
+}
+
+/** Quota bucket of a principal: its session's keyed client bucket, else (older rows, tests) the session itself. */
+export function bucketOf(p: Principal): string {
+  return typeof p.bucket === 'string' && BUCKET_RE.test(p.bucket) ? p.bucket : `ses:${p.sessionId}`;
 }
 
 export function bearer(req: Request): string | null {
@@ -43,4 +145,21 @@ export function bearer(req: Request): string | null {
   if (!h || h.length > 200) return null;
   const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(h);
   return m ? m[1]! : null;
+}
+
+/** Accepted SENTINEL_ADMIN_TOKEN: 24..512 printable ASCII characters without spaces (0x21-0x7E). Anything else disables admin. */
+export const ADMIN_TOKEN_RE = /^[\x21-\x7e]{24,512}$/;
+
+/**
+ * Admin credential check. The admin bearer has its own parser (any printable ASCII, so `openssl rand -base64 32` or a
+ * password-manager token works), and both sides are compared as SHA-256 digests in constant time (equal length, so the
+ * comparison leaks neither content nor length). False when the secret is unset or not a valid admin token.
+ */
+export async function adminAuthorized(req: Request, secret: string | undefined): Promise<boolean> {
+  if (typeof secret !== 'string' || !ADMIN_TOKEN_RE.test(secret)) return false;
+  const h = req.headers.get('authorization');
+  const m = h && h.length <= 600 ? /^Bearer ([\x21-\x7e]{1,512})$/.exec(h) : null;
+  const given = m ? m[1]! : '';
+  const [a, b] = await Promise.all([sha256Hex(`sentinel-admin:${given}`), sha256Hex(`sentinel-admin:${secret}`)]);
+  return timingSafeEqual(a, b) && given.length > 0;
 }

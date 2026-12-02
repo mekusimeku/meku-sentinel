@@ -64,7 +64,9 @@ const STATUS_FIELDS = ['receiptId', 'environment', 'state', 'decision', 'revisio
 
 /** Strict ReceiptStatus parse; null when anything is off. */
 export function parseStatus(v: unknown): ReceiptStatus | null {
-  if (!isPlainObject(v) || exactKeys(v, STATUS_FIELDS).length) return null;
+  // payloadHash: optional for compatibility with older issuers; when present it must be a SHA-256 hex digest.
+  if (!isPlainObject(v) || exactKeys(v, STATUS_FIELDS, ['payloadHash']).length) return null;
+  if (v.payloadHash !== undefined && (typeof v.payloadHash !== 'string' || !HASH_RE.test(v.payloadHash))) return null;
   if (typeof v.receiptId !== 'string' || v.receiptId.length < 16 || v.receiptId.length > 128) return null;
   if (v.environment !== 'live' && v.environment !== 'replay') return null;
   if (v.state !== 'CURRENT' && v.state !== 'SUPERSEDED' && v.state !== 'REVOKED' && v.state !== 'EXPIRED') return null;

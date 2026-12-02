@@ -20,6 +20,7 @@ import {
   normalizeIntent,
   parseDecimal,
   parseRfc3339,
+  sha256Hex,
   toRfc3339,
   utf8,
   validateSignedReceiptShape,
@@ -240,11 +241,15 @@ export async function verifyForAction(untrustedReceipt: unknown, expectedIntent:
     ) {
       refusals.add('STATUS_UNAVAILABLE');
     } else {
+      // payloadHash (sent by every current SENTINEL issuer) binds the status to the exact signed payload, so a receipt
+      // re-signed under a genuine receipt id (e.g. with a stolen key, for another intent) never matches it.
+      const payloadBound = status.payloadHash === undefined || status.payloadHash === (await sha256Hex(canonicalize(p)));
       if (
         status.state !== 'CURRENT' ||
         status.decision !== p.decision ||
         parseRfc3339(status.issuedAt) !== iat ||
-        parseRfc3339(status.expiresAt) !== parseRfc3339(p.expiresAt)
+        parseRfc3339(status.expiresAt) !== parseRfc3339(p.expiresAt) ||
+        !payloadBound
       ) refusals.add('STATUS_NOT_CURRENT');
       if (status.revision !== p.revision || status.currentRevision !== p.revision) refusals.add('REVISION_MISMATCH');
       if (status.policyHash !== p.policyHash) refusals.add('POLICY_MISMATCH');

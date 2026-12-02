@@ -7,6 +7,8 @@ import type { Assessment, KeySet, ReceiptStatus, SignedReceipt, WatchEvent, Watc
 export interface Principal {
   kind: 'session';
   sessionId: string; // opaque id derived from the hashed bearer token; never the token itself
+  /** Additive (ops review fix): keyed, daily-rotated hash of the session's client bucket (/64 or IPv4); quota key only. */
+  bucket?: string;
 }
 
 export interface SentinelService {

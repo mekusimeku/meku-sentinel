@@ -27,6 +27,9 @@ export const SCHEMA: string[] = [
      revision INTEGER NOT NULL, data TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS events_watch ON events (watch_id, seq)`,
   `CREATE TABLE IF NOT EXISTS stream_obs (mint TEXT PRIMARY KEY, price TEXT, pool TEXT, observed_at INTEGER, received_at INTEGER NOT NULL, reserve TEXT)`,
+  // Additive (ops review fix): the keyed client bucket that started each watch, for per-client watch limits and budget shares.
+  `CREATE TABLE IF NOT EXISTS watch_owners (watch_id TEXT PRIMARY KEY, bucket TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS watch_owners_bucket ON watch_owners (bucket)`,
 ];
 
 export type Row = Record<string, SqlStorageValue>;

@@ -142,7 +142,7 @@ const WATCH: Spec = {
 
 const STATUS: Spec = {
   receiptId: 's', environment: ENV, state: ['CURRENT', 'SUPERSEDED', 'REVOKED', 'EXPIRED'], decision: DEC, revision: 'i', currentRevision: 'i',
-  issuedAt: 't', expiresAt: 't', checkedAt: 't', policyHash: 's', policyCurrent: 'b', revokedReason: 's?',
+  issuedAt: 't', expiresAt: 't', checkedAt: 't', policyHash: 's', policyCurrent: 'b', revokedReason: 's?', payloadHash: 'h?',
 };
 
 export const readAssessment = (v: unknown): Assessment => read(v, ASSESSMENT, 'assessment');

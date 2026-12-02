@@ -1,8 +1,9 @@
 /**
  * Ed25519 signing keys for SENTINEL receipts (WebCrypto only, no runtime dependencies).
  *
- * A signing key is generated once, persisted as a private JWK in the host secret manager and
- * re-imported as a NON-extractable CryptoKey for use. Only the public half (`x`) is ever published.
+ * A signing key is generated once (or provisioned by the operator), persisted as a private JWK in the issuer's private
+ * server storage (the Worker keeps it in its Durable Object; see apps/worker/src/keys.ts for provisioning and rotation)
+ * and re-imported as a NON-extractable CryptoKey for use. Only the public half (`x`) is ever published.
  */
 import { base64UrlDecode, base64UrlEncode, parseRfc3339, toRfc3339, utf8, type Environment, type PublicKeyEntry } from '@sentinel/contracts';
 
