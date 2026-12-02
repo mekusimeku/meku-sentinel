@@ -5,6 +5,7 @@ const POOL1 = 'C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg';
 const POOL2 = 'C1MgLojNLWBKADvu9BHdtgzz1oZX4dZ5zGdGcgvvW8Wz';
 const SOL = 'So11111111111111111111111111111111111111112';
 const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const LONGTAIL = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'; // synthetic long-tail base token for the demo catalog test
 
 const ALPH = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function b58(bytes) { let n = 0n; for (const x of bytes) n = (n << 8n) | BigInt(x); let o = ''; while (n > 0n) { o = ALPH[Number(n % 58n)] + o; n /= 58n; } for (const x of bytes) { if (x === 0) o = '1' + o; else break; } return o; }
@@ -50,6 +51,14 @@ async function coingecko(url, now) {
     const quote = SOL;
     return json({ data: { id: 'synthetic', type: 'ohlcv_request_response', attributes: { ohlcv_list: [[t, 0.2415, 0.2416, 0.2414, 0.2415, 100], [t - 300, 0.2410, 0.2412, 0.2409, 0.2411, 50]] } }, meta: { base: { address: MINT, name: 'SYNTH', symbol: 'SYN', coingecko_coin_id: null }, quote: { address: quote, name: 'Wrapped SOL', symbol: 'SOL', coingecko_coin_id: 'wrapped-solana' } }, _pool: pool });
   }
+  if (p === '/onchain/networks/solana/trending_pools') {
+    if (state.scenario === 'trending_redirect') return new Response(null, { status: 302, headers: { location: 'https://example.invalid/elsewhere' } });
+    // SYNTHETIC trending list: a major (skipped by the outcome-blind rule), then a long-tail pool below $1M reserve.
+    return json({ data: [
+      { id: `solana_${POOL1}`, type: 'pool', attributes: { reserve_in_usd: '5000000', name: 'SYNTH / SOL' }, relationships: { base_token: { data: { id: `solana_${SOL}`, type: 'token' } } } },
+      { id: `solana_${POOL2}`, type: 'pool', attributes: { reserve_in_usd: '250000.5', name: 'LONGTAIL <b>x</b> / SOL' }, relationships: { base_token: { data: { id: `solana_${LONGTAIL}`, type: 'token' } } } },
+    ] });
+  }
   if (p === `/onchain/networks/solana/tokens/${MINT}/info`) return json({ data: { id: `solana_${MINT}`, type: 'token', attributes: { address: MINT, mint_authority: 'no', freeze_authority: 'no', holders: { count: 1000, distribution_percentage: { top_10: '40', '11_20': '5', '21_40': '5', rest: '50' }, last_updated: iso(now) } } } });
   return json({ status: { error_code: 404, error_message: 'not found (synthetic)' } }, 404);
 }
@@ -84,4 +93,4 @@ export async function outbound(req) {
   if (RPC_HOSTS.has(url.hostname)) return rpc(req);
   return new Response('blocked by test outbound (synthetic)', { status: 400 });
 }
-export const FIXTURE = { MINT, POOL1, POOL2 };
+export const FIXTURE = { MINT, POOL1, POOL2, LONGTAIL };

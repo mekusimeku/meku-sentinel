@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  ApiError, base58Encode, isPlainObject, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
+  ApiError, base58Encode, canonicalize, isPlainObject, sha256Hex, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
   toRfc3339, validateIntent, type ApiErrorCode, type Assessment, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
   type ReceiptStatus, type SignedReceipt, type StreamStatus, type WatchEvent, type WatchState,
 } from '@sentinel/contracts';
-import type { SyntheticParams, EvidenceBundle } from '@sentinel/evidence';
+import { COINGECKO_PRO_HOST, CG_API_KEY_HEADER, defaultRandom, defaultSleep, requestJson, type SyntheticParams, type EvidenceBundle } from '@sentinel/evidence';
 import { Db } from './db';
 import { settings, type Env, type Settings } from './env';
 import { SqlBudget } from './budget';
@@ -12,8 +12,11 @@ import { KeyRing } from './keys';
 import { Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
-import { authenticateToken, createSession, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
+import { authenticateToken, bucketOf, createSession, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
 import { HOUR, tryConsume, DAY } from './counters';
+import { BUCKET_SHARE } from './budget';
+import { errorResponse } from './http';
+import { hasRetainedData, purgeExpired, NEXT_PURGE_META, PURGE_INTERVAL_MS } from './retention';
 import type { Principal } from './service';
 
 export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: ApiErrorCode; message: string; retryAfterSec: number | null } };
@@ -26,6 +29,13 @@ export const MIN_WATCH_SEC = 60;
 export const MAX_WATCH_SEC = 3600;
 export const REPLAY_BASELINE: SyntheticParams = { reserveUsd: '1000000', priceStale: false, unknownExtension: false, priceDivergence: '0', removePrice: false };
 export const REPLAY_CHANGES = ['LOWER_RESERVE', 'REMOVE_PRICE', 'STALE_PRICE', 'DIVERGE_PRICE', 'RESTORE'] as const;
+/**
+ * Watch capacity (ops review fix SECURITY-2). Live and replay watches live in separate Durable Objects, so the Challenge
+ * Lab has its own capacity that live watches can never consume. Replay spends no provider or AI budget, so its global cap
+ * is higher. One client bucket (IPv6 /64 or IPv4 address, across all of its sessions) may hold at most WATCHES_PER_CLIENT.
+ */
+export const REPLAY_MAX_WATCHES = 40;
+export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live: 3, replay: 4 };
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
 
 let REPLAY_MINT: string | null = null;
@@ -120,9 +130,11 @@ export class SentinelCore extends DurableObject<Env> {
     return c;
   }
 
-  private engine(): EngineContext {
+  /** `bucket`: the client bucket whose budget share provider and AI calls spend (see BUCKET_SHARE); none for system reads. */
+  private engine(bucket?: string): EngineContext {
     return {
-      environment: this.environment!, settings: this.cfg!, env: this.env, store: this.store!, keys: this.keys!, budget: this.budget!,
+      environment: this.environment!, settings: this.cfg!, env: this.env, store: this.store!, keys: this.keys!,
+      budget: bucket === undefined ? this.budget! : this.budget!.forBucket(bucket),
       clock: systemClock, fetch: (i, init) => fetch(i, init), conditions: () => this.conditions(),
       streamObservation: (mint) => {
         const o = this.obs.get(mint);
@@ -142,13 +154,21 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   // ---------- sessions ----------
-  async sessionCreate(environment: Environment, ipHash: string): Promise<RpcResult<{ sessionToken: string; expiresAt: string; limits: Record<string, number> }>> {
+  /** `clientIp`: the raw `cf-connecting-ip` value; it is reduced to a keyed bucket hash here and never stored. */
+  async sessionCreate(environment: Environment, clientIp: string | null): Promise<RpcResult<{ sessionToken: string; expiresAt: string; limits: Record<string, number> }>> {
     return this.call(environment, async () => {
       if (environment !== 'live') throw new ApiError('FORBIDDEN', 'sessions are issued by the live service');
-      const s = await createSession(this.db, ipHash.slice(0, 64), Date.now());
+      const s = await createSession(this.db, typeof clientIp === 'string' ? clientIp.slice(0, 64) : null, Date.now());
+      await this.ensurePurgeAlarm();
+      const cfg = this.cfg!;
       return {
         sessionToken: s.sessionToken, expiresAt: toRfc3339(s.expiresAt),
-        limits: { assessmentsPerHour: ASSESSMENTS_PER_SESSION_PER_HOUR, maxActiveWatches: this.cfg!.maxWatchesPerSession, maxWatchSec: MAX_WATCH_SEC, sessionTtlSec: SESSION_TTL_MS / 1000 },
+        limits: {
+          assessmentsPerHour: ASSESSMENTS_PER_SESSION_PER_HOUR, maxActiveWatches: cfg.maxWatchesPerSession, maxWatchSec: MAX_WATCH_SEC, sessionTtlSec: SESSION_TTL_MS / 1000,
+          maxActiveWatchesPerClient: WATCHES_PER_CLIENT.live,
+          aiDailyUnitsPerClient: Math.max(1, Math.floor(cfg.aiDailyCap * BUCKET_SHARE.WORKERS_AI!.day)),
+          coingeckoDailyCallsPerClient: Math.max(1, Math.floor(cfg.restDailyCap * BUCKET_SHARE.COINGECKO_REST!.day)),
+        },
       };
     });
   }
@@ -173,8 +193,9 @@ export class SentinelCore extends DurableObject<Env> {
       }
       if (this.killSwitch()) throw new ApiError('KILL_SWITCH', 'SENTINEL is paused by its operator (kill switch)');
       if (!tryConsume(this.db, `rl:assess:${p.sessionId}`, 1, ASSESSMENTS_PER_SESSION_PER_HOUR, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'session assessment quota reached', 600);
-      const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null });
+      const assessment = await runAssessment(this.engine(bucketOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null });
       this.store!.recordIdempotency(p.sessionId, v.value.requestId, ih, assessment.assessmentId, Date.now());
+      await this.ensurePurgeAlarm();
       return { status: 201 as const, assessment };
     });
   }
@@ -201,7 +222,12 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   private state(w: WatchRow): WatchState {
-    return toWatchState(w, this.environment!, this.store!, this.db, this.stream?.status() ?? 'DISABLED', Date.now());
+    return toWatchState(w, this.environment!, this.store!, this.db, this.streamState(), Date.now());
+  }
+
+  /** One stream state for health, watches and /api/v1/stream/status: DISABLED whenever the WebSocket provider gate is closed. */
+  private streamState(): StreamStatus {
+    return this.providerGate('COINGECKO_WS') !== null ? 'DISABLED' : this.stream?.status() ?? 'DISABLED';
   }
 
   private parseWatchBody(body: unknown): { intentInput: unknown; durationSec: number } {
@@ -221,12 +247,26 @@ export class SentinelCore extends DurableObject<Env> {
     return r?.n ?? 0;
   }
 
+  private activeCountForBucket(bucket: string): number {
+    return this.db.first<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM watches w JOIN watch_owners o ON o.watch_id = w.id WHERE o.bucket = ? AND w.lifecycle = 'ACTIVE' AND w.expires_at > ?",
+      bucket, Date.now())?.n ?? 0;
+  }
+
+  /** Global watch capacity of this environment (replay: its own, larger capacity; see REPLAY_MAX_WATCHES). */
+  private maxWatches(): number {
+    return this.environment === 'replay' ? REPLAY_MAX_WATCHES : this.cfg!.maxWatches;
+  }
+
   private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null): string {
     const now = Date.now();
     const id = randomId('wch_', 16);
+    const bucket = bucketOf(p);
     this.db.tx(() => {
-      if (this.activeCount() >= this.cfg!.maxWatches) throw new ApiError('QUOTA_EXCEEDED', 'global watch capacity reached; try later', 120);
+      if (this.activeCount() >= this.maxWatches()) throw new ApiError('QUOTA_EXCEEDED', 'global watch capacity reached; try later', 120);
       if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
+      if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network reached; stop a watch or try later', 120);
+      this.db.run('INSERT OR REPLACE INTO watch_owners (watch_id, bucket) VALUES (?, ?)', id, bucket);
       this.db.run(
         `INSERT INTO watches (id, principal, subject_key, intent, intent_hash, mint, lifecycle, created_at, expires_at, next_check_at, replay_state)
          VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)`,
@@ -249,7 +289,7 @@ export class SentinelCore extends DurableObject<Env> {
       const intent = normalizeIntent(v.value);
       const ih = await computeIntentHash(intent);
       const id = this.createWatchRow(p, intent, ih, durationSec, null);
-      const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
+      const assessment = await runAssessment(this.engine(bucketOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -294,8 +334,15 @@ export class SentinelCore extends DurableObject<Env> {
       if (!/^rcpt_[A-Za-z0-9_-]{16,40}$/.test(id)) throw new ApiError('NOT_FOUND', 'receipt not found');
       const s = this.store!.receiptStatus(id, Date.now(), await currentPolicyHash());
       if (!s) throw new ApiError('NOT_FOUND', 'receipt not found');
-      return s;
+      return this.withPayloadHash(s);
     });
+  }
+
+  /** Adds `payloadHash` = SHA-256(JCS(stored signed payload)) to a status (see ReceiptStatus.payloadHash). */
+  private async withPayloadHash(s: ReceiptStatus): Promise<ReceiptStatus> {
+    const r = this.db.first<{ payload: string }>('SELECT payload FROM receipts WHERE id = ?', s.receiptId);
+    if (!r) throw new ApiError('NOT_FOUND', 'receipt not found');
+    return { ...s, payloadHash: await sha256Hex(canonicalize(JSON.parse(r.payload))) };
   }
 
   async keyset(environment: Environment): Promise<RpcResult<KeySet>> {
@@ -344,7 +391,8 @@ export class SentinelCore extends DurableObject<Env> {
         principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: next,
         extraEvents: [{ type: 'REPLAY_INJECTION', data: { change, label: 'CONTROLLED TEST INPUT (synthetic)' } }],
       });
-      const previousReceiptStatus = prevId ? this.store!.receiptStatus(prevId, Date.now(), await currentPolicyHash()) : null;
+      const prevStatus = prevId ? this.store!.receiptStatus(prevId, Date.now(), await currentPolicyHash()) : null;
+      const previousReceiptStatus = prevStatus ? await this.withPayloadHash(prevStatus) : null;
       return { watch: this.state(this.watchRow(id)!), assessment, previousReceiptStatus };
     });
   }
@@ -386,7 +434,7 @@ export class SentinelCore extends DurableObject<Env> {
       const u = this.budget!.usage();
       const providers = {
         coingeckoRest: { state: pstate('COINGECKO_REST'), lastSuccessAt: coarse(ph('COINGECKO_REST')?.last_success_at) },
-        coingeckoWs: { state: this.providerGate('COINGECKO_WS') ? 'DISABLED' : this.stream?.status() ?? 'DISABLED', lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null) },
+        coingeckoWs: { state: this.streamState(), lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null) },
         solanaRpc: { state: pstate('SOLANA_RPC'), lastSuccessAt: coarse(ph('SOLANA_RPC')?.last_success_at) },
       };
       const ai = { state: pstate('WORKERS_AI'), provider: 'cloudflare-workers-ai', model: cfg.aiModel, lastSuccessAt: coarse(ph('WORKERS_AI')?.last_success_at) };
@@ -414,33 +462,33 @@ export class SentinelCore extends DurableObject<Env> {
         if (Date.now() - c.at < 15 * 60_000) return c.item ? [...base, c.item] : base;
       }
       let item: { mint: string; label: string; selection: string } | null = null;
-      const gate = await this.budget!.reserve('COINGECKO_REST', 1, 'interactive');
-      if (gate.ok && this.env.COINGECKO_API_KEY) {
-        try {
-          const ctl = new AbortController();
-          const timer = setTimeout(() => ctl.abort(), 8000);
-          const r = await fetch(`${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`, { headers: { 'x-cg-pro-api-key': this.env.COINGECKO_API_KEY, accept: 'application/json' }, redirect: 'error', signal: ctl.signal });
-          clearTimeout(timer);
-          this.budget!.report('COINGECKO_REST', r.ok ? 'OK' : 'HTTP_ERROR', r.status);
-          if (r.ok) {
-            const text = await r.text();
-            if (text.length < 400_000) {
-              const j = JSON.parse(text) as { data?: Array<{ attributes?: { reserve_in_usd?: unknown; name?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }> };
-              const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
-              for (const p of j.data ?? []) {
-                const id = p.relationships?.base_token?.data?.id;
-                const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';
-                const res = typeof p.attributes?.reserve_in_usd === 'string' ? p.attributes.reserve_in_usd : '';
-                let reserveOk = false;
-                try { reserveOk = parseProviderDecimal(res).lt(parseProviderDecimal('1000000')); } catch { reserveOk = false; }
-                if (mint && !majors.has(mint) && reserveOk && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
-                  item = { mint, label: 'Long-tail sample (selected live)', selection: `First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched ${toRfc3339(Date.now())}) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.` };
-                  break;
-                }
-              }
+      // Same hardened path as evidence collection (requestJson): fixed host + route template, budget reserved and reported,
+      // circuit accounting, redirect: 'manual' (Workers reject 'error'), timeout over headers and body, streamed byte cap.
+      const key = this.env.COINGECKO_API_KEY;
+      if (this.cfg!.hasCoingeckoKey && typeof key === 'string' && !/[\r\n]/.test(key)) {
+        const r = await requestJson({
+          fetch: (u, init) => fetch(u, init), clock: systemClock, budget: this.budget!, priority: 'interactive', allowedHosts: new Set([COINGECKO_PRO_HOST]),
+          timeoutMs: 8000, maxRetries: 0, sleep: defaultSleep, random: defaultRandom, deadlineAtMs: null,
+        }, {
+          provider: 'COINGECKO_REST', route: 'GET /onchain/networks/solana/trending_pools', url: `${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`,
+          method: 'GET', headers: { [CG_API_KEY_HEADER]: key, accept: 'application/json' }, maxBodyBytes: 400_000,
+        }, []);
+        if (r.ok) {
+          const j = r.data as { data?: unknown };
+          const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
+          const pools = Array.isArray(j?.data) ? (j.data as Array<{ attributes?: { reserve_in_usd?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }>) : [];
+          for (const p of pools.slice(0, 100)) {
+            const id = p?.relationships?.base_token?.data?.id;
+            const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';
+            const res = typeof p?.attributes?.reserve_in_usd === 'string' ? p.attributes.reserve_in_usd : '';
+            let reserveOk = false;
+            try { reserveOk = parseProviderDecimal(res).lt(parseProviderDecimal('1000000')); } catch { reserveOk = false; }
+            if (mint && !majors.has(mint) && reserveOk && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+              item = { mint, label: 'Long-tail sample (selected live)', selection: `First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched ${toRfc3339(Date.now())}) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.` };
+              break;
             }
           }
-        } catch { this.budget!.report('COINGECKO_REST', 'NETWORK_ERROR', null); }
+        }
       }
       this.db.setMeta('demo_longtail', JSON.stringify({ at: Date.now(), item }));
       return item ? [...base, item] : base;
@@ -448,7 +496,10 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   async streamStatus(environment: Environment): Promise<RpcResult<StreamDiagnostics | null>> {
-    return this.call(environment, () => this.stream?.diagnostics() ?? null);
+    return this.call(environment, () => {
+      const d = this.stream?.diagnostics() ?? null;
+      return d ? { ...d, state: this.streamState() } : null;
+    });
   }
 
   // ---------- stream integration ----------
@@ -523,8 +574,20 @@ export class SentinelCore extends DurableObject<Env> {
     return this.running;
   }
 
+  /** Keeps an alarm pending while retained data exists, so the retention purge runs even when no watch is active. */
+  private async ensurePurgeAlarm(): Promise<void> {
+    const next = Number(this.db.getMeta(NEXT_PURGE_META) ?? '0');
+    const at = next > 0 ? next : Date.now() + PURGE_INTERVAL_MS;
+    if (next <= 0) this.db.setMeta(NEXT_PURGE_META, String(at));
+    await this.scheduleAlarm(Math.max(Date.now() + 1_000, at));
+  }
+
   private async tickInner(): Promise<void> {
     const now = Date.now();
+    if (now >= Number(this.db.getMeta(NEXT_PURGE_META) ?? '0')) {
+      purgeExpired(this.db, now);
+      this.db.setMeta(NEXT_PURGE_META, String(now + PURGE_INTERVAL_MS));
+    }
     const expired = this.db.all<WatchRow & Record<string, SqlStorageValue>>("SELECT * FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at <= ?", now) as unknown as WatchRow[];
     for (const w of expired) this.finishWatch(w, 'EXPIRED', 'WATCH_EXPIRED');
     const due = this.db.all<WatchRow & Record<string, SqlStorageValue>>("SELECT * FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at > ? AND next_check_at IS NOT NULL AND next_check_at <= ? ORDER BY next_check_at ASC LIMIT 10", now, now) as unknown as WatchRow[];
@@ -533,8 +596,10 @@ export class SentinelCore extends DurableObject<Env> {
       const fresh = this.watchRow(w.id);
       if (!fresh || fresh.lifecycle !== 'ACTIVE') continue; // stop raced the recheck: never resurrect
       const before = Date.now();
+      const owner = this.db.first<{ bucket: string }>('SELECT bucket FROM watch_owners WHERE watch_id = ?', w.id);
       try {
-        await runAssessment(this.engine(), JSON.parse(w.intent) as NormalizedIntent, {
+        // A recheck spends its owner's client share (live only; replay uses no provider or AI budget).
+        await runAssessment(this.engine(owner?.bucket ?? `ses:${w.principal}`), JSON.parse(w.intent) as NormalizedIntent, {
           principal: w.principal, requestId: `watch_${w.id}`, watchId: w.id, priority: 'background', nextCheckAt: before + RECHECK_INTERVAL_MS, bundleCache: cache,
           replay: w.replay_state ? (JSON.parse(w.replay_state) as SyntheticParams) : undefined,
         });
@@ -558,7 +623,8 @@ export class SentinelCore extends DurableObject<Env> {
       next = await this.stream.sync(mints);
     }
     const r = this.db.first<{ n: number | null; x: number | null }>("SELECT MIN(next_check_at) AS n, MIN(expires_at) AS x FROM watches WHERE lifecycle = 'ACTIVE'");
-    const cands = [r?.n ?? null, r?.x ?? null, next].filter((v): v is number => typeof v === 'number');
+    const purgeAt = hasRetainedData(this.db) ? Number(this.db.getMeta(NEXT_PURGE_META) ?? '0') || null : null;
+    const cands = [r?.n ?? null, r?.x ?? null, next, purgeAt].filter((v): v is number => typeof v === 'number');
     if (cands.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, Math.min(...cands)));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -568,12 +634,16 @@ export class SentinelCore extends DurableObject<Env> {
     const url = new URL(request.url);
     const environment = request.headers.get('x-sentinel-env');
     const principal = request.headers.get('x-sentinel-principal');
+    const rid = request.headers.get('x-request-id') ?? '';
+    // Same REST error envelope and cache-control: no-store as every other route (docs/API.md).
+    const notFound = () => errorResponse(new ApiError('NOT_FOUND', 'watch not found'), /^req_[A-Za-z0-9_-]{1,40}$/.test(rid) ? rid : '');
     const m = /^\/api\/v1\/(?:replay\/)?watches\/(wch_[A-Za-z0-9_-]{16,40})\/events$/.exec(url.pathname);
-    if ((environment !== 'live' && environment !== 'replay') || !principal || !m) return new Response('not found', { status: 404 });
-    try { this.init(environment); } catch { return new Response('not found', { status: 404 }); }
+    if ((environment !== 'live' && environment !== 'replay') || !principal || !m) return notFound();
+    try { this.init(environment); } catch { return notFound(); }
     const w = this.watchRow(m[1]!);
-    if (!w || w.principal !== principal) return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'watch not found', requestId: request.headers.get('x-request-id') ?? '', retryable: false } }), { status: 404, headers: { 'content-type': 'application/json' } });
-    const lastId = request.headers.get('last-event-id') ?? url.searchParams.get('after') ?? '0';
+    if (!w || w.principal !== principal) return notFound();
+    // Resume point: the Last-Event-ID header wins; otherwise ?after=<seq>. An empty header counts as absent.
+    const lastId = request.headers.get('last-event-id') || url.searchParams.get('after') || '0';
     let after = /^\d{1,15}$/.test(lastId) ? Number(lastId) : 0;
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const writer = writable.getWriter();

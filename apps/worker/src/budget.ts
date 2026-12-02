@@ -16,6 +16,22 @@ export interface BudgetCaps {
 export const BACKGROUND_SHARE = 0.8;
 
 /**
+ * Per-client-bucket share of the shared caps (ops review fix SECURITY-3). A bucket is the keyed hash of a guest session's
+ * IPv6 /64 or IPv4 address (sessions.ts), so opening more sessions does not buy more budget. One bucket may use at most
+ * this fraction of each daily cap (and of the CoinGecko REST minute cap); watch rechecks spend their owner's share.
+ */
+export const BUCKET_SHARE: Readonly<Partial<Record<Provider, { day: number; minute?: number }>>> = {
+  WORKERS_AI: { day: 0.2 },
+  COINGECKO_REST: { day: 0.2, minute: 0.5 },
+};
+/**
+ * The last NEWCOMER_RESERVE of each shared daily cap is kept for buckets that have used less than NEWCOMER_UNITS today
+ * (about one AI-assisted assessment, or three assessments' worth of CoinGecko calls), so heavy users cannot take it all.
+ */
+export const NEWCOMER_RESERVE = 0.2;
+export const NEWCOMER_UNITS: Readonly<Partial<Record<Provider, number>>> = { WORKERS_AI: 4, COINGECKO_REST: 15 };
+
+/**
  * Persisted budget gate used by EVERY provider path (REST incl. retries, RPC, AI, WebSocket accounting).
  * Counters live in Durable Object SQLite, so they survive restarts and deploys.
  */
@@ -25,7 +41,13 @@ export class SqlBudget implements BudgetGate {
     private readonly caps: BudgetCaps,
     private readonly now: () => number,
     private readonly gate: (provider: Provider) => BudgetDenial | null, // kill switch, access ended, live disabled
+    private readonly bucket: string | null = null,
   ) {}
+
+  /** Same shared counters and gate, plus the per-bucket share for `bucket` (see BUCKET_SHARE / NEWCOMER_RESERVE). */
+  forBucket(bucket: string): SqlBudget {
+    return new SqlBudget(this.db, this.caps, this.now, this.gate, bucket);
+  }
 
   private limits(provider: Provider): Array<{ key: string; cap: number; window: number }> {
     switch (provider) {
@@ -51,12 +73,28 @@ export class SqlBudget implements BudgetGate {
     const c = this.db.first<{ open_until: number }>('SELECT open_until FROM circuits WHERE provider = ?', provider);
     if (c && c.open_until > now) return { ok: false, reason: 'CIRCUIT_OPEN' };
     const lims = this.limits(provider);
+    const share = this.bucket === null ? undefined : BUCKET_SHARE[provider];
     const ok = this.db.tx(() => {
-      for (const l of lims) {
-        const cap = priority === 'background' ? Math.floor(l.cap * BACKGROUND_SHARE) : l.cap;
-        if (peek(this.db, l.key, now, l.window) + units > cap) return l.window === DAY ? 'DAILY_CAP' : 'MINUTE_CAP';
+      const checks: Array<{ key: string; cap: number; window: number }> = [];
+      let newcomer = true;
+      if (share && this.bucket !== null) {
+        for (const l of lims) {
+          const frac = l.window === DAY ? share.day : share.minute;
+          if (frac === undefined) continue;
+          const key = `share:${provider}:${l.window === DAY ? 'day' : 'minute'}:${this.bucket}`;
+          if (l.window === DAY) newcomer = peek(this.db, key, now, DAY) < (NEWCOMER_UNITS[provider] ?? 0);
+          checks.push({ key, cap: Math.max(1, Math.floor(l.cap * frac)), window: l.window });
+        }
       }
-      for (const l of lims) consumeInTx(this.db, l.key, units, l.cap, now, l.window);
+      for (const l of lims) {
+        let cap = priority === 'background' ? Math.floor(l.cap * BACKGROUND_SHARE) : l.cap;
+        if (share && l.window === DAY && !newcomer) cap = Math.min(cap, Math.floor(l.cap * (1 - NEWCOMER_RESERVE)));
+        checks.push({ key: l.key, cap, window: l.window });
+      }
+      for (const c of checks) {
+        if (peek(this.db, c.key, now, c.window) + units > c.cap) return c.window === DAY ? 'DAILY_CAP' : 'MINUTE_CAP';
+      }
+      for (const c of checks) consumeInTx(this.db, c.key, units, c.cap, now, c.window);
       return null;
     });
     return ok === null ? { ok: true } : { ok: false, reason: ok as BudgetDenial };

@@ -39,13 +39,13 @@ export function fromRpcError(error: { code: ApiErrorCode; message: string; retry
   return new ApiError(error.code, error.message, error.retryAfterSec);
 }
 
-/** Read a JSON body with a strict content-type and a hard byte cap (streamed, never trusting Content-Length alone). */
-export async function readJson(req: Request, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
-  const ct = req.headers.get('content-type') ?? '';
-  if (!/^application\/json(\s*;\s*charset=utf-8)?$/i.test(ct.trim())) throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json');
+const JSON_CT_RE = /^application\/json(\s*;\s*charset=utf-8)?$/i;
+
+/** Streams a request body with a hard byte cap (never trusting Content-Length alone). Empty when there is no body. */
+async function readBodyBytes(req: Request, maxBytes: number): Promise<Uint8Array> {
   const len = req.headers.get('content-length');
   if (len && (!/^\d{1,9}$/.test(len) || Number(len) > maxBytes)) throw new ApiError('PAYLOAD_TOO_LARGE', `body exceeds ${maxBytes} bytes`);
-  if (!req.body) throw new ApiError('INVALID_REQUEST', 'missing JSON body');
+  if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -59,7 +59,38 @@ export async function readJson(req: Request, maxBytes = MAX_BODY_BYTES): Promise
   const buf = new Uint8Array(total);
   let o = 0;
   for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
+  return buf;
+}
+
+function parseJsonBytes(buf: Uint8Array): unknown {
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { throw new ApiError('INVALID_REQUEST', 'body must be UTF-8'); }
   try { return JSON.parse(text); } catch { throw new ApiError('INVALID_REQUEST', 'body is not valid JSON'); }
+}
+
+/** Read a JSON body with a strict content-type and a hard byte cap (streamed, never trusting Content-Length alone). */
+export async function readJson(req: Request, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+  const ct = req.headers.get('content-type') ?? '';
+  if (!JSON_CT_RE.test(ct.trim())) throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json');
+  if (!req.body) {
+    const len = req.headers.get('content-length');
+    if (len && (!/^\d{1,9}$/.test(len) || Number(len) > maxBytes)) throw new ApiError('PAYLOAD_TOO_LARGE', `body exceeds ${maxBytes} bytes`);
+    throw new ApiError('INVALID_REQUEST', 'missing JSON body');
+  }
+  return parseJsonBytes(await readBodyBytes(req, maxBytes));
+}
+
+/**
+ * For endpoints whose body must be absent or exactly `{}` (POST /api/v1/sessions). Any body that is present is read
+ * (chunked included): it must be application/json and an empty object, otherwise 415/400 (unknown fields rejected).
+ */
+export async function readEmptyObject(req: Request, maxBytes = 64): Promise<void> {
+  const buf = await readBodyBytes(req, maxBytes);
+  if (buf.byteLength === 0) return;
+  const ct = req.headers.get('content-type') ?? '';
+  if (!JSON_CT_RE.test(ct.trim())) throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json');
+  const v = parseJsonBytes(buf);
+  if (typeof v !== 'object' || v === null || Array.isArray(v) || Object.getPrototypeOf(v) !== Object.prototype) throw new ApiError('INVALID_REQUEST', 'body must be {}');
+  const keys = Object.keys(v);
+  if (keys.length) throw new ApiError('INVALID_REQUEST', `body must be {}; unknown field: ${keys[0]!.slice(0, 40)}`);
 }

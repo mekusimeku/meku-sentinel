@@ -27,3 +27,6 @@ export { CG_ROUTES } from './coingecko';
 export { RPC_ROUTES } from './solana';
 export { sanitizeText } from './text';
 export { COINGECKO_PRO_HOST, DEFAULT_TIMEOUT_MS, DEFAULT_CG_MAX_BODY_BYTES, DEFAULT_RPC_MAX_BODY_BYTES, MAX_RETRIES } from './http';
+// Additive (ops review fix SECURITY-4): the hardened helper, so Worker-side catalog reads use the same allowlist, budget,
+// circuit accounting, redirect refusal and streamed body cap as evidence collection.
+export { requestJson, defaultRandom, defaultSleep, CG_API_KEY_HEADER, type HttpEnv, type HttpRequest, type HttpResult } from './http';

@@ -1,9 +1,9 @@
-import { ApiError, sha256Hex, type Environment } from '@sentinel/contracts';
+import { ApiError, type Environment } from '@sentinel/contracts';
 import { SentinelCore, type RpcResult } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
-import { errorResponse, fromRpcError, json, newRequestId, readJson, withHeaders } from './http';
-import { bearer } from './sessions';
+import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
+import { adminAuthorized, bearer } from './sessions';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
@@ -24,10 +24,10 @@ async function unwrap<T>(p: Promise<RpcResult<T>>): Promise<T> {
   return r.value;
 }
 
-async function ipHash(req: Request): Promise<string> {
-  const ip = req.headers.get('cf-connecting-ip') ?? 'unknown';
-  const day = new Date().toISOString().slice(0, 10);
-  return (await sha256Hex(`sentinel-ip:${day}:${ip}`)).slice(0, 32);
+/** Raw client address as Cloudflare reports it; the Durable Object reduces it to a keyed /64 or /32 bucket hash and never stores it. */
+function clientIp(req: Request): string | null {
+  const ip = req.headers.get('cf-connecting-ip');
+  return ip && ip.length <= 64 ? ip : null;
 }
 
 async function authenticate(env: Env, req: Request): Promise<Principal | null> {
@@ -75,11 +75,17 @@ function staticAsset(path: string): Response | null {
 }
 
 const ID = '([A-Za-z0-9_-]{8,48})';
+/** Routes whose GET response is an open-ended stream: HEAD is not offered for them (it would hold a stream open for nothing). */
+const STREAM_ROUTE = /\/events$/;
 const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray, requestId: string) => Promise<Response>]> = [
   ['GET', /^\/api\/v1\/health$/, async (env) => json(await unwrap(core(env, 'live').health('live')))],
+  // Ready = the live service accepts assessments and may call providers: SENTINEL_LIVE_ENABLED=true and the kill switch off.
+  // Degraded providers do not make it unready (they yield REVIEW, a valid answer); `status` carries that.
   ['GET', /^\/api\/v1\/ready$/, async (env) => {
-    const h = (await unwrap(core(env, 'live').health('live'))) as { status?: unknown };
-    return json({ ready: true, status: h.status }, 200);
+    const h = (await unwrap(core(env, 'live').health('live'))) as { status?: unknown; liveEnabled?: unknown; killSwitch?: unknown };
+    const reasons = h.killSwitch === true ? ['KILL_SWITCH'] : h.liveEnabled !== true ? ['LIVE_DISABLED'] : [];
+    const ready = reasons.length === 0;
+    return json({ ready, status: h.status, reasons }, ready ? 200 : 503, ready ? {} : { 'retry-after': '60' });
   }],
   ['GET', /^\/api\/v1\/stream\/status$/, async (env) => json({ stream: await unwrap(core(env, 'live').streamStatus('live')) })],
   ['GET', /^\/api\/v1\/policies\/demo-conservative-v1$/, async () => {
@@ -90,8 +96,8 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', /^\/api\/v1\/demo\/mints$/, async (env) => json({ mints: await unwrap(core(env, 'live').demoMints('live')) })],
   ['POST', /^\/api\/v1\/sessions$/, async (env, req) => {
     checkOrigin(env, req);
-    if (req.headers.get('content-length') && req.headers.get('content-length') !== '0') await readJson(req, 64);
-    return json(await unwrap(core(env, 'live').sessionCreate('live', await ipHash(req))), 201);
+    await readEmptyObject(req, 64); // no body, or exactly {} (unknown fields rejected), chunked bodies included
+    return json(await unwrap(core(env, 'live').sessionCreate('live', clientIp(req))), 201);
   }],
   ['POST', /^\/api\/v1\/assessments$/, async (env, req) => {
     checkOrigin(env, req);
@@ -111,7 +117,10 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', new RegExp(`^/api/v1/(?:replay/)?watches/${ID}/events$`), async (env, req, m, requestId) => {
     const p = await requireAuth(env, req);
     const environment: Environment = new URL(req.url).pathname.startsWith('/api/v1/replay/') ? 'replay' : 'live';
-    const fwd = new Request(req.url, { method: 'GET', headers: { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-request-id': requestId, 'last-event-id': req.headers.get('last-event-id') ?? '' } });
+    const headers: Record<string, string> = { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-request-id': requestId };
+    const lastEventId = req.headers.get('last-event-id');
+    if (lastEventId) headers['last-event-id'] = lastEventId; // forwarded only when sent, so ?after=<seq> still applies otherwise
+    const fwd = new Request(req.url, { method: 'GET', headers });
     void m;
     return core(env, environment).fetch(fwd);
   }],
@@ -129,10 +138,7 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['PUT', /^\/__stage\/([0-9a-f]{64})$/, async (env, req, m) => stageChunk(env, req, m[1]!)],
   // admin (secret bearer; disabled when the secret is unset)
   ['POST', /^\/api\/v1\/admin\/kill-switch$/, async (env, req) => {
-    const t = env.SENTINEL_ADMIN_TOKEN;
-    const given = bearer(req) ?? '';
-    const { timingSafeEqual } = await import('@sentinel/contracts');
-    if (!t || t.length < 24 || !timingSafeEqual(given, t)) throw new ApiError('FORBIDDEN', 'admin not permitted');
+    if (!(await adminAuthorized(req, env.SENTINEL_ADMIN_TOKEN))) throw new ApiError('FORBIDDEN', 'admin not permitted');
     const body = await readJson(req, 64);
     if (typeof body !== 'object' || body === null || typeof (body as { enabled?: unknown }).enabled !== 'boolean' || Object.keys(body).length !== 1) throw new ApiError('INVALID_REQUEST', 'body must be {"enabled": boolean}');
     const enabled = (body as { enabled: boolean }).enabled;
@@ -181,16 +187,28 @@ export default {
         const a = staticAsset(url.pathname);
         if (a) return withHeaders(a, requestId);
       }
-      let pathMatched = false;
+      const allowed = new Set<string>();
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname);
         if (!m) continue;
-        pathMatched = true;
-        if (method !== req.method) continue;
+        allowed.add(method);
+        const head = req.method === 'HEAD' && method === 'GET' && !STREAM_ROUTE.test(url.pathname);
+        if (head) allowed.add('HEAD');
+        if (method !== req.method && !head) continue;
         const resp = await handler(env, req, m, requestId);
-        return withHeaders(resp, requestId);
+        if (!head) return withHeaders(resp, requestId);
+        // HEAD: the GET response's status and headers, no body.
+        try { await resp.body?.cancel(); } catch { /* ignore */ }
+        return withHeaders(new Response(null, { status: resp.status, headers: resp.headers }), requestId);
       }
-      if (pathMatched) throw new ApiError('METHOD_NOT_ALLOWED', 'method not allowed');
+      if (allowed.size) {
+        if (allowed.has('GET') && !STREAM_ROUTE.test(url.pathname)) allowed.add('HEAD');
+        allowed.add('OPTIONS');
+        const allow = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].filter((x) => allowed.has(x)).join(', ');
+        // OPTIONS: same-origin API, so no CORS headers are ever sent (a cross-origin preflight therefore fails, as intended).
+        if (req.method === 'OPTIONS') return withHeaders(new Response(null, { status: 204, headers: { allow, 'cache-control': 'no-store' } }), requestId);
+        return withHeaders(errorResponse(new ApiError('METHOD_NOT_ALLOWED', 'method not allowed'), requestId), requestId, { allow });
+      }
       throw new ApiError('NOT_FOUND', 'not found');
     } catch (e) {
       return withHeaders(errorResponse(e, requestId), requestId);
