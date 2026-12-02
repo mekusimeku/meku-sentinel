@@ -65,6 +65,9 @@ function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'
 
 /** Budget-gated, never-logging wrapper around the Workers AI provider. */
 function aiProvider(ctx: EngineContext, priority: 'interactive' | 'background'): ModelProvider | null {
+  // AI runs for interactive (judge/agent) requests only; scheduled background re-checks stay deterministic to keep
+  // Workers AI usage inside its free daily allocation. The trace reports DISABLED for those runs (never claimed as AI).
+  if (priority !== 'interactive') return null;
   if (!ctx.settings.hasAi || !ctx.env.AI || !ctx.aiEnabled() || ctx.environment !== 'live') return null;
   const inner = workersAiProvider(ctx.env.AI, ctx.settings.aiModel);
   return {
