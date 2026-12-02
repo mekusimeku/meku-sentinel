@@ -16,3 +16,5 @@ actual implementation. Raw sponsor responses are never stored in this repo.
 | U-stream | 2026-12-02T12:39Z | see git | unit/fixture | `npx vitest run --project unit` | pass | 23/23 (incl. 6 stream) | PASS | |
 | SCAN-0 | 2026-12-02T12:36Z | 8a7e271 | repo | `node scripts/secret-scan.mjs` (+ canary positive control) | 0 findings; canary caught | 0; canary caught (2 rules) | PASS | |
 | CAL-2 | 2026-12-02T12:46Z | see git | live | 4 pools × 6 rounds newest-trade age | measure | p50 25.7 s, p90 563 s, 16/24 ≤60 s | PASS (measurement) | docs/PROVIDER_NOTES.md |
+| G05a | 2026-12-02T12:50:36Z | see git | live (container) | raw JSON-RPC probe: getGenesisHash/getAccountInfo/getTokenSupply/getTokenLargestAccounts | mainnet + mint layouts | genesis OK; JUP/USDC SPL 82 B, PYUSD Token-2022 866 B; supply OK; largest-accounts 429 | PASS (feasibility; decoder run pending) | docs/PROVIDER_NOTES.md |
+| G03-env | 2026-12-02T12:50:11Z | see git | live (container) | pro-api ping after moving to env meku-sentinel | 200 | 401 (key not yet saved on the new environment) | BLOCKED (owner adds network secret) | |

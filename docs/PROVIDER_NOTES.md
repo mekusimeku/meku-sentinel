@@ -47,3 +47,13 @@ build container's network policy does not allow docs.coingecko.com).
   16/24 ≤ 60 s, 18/24 ≤ 120 s. Three trending pools stayed fresh (5–82 s). JUP's Meteora pool aged monotonically 372 s → 690 s (no newer
   trade returned for >11 min). **Decision:** keep `marketPriceMaxAgeSec = 60` for policy v1 — it passes typical active pools and
   correctly flags a stale feed as REVIEW instead of silently using an old price. Watches can use fresher WebSocket observations.
+
+## Solana mainnet public RPC — LIVE probe 2026-12-02T12:50:36Z (session environment `meku-sentinel`)
+- `getGenesisHash` → `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d` (mainnet) at 12:50:11Z.
+- `getAccountInfo` (base64, confirmed) 127–147 ms: JUP owner Tokenkeg…, 82 bytes, decimals 6 (slot 476574765); PYUSD owner Tokenz…(Token-2022),
+  866 bytes, byte[165] = 1 (AccountType Mint, TLV extensions follow); USDC owner Tokenkeg…, 82 bytes.
+- `getTokenSupply` → 200 for all three.
+- `getTokenLargestAccounts` → HTTP 429 `{"code":429,"message":"Too many requests for a specific RPC call"}` for JUP, PYUSD, USDC and ai16z,
+  including the first call and a retry 3 s later. **Consequence:** on the public endpoint chain top-account concentration is usually
+  unavailable. SENTINEL never fakes it: the field becomes ERROR. Policy calibration (see docs/POLICY_CALIBRATION.md): concentration may come
+  from chain top-20 *accounts* (preferred) or CoinGecko's timestamped top-20 *holder* distribution; if neither is available → REVIEW.
