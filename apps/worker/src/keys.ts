@@ -1,5 +1,5 @@
 import type { Environment, KeySet } from '@sentinel/contracts';
-import { generateSigningKey, importSigningKey, publicKeyEntry, type SigningKey } from '@sentinel/receipts';
+import { KID_RE, generateSigningKey, importSigningKey, kidForPublicKey, publicKeyEntry, type SigningKey } from '@sentinel/receipts';
 import type { Db } from './db';
 
 const KEY_LIFETIME_MS = 90 * 86_400_000;
@@ -23,7 +23,8 @@ export class KeyRing {
     }
     if (this.environment === 'live' && this.secretJwk) {
       const jwk = JSON.parse(this.secretJwk) as JsonWebKey & { kid?: string };
-      const kid = typeof jwk.kid === 'string' && /^live-[A-Za-z0-9_-]{4,64}$/.test(jwk.kid) ? jwk.kid : `live-secret-${new Date(now).toISOString().slice(0, 10).replace(/-/g, '')}`;
+      // The kid is derived from the key itself (frozen format), so a re-provisioned secret never reuses a kid.
+      const kid = typeof jwk.kid === 'string' && KID_RE.test(jwk.kid) && jwk.kid.startsWith('live-') ? jwk.kid : await kidForPublicKey('live', String(jwk.x ?? ''), now);
       const key = await importSigningKey(jwk, kid, 'live', new Date(now).toISOString());
       this.persist(key.kid, JSON.stringify(jwk), key.publicX, now);
       this.active = key;

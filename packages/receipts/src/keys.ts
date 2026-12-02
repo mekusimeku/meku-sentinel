@@ -17,10 +17,20 @@ export interface SigningKey {
 /** Generation format produced by generateSigningKey: `${environment}-${yyyymmdd}-${8 base64url chars}`. */
 export const KID_RE = /^(live|replay)-\d{8}-[A-Za-z0-9_-]{8}$/;
 /**
- * Accepted on import and in keysets: the environment prefix plus 4..64 URL-safe characters, so operator-provisioned
- * keys (e.g. a live key supplied as a secret) can keep their own suffix. Live and replay kids can never share a prefix.
+ * Accepted on import and in keysets: exactly the frozen format. An operator-provisioned key gets a kid derived from
+ * its own public key (see kidForPublicKey), so two different keys can never share a kid.
  */
-export const KID_ACCEPT_RE = /^(live|replay)-[A-Za-z0-9_-]{4,64}$/;
+export const KID_ACCEPT_RE = KID_RE;
+
+/** Deterministic frozen-format kid for existing key material: `${environment}-${yyyymmdd}-${b64u(sha256(x))[0..8]}`. */
+export async function kidForPublicKey(environment: Environment, publicX: string, nowMs: number): Promise<string> {
+  assertEnvironment(environment);
+  const x = decodeCanonicalB64u(publicX, 32);
+  if (x === null) throw new TypeError('public key x must be 32 bytes of canonical base64url');
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(x)));
+  const day = toRfc3339(nowMs).slice(0, 10).replace(/-/g, '');
+  return `${environment}-${day}-${base64UrlEncode(digest).slice(0, 8)}`;
+}
 
 const ED25519 = { name: 'Ed25519' } as const;
 

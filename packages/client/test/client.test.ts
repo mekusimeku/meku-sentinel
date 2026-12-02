@@ -6,9 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { toRfc3339 } from '@sentinel/contracts';
-import { generateSigningKey, importSigningKey, publicKeyEntry } from '@sentinel/receipts';
+import { generateSigningKey, importSigningKey, kidForPublicKey, publicKeyEntry } from '@sentinel/receipts';
 import {
   CLOCK_SKEW_MS,
+  STATUS_MAX_AGE_MS,
   REFUSAL_CODES,
   liveEndpoints,
   verifyForAction,
@@ -199,6 +200,35 @@ describe('verifyForAction - each refusal code', () => {
   });
 });
 
+describe('status freshness bound (review: a cached CURRENT status must not hide a revocation)', () => {
+  it('checkedAt exactly 5 s before the request proceeds; 5.001 s refuses STATUS_UNAVAILABLE', async () => {
+    const w = await makeWorld();
+    const r = await w.issue();
+    w.server.statusCheckedAtOffsetMs = -STATUS_MAX_AGE_MS;
+    expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
+    w.server.statusCheckedAtOffsetMs = -STATUS_MAX_AGE_MS - 1;
+    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['STATUS_UNAVAILABLE']);
+  });
+  it('a 29.9 s old status (accepted before the review) is refused', async () => {
+    const w = await makeWorld();
+    const r = await w.issue();
+    w.server.statusCheckedAtOffsetMs = -29_900;
+    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['STATUS_UNAVAILABLE']);
+  });
+  it('checkedAt up to 5 s in the future proceeds; 5.001 s refuses', async () => {
+    const w = await makeWorld();
+    const r = await w.issue();
+    w.server.statusCheckedAtOffsetMs = CLOCK_SKEW_MS;
+    expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
+    w.server.statusCheckedAtOffsetMs = CLOCK_SKEW_MS + 1;
+    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['STATUS_UNAVAILABLE']);
+  });
+  it('the bound is the documented one', () => {
+    expect(STATUS_MAX_AGE_MS).toBe(5_000);
+    expect(CLOCK_SKEW_MS).toBe(5_000);
+  });
+});
+
 describe('verifyForAction - fail closed networking (STATUS_UNAVAILABLE / KEYSET_UNAVAILABLE)', () => {
   const statusFaults = ['throw', 'timeout', 'hang-ignore-abort', 'http503', 'http500', 'http404', 'redirect', 'invalid-json', 'html', 'oversize', 'bad-utf8', 'stale-status', 'other-receipt', 'replay-env-status'] as const;
   for (const fault of statusFaults) {
@@ -245,7 +275,11 @@ describe('verifyForAction - fail closed networking (STATUS_UNAVAILABLE / KEYSET_
     w.server.live.set(replay.payload.receiptId, w.statusFor(replay, { environment: 'live' }));
     const res = await verifyForAction(replay, INTENT, w.cfg());
     expect(res.proceed).toBe(false);
-    expect(res.refusals).toEqual(expect.arrayContaining(['UNKNOWN_KID', 'NOT_LIVE']));
+    // The misconfigured keyset itself is refused (fails closed, matching the issuer-side validateKeySet).
+    expect(res.refusals).toEqual(expect.arrayContaining(['KEYSET_UNAVAILABLE', 'NOT_LIVE']));
+    // A genuine live receipt does not proceed against that keyset either, so the misconfiguration is visible.
+    const live = await w.issue();
+    expect((await verifyForAction(live, INTENT, w.cfg())).refusals).toEqual(['KEYSET_UNAVAILABLE']);
   });
 
   it('times out even if the injected fetch ignores the abort signal', async () => {
@@ -340,18 +374,20 @@ describe('TOCTOU window + endpoints', () => {
     expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
   });
 
-  it('operator-provisioned live kids (live-<suffix>) are trusted; malformed kids never are', async () => {
+  it('operator-provisioned live keys with a derived frozen-format kid are trusted; a malformed kid fails the keyset closed', async () => {
     const w = await makeWorld();
     const g = await generateSigningKey('live', w.clock.now() - DAY);
-    const op = await importSigningKey(g.privateJwk, 'live-secret-20261202', 'live', g.key.createdAt);
+    const op = await importSigningKey(g.privateJwk, await kidForPublicKey('live', g.key.publicX, w.clock.now()), 'live', g.key.createdAt);
     const r = await w.issue({ key: op });
     expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['UNKNOWN_KID']);
     const entry = publicKeyEntry(op, 'active', w.clock.now() - DAY, w.clock.now() + DAY);
     w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, entry] };
     expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
-    // Same key material published under a kid with illegal characters is ignored (never trusted).
-    w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, { ...entry, kid: 'live-secret 2026' }] };
-    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['UNKNOWN_KID']);
+    // A live keyset carrying any non-frozen or non-live kid is a misconfiguration: the whole keyset is refused.
+    for (const kid of ['live-secret 2026', 'live-secret-20261202', 'replay-20261202-AAAAAAAA']) {
+      w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, entry, { ...entry, kid }] };
+      expect((await verifyForAction(r, INTENT, w.cfg())).refusals, kid).toEqual(['KEYSET_UNAVAILABLE']);
+    }
   });
 
   it('AUDIENCE constant used by the harness matches the CLI default', async () => {

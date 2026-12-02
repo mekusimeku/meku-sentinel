@@ -130,6 +130,8 @@ export async function makeWorld(baseMs: number = BASE_MS) {
     /** 'slow' fault: abort-aware delay before the normal response. */
     slowMs: 50,
     statusRequests: 0,
+    /** Offset applied to checkedAt on normal status responses (simulates a cached or clock-skewed status). */
+    statusCheckedAtOffsetMs: 0,
   };
 
   const faultResponse = async (fault: Fault, init: RequestInit | undefined, status: ReceiptStatus | undefined): Promise<Response | null> => {
@@ -177,7 +179,7 @@ export async function makeWorld(baseMs: number = BASE_MS) {
         if (r) return r;
       }
       if (!status) return json({ error: { code: 'NOT_FOUND', message: 'unknown receipt', requestId: 'req_x', retryable: false } }, 404);
-      return json({ ...status, checkedAt: toRfc3339(clock.now()) });
+      return json({ ...status, checkedAt: toRfc3339(clock.now() + server.statusCheckedAtOffsetMs) });
     }
     return json({ error: { code: 'NOT_FOUND' } }, 404);
   };

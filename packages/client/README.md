@@ -41,7 +41,7 @@ is reported, in this fixed order:
 | `POLICY_MISMATCH` | the pinned `expectedPolicyHash` differs, or the status reports another policy hash |
 | `POLICY_NO_LONGER_CURRENT` | the status says `policyCurrent: false` |
 | `NOT_YET_VALID` / `EXPIRED` / `TTL_TOO_LONG` | `issuedAt` is later than now + 5 s; `expiresAt <= now`; the lifetime exceeds `maxTtlSec` |
-| `STATUS_UNAVAILABLE` | the status could not be fetched fresh (network error, timeout, non-200, redirect, wrong content type, more than 8 KiB, invalid JSON, another receipt's or a replay status, a stale `checkedAt`, or an unsafe receipt id) |
+| `STATUS_UNAVAILABLE` | the status could not be fetched fresh (network error, timeout, non-200, redirect, wrong content type, more than 8 KiB, invalid JSON, another receipt's or a replay status, a `checkedAt` more than 5 s before the request began or more than 5 s after it ended, or an unsafe receipt id) |
 | `STATUS_NOT_CURRENT` | `state` is not `CURRENT`, or the decision or timestamps differ from the receipt |
 | `REVISION_MISMATCH` | `status.revision`, `status.currentRevision` and `payload.revision` are not all equal |
 | `NOT_ALLOW` | `decision` is not `ALLOW` |

@@ -101,8 +101,11 @@ export interface VerifyOptions {
 }
 
 export const CLOCK_SKEW_MS = 5_000;
-/** A status document older than this (by its own checkedAt) is treated as a stale cache hit => STATUS_UNAVAILABLE. */
-export const STATUS_MAX_AGE_MS = 30_000;
+/**
+ * A status document older than this (by its own checkedAt) is treated as a stale cache hit => STATUS_UNAVAILABLE.
+ * Symmetric with the future bound: a status can be at most CLOCK_SKEW_MS older than the moment the request began.
+ */
+export const STATUS_MAX_AGE_MS = CLOCK_SKEW_MS;
 export const DEFAULT_TIMEOUT_MS = 5_000;
 export const DEFAULT_MAX_ACTION_DELAY_MS = 2_000;
 export const MAX_KEYSET_BYTES = 64 * 1024;

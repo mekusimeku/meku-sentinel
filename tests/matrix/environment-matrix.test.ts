@@ -47,8 +47,16 @@ describe('verification matrix: environment', () => {
     });
   }
 
-  it('status_unavailable cases covered throw, timeout and 503 (and the extra fault modes)', () => {
-    for (const m of STATUS_MODES) expect(modeCoverage.get(m) ?? 0, m).toBeGreaterThan(0);
+  it('status_unavailable cases cover throw, timeout and 503 (and the extra fault modes)', () => {
+    // Computed from the case list itself (same mode schedule as runCase), so it holds under shuffle, -t filters or sharding.
+    const planned = new Map<StatusMode, number>();
+    cases.filter((c) => c.variant === 'status_unavailable').forEach((c, k) => {
+      for (let i = 0; i < c.parameters.attempts; i++) {
+        const m = STATUS_MODES[(k + i) % STATUS_MODES.length] as StatusMode;
+        planned.set(m, (planned.get(m) ?? 0) + 1);
+      }
+    });
+    for (const m of STATUS_MODES) expect(planned.get(m) ?? 0, m).toBeGreaterThan(0);
   });
 
   afterAll(() => {
@@ -96,6 +104,7 @@ async function runCase(c: MatrixCase, k: number): Promise<void> {
         sub.misconfiguredDeployment = leaked;
         expect(leaked.proceed).toBe(false);
         expect(leaked.refusals).toContain('NOT_LIVE');
+        expect(leaked.refusals).toContain('KEYSET_UNAVAILABLE');
         // Replay receipt relabelled with the live issuer by the holder: still refused.
         const relabelled = { ...r, payload: { ...r.payload, issuer: ORIGIN } };
         const rl = await proceeds(w, relabelled);

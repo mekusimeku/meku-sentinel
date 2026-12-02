@@ -22,6 +22,7 @@ import {
   generateSigningKey,
   importSigningKey,
   isKidFor,
+  kidForPublicKey,
   publicKeyEntry,
   receiptSigningBytes,
   signReceipt,
@@ -97,8 +98,15 @@ describe('signing keys', () => {
     for (const badKid of ['k1', 'live-', 'live-abc', 'live-bad kid!', `live-${'a'.repeat(65)}`, 'LIVE-20261202-AAAAAAAA', 'replay-20261202-AAAAAAAA']) {
       await expect(importSigningKey(privateJwk, badKid, 'live', key.createdAt), badKid).rejects.toThrow();
     }
-    // Operator-provisioned live key with its own suffix is accepted (prefix still binds the environment).
-    expect((await importSigningKey(privateJwk, 'live-secret-20261202', 'live', key.createdAt)).kid).toBe('live-secret-20261202');
+    // Only the frozen kid format is accepted; an operator key gets a kid derived from its own public key.
+    await expect(importSigningKey(privateJwk, 'live-secret-20261202', 'live', key.createdAt)).rejects.toThrow();
+    const derived = await kidForPublicKey('live', key.publicX, T0);
+    expect(derived).toMatch(/^live-20261202-[A-Za-z0-9_-]{8}$/);
+    expect(await kidForPublicKey('live', key.publicX, T0)).toBe(derived);
+    const other2 = await generateSigningKey('live', T0);
+    expect(await kidForPublicKey('live', other2.key.publicX, T0)).not.toBe(derived);
+    expect((await importSigningKey(privateJwk, derived, 'live', key.createdAt)).kid).toBe(derived);
+    await expect(kidForPublicKey('live', 'not-a-key', T0)).rejects.toThrow();
     await expect(importSigningKey(privateJwk, key.kid, 'live', 'yesterday')).rejects.toThrow();
   });
 
