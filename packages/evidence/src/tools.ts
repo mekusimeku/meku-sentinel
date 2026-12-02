@@ -120,8 +120,10 @@ function displayRatio(r: Rational): { text: string; approximate: boolean } {
   return { text: r.toFixed(12, 'halfEven'), approximate: true };
 }
 
+/** Percentage with up to 4 decimals (trailing zeros trimmed), for server-generated summaries only. */
 function percent(r: Rational): string {
-  return `${r.mul(Rational.of(100n)).toFixed(2, 'halfEven')}%`;
+  const s = r.mul(Rational.of(100n)).toFixed(4, 'halfEven').replace(/0+$/, '').replace(/\.$/, '');
+  return `${s}%`;
 }
 
 function flagText(f: CgAuthorityFlag): string {
