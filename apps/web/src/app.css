@@ -200,4 +200,6 @@ summary { cursor: pointer; font-weight: 700; }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  /* Not motion: a delayed visibility step. Without it the boot note would show on every normal start. */
+  #boot-note { animation: boot-note 0s 1.2s both !important; }
 }

@@ -150,3 +150,26 @@ test('reduced motion disables animation; default motion keeps only state transit
     await ctx.close();
   }
 });
+
+for (const reducedMotion of ['reduce', 'no-preference'] as const) {
+  test(`the integrity boot note stays hidden during a normal slow start (${reducedMotion})`, async ({ browser }) => {
+    const ctx = await browser.newContext({ reducedMotion });
+    const page = await ctx.newPage();
+    const w = await makeWorld();
+    try {
+      await mockApi(page, w);
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      await page.route((u) => u.pathname === '/app.js', async (r) => { await held; await r.continue(); });
+      await page.goto(server.url, { waitUntil: 'commit' });
+      await page.waitForSelector('#boot-note', { state: 'attached' });
+      // Well inside the 1.2 s grace period: a normal (slow) start must not show "the interface did not start".
+      await page.waitForTimeout(400);
+      await expect(page.locator('#boot-note')).toBeHidden();
+      release();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    } finally {
+      await ctx.close();
+    }
+  });
+}

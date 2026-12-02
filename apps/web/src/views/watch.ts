@@ -122,7 +122,8 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       ['Revision · checks', num(`${w.revision} · ${w.checks} checks`)],
       ['Last check', w.lastCheckAt ? `${fmtTime(w.lastCheckAt)} (${fmtAge(w.lastCheckAt, now)})` : 'none yet'],
       ['Next check', until(w.nextCheckAt, 'due — waiting for the server')],
-      ['Receipt expires', until(w.currentReceiptExpiresAt, 'expired')],
+      // The earlier of the signed expiry and the watch's own claim, and only for a receipt that binds this tab.
+      ['Receipt expires', b && b.state !== 'INVALID' && current && Number.isFinite(Math.min(signedExp ?? Infinity, watchExp ?? Infinity)) ? until(new Date(Math.min(signedExp ?? Infinity, watchExp ?? Infinity)).toISOString(), 'expired') : '—'],
       ['Watch ends', until(w.expiresAt, 'ended (logical expiry)')],
       ['Market stream', tag(w.stream, w.stream === 'CONNECTED' ? 'ok' : 'REVIEW')],
       ['Degraded', w.degraded ? `yes: ${w.degradedReasons.map((r) => safeText(r, 60)).join(', ')}` : 'no'],

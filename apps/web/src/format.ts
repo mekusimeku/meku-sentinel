@@ -77,9 +77,10 @@ const UNIT: Partial<Record<Unit, string>> = { USD_PER_TOKEN: 'USD / token', RAW_
  * format controls, …), line separator (Zl), paragraph separator (Zp) and lone surrogate (Cs) code point;
  * plus invisible characters of other categories: combining grapheme joiner, Hangul fillers, Khmer
  * inherent vowels, Mongolian free variation selectors, variation selectors (incl. supplement), and the
- * unassigned slots of the invisible-operator and tag blocks.
+ * unassigned slots of the invisible-operator and tag blocks; and every Default_Ignorable_Code_Point (assigned or not,
+ * e.g. U+FFF0-FFF8 and the rest of the tag/variation-selector planes), which browsers draw at zero width.
  */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 /** Hostile provider, model or receipt text: bounded, control/bidi/invisible characters made visible, never parsed. */
 export function safeText(s: string, max = 160): string {

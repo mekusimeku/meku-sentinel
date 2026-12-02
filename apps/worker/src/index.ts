@@ -68,7 +68,10 @@ function staticAsset(path: string): Response | null {
   const key = path === '/' || path === '/index.html' ? 'index.html' : path.slice(1);
   const a = UI_ASSETS[key];
   if (!a) return null;
-  return new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': key === 'index.html' ? 'no-cache' : 'public, max-age=300' } });
+  // index.html pins app.js/app.css (fixed names) by sha384, so those three always revalidate: a deploy must never pair a
+  // new index.html with a cached old app.js (SRI would block the boot). Content-hashed lazy files can be cached.
+  const revalidate = key === 'index.html' || key === 'app.js' || key === 'app.css' || key === 'web-manifest.json';
+  return new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': revalidate ? 'no-cache' : 'public, max-age=300' } });
 }
 
 const ID = '([A-Za-z0-9_-]{8,48})';

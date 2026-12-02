@@ -262,6 +262,21 @@ describe('safeText neutralises every bidi and invisible character class', () => 
     // Visible text, including ordinary spaces and astral letters, is left alone.
     for (const keep of [' ', '\u00a0', '\u3000', 'A', '٣', '𝔸', '🙂', '\u{1d15e}']) expect(safeText(keep)).toBe(keep);
   });
+  it('replaces every Default_Ignorable_Code_Point (assigned or not; browsers draw them at zero width)', () => {
+    const di = /^\p{Default_Ignorable_Code_Point}$/u;
+    const missed: string[] = [];
+    let n = 0;
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const c = String.fromCodePoint(cp);
+      if (!di.test(c)) continue;
+      n++;
+      if (safeText(`a${c}b`, 10) !== 'a\ufffdb') missed.push(cp.toString(16));
+    }
+    expect(missed).toEqual([]);
+    expect(n).toBeGreaterThan(4000); // includes U+FFF0-FFF8, U+E0080-E00FF and U+E01F0-E0FFF, which the verifier found unreplaced
+    for (const cp of [0xfff0, 0xfff8, 0xe0080, 0xe00ff, 0xe01f0, 0xe0fff]) expect(safeText(String.fromCodePoint(cp)), cp.toString(16)).toBe('\ufffd');
+  });
 });
 
 describe('WatchMemory keeps the submitted intent per watch for this tab only', () => {
