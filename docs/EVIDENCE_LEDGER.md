@@ -1,0 +1,17 @@
+# Evidence ledger
+
+Statuses: PASS / FAIL / BLOCKED / NOT_RUN. Environments: unit, fixture, integration (local workerd), live (real provider from the
+build container), hosted (deployed Worker, external check), device. A matrix case is only counted when it executed through the
+actual implementation. Raw sponsor responses are never stored in this repo.
+
+| ID | UTC | SHA | Environment | Command / procedure | Expected | Actual | Status | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| G03 | 2026-12-02T12:08:21Z | pre-repo | live | `curl -H "x-cg-pro-api-key: <proxy-injected>" https://pro-api.coingecko.com/api/v3/ping` | 200 | 200 `{"gecko_says":"(V3) To the Moon!"}` | PASS | key injected by the session proxy; value never seen |
+| G03b | 2026-12-02T12:08:34Z | pre-repo | live | `GET /api/v3/key` | plan + limits | 500 rpm, 500,000 monthly credits | PASS | docs/PROVIDER_NOTES.md |
+| G04a | 2026-12-02T12:08:21Z | pre-repo | live | `GET /onchain/networks` | network id for Solana | `solana` | PASS | docs/PROVIDER_NOTES.md |
+| CAL-1 | 2026-12-02T12:10:17Z | pre-repo | live | 7-token latency sample (JUP + first 3 trending + first 3 new pools) | measure | newest-trade age 4.4–166.7 s active, 52,512 s inactive | PASS (measurement) | docs/PROVIDER_NOTES.md |
+| G02 | 2026-12-02T12:3xZ | 04c56ae | docs | official listing read + mapped | rules mapped | docs/RULES_DELTA.md | PASS | |
+| WS-DOCS | 2026-12-02T12:2xZ | 8dcb219 | docs | CoinGecko WebSocket docs read | URL/auth/envelope/payload | verified, docs/PROVIDER_NOTES.md | PASS | |
+| U-contracts | 2026-12-02T12:19Z | 967a029 | unit | `npx vitest run --project unit` | pass | 17/17 | PASS | |
+| U-stream | 2026-12-02T12:39Z | see git | unit/fixture | `npx vitest run --project unit` | pass | 23/23 (incl. 6 stream) | PASS | |
+| SCAN-0 | 2026-12-02T12:36Z | 8a7e271 | repo | `node scripts/secret-scan.mjs` (+ canary positive control) | 0 findings; canary caught | 0; canary caught (2 rules) | PASS | |
