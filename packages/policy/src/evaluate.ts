@@ -225,7 +225,6 @@ function compile(p: PolicyConfig): Compiled | null {
 // Evidence fields
 
 type FieldName = 'network' | 'mintAccount' | 'supplyCheck' | 'topAccounts' | 'pool' | 'pricePrimary' | 'priceSecondary' | 'return5m';
-const RPC_FIELDS: readonly FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'topAccounts'];
 const FACT_STATUSES: ReadonlySet<string> = new Set<FactStatus>(['OK', 'MISSING', 'STALE', 'INVALID', 'ERROR']);
 const MAX_FACT_IDS = 64;
 
@@ -285,8 +284,9 @@ class Evaluator {
       this.nonOk(s, status as Exclude<FactStatus, 'OK'>, null);
       return s;
     }
-    const obs = field.observedAt;
-    const fet = field.fetchedAt;
+    // An absent key is treated as null; fields that need a timestamp are checked by the per-field requirements.
+    const obs = field.observedAt ?? null;
+    const fet = field.fetchedAt ?? null;
     const obsMs = obs === null ? null : parseRfc3339(obs);
     const fetMs = fet === null ? null : parseRfc3339(fet);
     if ((obs !== null && obsMs === null) || (fet !== null && fetMs === null)) {
@@ -569,7 +569,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     const ids = mintF.factIds;
     switch (mint.state) {
       case 'NOT_FOUND':
-        R.add('MINT_NOT_FOUND', 'mintAccount', 'No account exists at the intent mint address on Solana mainnet.', ids);
+        R.add('MINT_NOT_FOUND', 'mintAccount', 'The Solana RPC evidence shows no account at the intent mint address.', ids);
         break;
       case 'NOT_TOKEN_PROGRAM':
         R.add('ACCOUNT_NOT_A_MINT', 'mintAccount', 'The account is not owned by the SPL Token or Token-2022 program.', ids);
@@ -618,7 +618,6 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   }
 
   // -- top token accounts ----------------------------------------------------------------------------------------
-  let topSum: bigint | null = null;
   if (topF.usable) {
     const v = topF.raw;
     const amounts: bigint[] = [];
@@ -641,18 +640,15 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     if (problem !== null) ev.invalid(topF, problem);
     else {
       topF.parsed = true;
-      topSum = amounts.reduce((x, y) => x + y, 0n);
+      const topSum = amounts.reduce((x, y) => x + y, 0n);
       if (mint !== null && mint.state === 'MINT') {
         const supply = mint.supply;
         if (amounts.some((a) => a > supply)) {
           ev.invalid(topF, 'a top account holds more than the total supply');
-          topSum = null;
         } else if (topSum > supply) {
           ev.invalid(topF, 'top accounts together hold more than the total supply (share above 1)');
-          topSum = null;
         } else if (topSum === 0n) {
           ev.invalid(topF, 'top accounts hold nothing although supply is nonzero');
-          topSum = null;
         } else {
           const share = Rational.of(topSum, supply);
           ev.metric(measured('topAccountShare', M.topAccountShare.formula, M.topAccountShare.label, share, c.maxShare, [...topF.factIds, ...mintF.factIds]));
