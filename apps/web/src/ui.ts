@@ -103,10 +103,14 @@ export function setBusy(b: El, busy: boolean, busyText?: string): void {
   (b as InputEl).disabled = busy;
   if (busy) b.setAttribute('aria-busy', 'true');
   else b.removeAttribute('aria-busy');
-  if (busy) {
+  // Only plain-text buttons swap their label; structured buttons keep their children.
+  if (busy && busyText) {
     b.dataset.label ??= b.textContent ?? '';
-    if (busyText) b.textContent = busyText;
-  } else if (b.dataset.label !== undefined) b.textContent = b.dataset.label;
+    b.textContent = busyText;
+  } else if (!busy && b.dataset.label !== undefined) {
+    b.textContent = b.dataset.label;
+    delete b.dataset.label;
+  }
 }
 
 /** Clones a static, author-written <template> from index.html (no data is ever parsed as markup). */

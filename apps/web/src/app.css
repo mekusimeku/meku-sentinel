@@ -209,8 +209,9 @@ summary { cursor: pointer; font-weight: 700; }
 .sev-BLOCK { box-shadow: inset 4px 0 var(--ink); }
 .reason-meta { font-size: .85rem; }
 .waterfall, .events { border-top: 1px solid var(--ink); }
-.wf-row { display: grid; grid-template-columns: 9rem minmax(0, 1.4fr) minmax(80px, 1fr) 9rem auto; gap: 4px 14px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: .86rem; }
+.wf-row { display: grid; grid-template-columns: 9rem minmax(0, 1.4fr) minmax(80px, 1fr) 8.5rem 8.5rem; gap: 4px 14px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: .86rem; }
 .wf-provider { font-weight: 700; }
+.wf-row .tag { justify-self: start; }
 .wf-route { overflow-wrap: anywhere; color: var(--ink2); }
 .wf-track { position: relative; height: 10px; background: var(--wash); }
 .wf-bar { position: absolute; inset: 0 auto 0 var(--l, 0); width: var(--w, 1%); min-width: 2px; background: var(--ink); }

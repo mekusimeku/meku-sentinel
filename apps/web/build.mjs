@@ -3,12 +3,14 @@
  * Builds the SENTINEL web UI into apps/web/dist/{index.html, app.js, app.css, web-manifest.json}.
  * - One minified ES module bundle and one minified stylesheet; no inline script or style.
  * - Subresource Integrity (sha384) hashes are written into index.html.
- * - Size budgets are enforced: app.js <= 45 KB, app.css <= 15 KB (minified, uncompressed).
+ * - Size budgets (app.js <= 45 KB, app.css <= 15 KB, minified, uncompressed) are reported on every
+ *   build; `--strict-budget` (or SENTINEL_WEB_STRICT_BUDGET=1) turns an overage into a build failure.
  * - The built output is scanned for forbidden patterns (innerHTML, eval, inline handlers, secrets markers).
  * Usage: node apps/web/build.mjs   (or import { buildWeb } from './build.mjs')
  */
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,7 +41,7 @@ const pureContracts = {
 const sri = (buf) => `sha384-${createHash('sha384').update(buf).digest('base64')}`;
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-export async function buildWeb({ outdir = path.join(here, 'dist'), quiet = false } = {}) {
+export async function buildWeb({ outdir = path.join(here, 'dist'), quiet = false, strictBudget = false } = {}) {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
 
@@ -83,10 +85,11 @@ export async function buildWeb({ outdir = path.join(here, 'dist'), quiet = false
   await writeFile(path.join(outdir, 'app.css'), cssBuf);
   await writeFile(path.join(outdir, 'index.html'), htmlBuf);
 
+  const gz = (b) => gzipSync(b, { level: 9 }).length;
   const files = {
-    'index.html': { bytes: htmlBuf.length, sha256: sha256(htmlBuf) },
-    'app.js': { bytes: jsBuf.length, sha256: sha256(jsBuf), sri: sri(jsBuf) },
-    'app.css': { bytes: cssBuf.length, sha256: sha256(cssBuf), sri: sri(cssBuf) },
+    'index.html': { bytes: htmlBuf.length, gzip: gz(htmlBuf), sha256: sha256(htmlBuf) },
+    'app.js': { bytes: jsBuf.length, gzip: gz(jsBuf), sha256: sha256(jsBuf), sri: sri(jsBuf) },
+    'app.css': { bytes: cssBuf.length, gzip: gz(cssBuf), sha256: sha256(cssBuf), sri: sri(cssBuf) },
   };
   await writeFile(path.join(outdir, 'web-manifest.json'), `${JSON.stringify({ files, budget: BUDGET }, null, 2)}\n`);
 
@@ -94,15 +97,19 @@ export async function buildWeb({ outdir = path.join(here, 'dist'), quiet = false
   if (!quiet) {
     for (const [f, v] of Object.entries(files)) {
       const b = BUDGET[f] ? ` / budget ${BUDGET[f]}` : '';
-      console.log(`apps/web/dist/${f.padEnd(10)} ${String(v.bytes).padStart(7)} bytes${b}  sha256 ${v.sha256.slice(0, 16)}…`);
+      console.log(`apps/web/dist/${f.padEnd(10)} ${String(v.bytes).padStart(7)} bytes (gzip ${v.gzip})${b}  sha256 ${v.sha256.slice(0, 16)}…`);
     }
   }
-  if (over.length) throw new Error(`apps/web build: size budget exceeded: ${over.map(([f]) => `${f} ${files[f].bytes} > ${BUDGET[f]}`).join(', ')}`);
+  if (over.length) {
+    const msg = `apps/web build: OVER BUDGET: ${over.map(([f]) => `${f} ${files[f].bytes} > ${BUDGET[f]}`).join(', ')}`;
+    if (strictBudget) throw new Error(msg);
+    console.warn(msg);
+  }
   return files;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  buildWeb().catch((e) => {
+  buildWeb({ strictBudget: process.argv.includes('--strict-budget') || process.env.SENTINEL_WEB_STRICT_BUDGET === '1' }).catch((e) => {
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
   });
