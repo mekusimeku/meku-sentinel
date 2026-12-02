@@ -14,6 +14,8 @@
  * Self-contained single file (only package imports) so it runs both bundled (dist/server.mjs) and directly with
  * Node's TypeScript type stripping (node src/server.ts) in local tests.
  */
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
@@ -435,6 +437,13 @@ function main(): void {
   process.on('SIGTERM', stop);
 }
 
-// Run only as an entry point (importing this module for tests must not start a server).
-const entry = process.argv[1] ?? '';
-if (/(?:^|[\\/])(?:server\.(?:ts|mjs|js)|meku-sentinel-mcp)$/.test(entry)) main();
+/** True only when this file is the process entry point (also through a bin symlink); importing it never starts a server. */
+function isEntryPoint(): boolean {
+  try {
+    return realpathSync(process.argv[1] ?? '') === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) main();
