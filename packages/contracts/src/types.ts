@@ -348,6 +348,12 @@ export interface ReceiptStatus {
   policyHash: string;
   policyCurrent: boolean;
   revokedReason: string | null;
+  /**
+   * Additive (ops review fix): SHA-256 hex of the UTF-8 RFC 8785 JCS of the stored, signed receipt payload. Binds the status to
+   * the exact payload SENTINEL issued (intentHash, evidenceDigest, audience, ...), so a receipt re-signed with a stolen key for
+   * another intent never matches the status of a genuine receipt id. Always sent by this Worker; verifiers refuse a mismatch.
+   */
+  payloadHash?: string;
 }
 
 export interface PublicKeyEntry {

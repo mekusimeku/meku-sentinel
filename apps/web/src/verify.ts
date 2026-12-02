@@ -97,6 +97,11 @@ export async function verifyEd25519(r: SignedReceipt, key: PublicKeyEntry): Prom
   }
 }
 
+async function sha256HexOf(b: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>));
+  return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerifierConfig): Promise<VerificationReport> {
   const checks: Check[] = [];
   /** refusal null => informational row. */
@@ -167,7 +172,9 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
 
   if (st.status === 'fulfilled') {
     const s = (status = st.value);
-    const same = s.receiptId === p.receiptId && s.environment === p.environment && s.decision === p.decision && s.issuedAt === p.issuedAt && s.expiresAt === p.expiresAt;
+    // payloadHash (when the issuer sends it): SHA-256 of the JCS payload, binding the status to this exact signed payload.
+    const payloadBound = s.payloadHash == null || s.payloadHash === (await sha256HexOf(utf8(canonicalize(p))));
+    const same = s.receiptId === p.receiptId && s.environment === p.environment && s.decision === p.decision && s.issuedAt === p.issuedAt && s.expiresAt === p.expiresAt && payloadBound;
     add('status', same && s.state === 'CURRENT', same ? `${s.state}${s.revokedReason ? ` (${s.revokedReason})` : ''} at ${s.checkedAt}` : 'Status document does not describe this receipt.', 'STATUS_NOT_CURRENT');
     add('rev', s.revision === p.revision && s.currentRevision === p.revision, `receipt revision ${p.revision}; current ${s.currentRevision}`, 'REVISION_MISMATCH');
     add('polcur', s.policyCurrent && s.policyHash === p.policyHash, s.policyCurrent ? 'Bound policy is current.' : 'Bound policy is no longer current.', 'POLICY_NO_LONGER_CURRENT');
