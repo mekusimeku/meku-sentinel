@@ -35,6 +35,8 @@ export const FACT_IDS = {
   tokenSupply: 'ev:chain.token_supply',
   tokenSupplyDecimals: 'ev:chain.token_supply_decimals',
   topAccounts: 'ev:chain.top_accounts',
+  holdersTop20: 'ev:market.holders_top20_pct',
+  poolsExcluded: 'ev:market.pools_excluded_counterpart',
 } as const;
 
 /** Per-rank top token account amount fact id, e.g. ev:chain.top_account.03 */

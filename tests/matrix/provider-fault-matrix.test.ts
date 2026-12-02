@@ -166,7 +166,7 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
         expect(n, `untouched ${ep}`).toBe(1);
       }
     }
-    if (tokenFailed) expect([...byEndpoint.keys()].filter((k) => k.startsWith('cg.') && k !== 'cg.token')).toEqual([]);
+    if (tokenFailed) expect([...byEndpoint.keys()].filter((k) => k.startsWith('cg.') && k !== 'cg.token' && k !== 'cg.info')).toEqual([]); // info is pool-independent
 
     // every attempt recorded, budget reserved before every attempt, every outcome reported
     expect(bundle.calls).toHaveLength(f.log.length);

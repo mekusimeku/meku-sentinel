@@ -8,7 +8,9 @@
  */
 import {
   isSolanaAddress,
+  parseProviderDecimal,
   type EvidenceField,
+  type HolderConcentrationInput,
   type FactStatus,
   type MintAccountInfo,
   type PolicyConfig,
@@ -22,8 +24,10 @@ import {
 import {
   CG_ROUTES,
   cgOhlcvUrl,
+  cgTokenInfoUrl,
   cgTokenUrl,
   cgTradesUrl,
+  normalizeTokenInfo,
   normalizeOhlcvCandles,
   normalizeTokenResponse,
   normalizeTradesResponse,
@@ -124,7 +128,18 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
 
   const rpcPromise = collectRpc(ctx, mint, calls);
   const tokenUrl = ctx.cgBase === null ? null : cgTokenUrl(ctx.cgBase, mint);
-  const token: Outcome<TokenSnapshot> = fromCg(await cgGet(ctx, CG_ROUTES.token, tokenUrl, calls), (d) => normalizeTokenResponse(d, mint));
+  let token: Outcome<TokenSnapshot> = fromCg(await cgGet(ctx, CG_ROUTES.token, tokenUrl, calls), (d) => normalizeTokenResponse(d, mint));
+  // Pool eligibility (published policy parameter): only pools pairing the mint with a recognized counterpart asset.
+  // A pool against an obscure counterpart can report an inflated USD reserve through that counterpart's own price.
+  const allowedCounterparts = new Set(policy.eligibleCounterpartMints ?? []);
+  let excludedPools = 0;
+  if (token.ok && allowedCounterparts.size > 0) {
+    const keep = (p: PoolCandidate) => allowedCounterparts.has(p.counterpartMint);
+    const pools = token.value.pools.filter(keep);
+    excludedPools = token.value.pools.length - pools.length;
+    const zero = token.value.zeroReservePool && keep(token.value.zeroReservePool) ? token.value.zeroReservePool : null;
+    token = { ...token, value: { ...token.value, pools, zeroReservePool: pools.length === 0 ? zero : null } };
+  }
 
   let selected: PoolCandidate | null = null;
   let secondary: PoolCandidate | null = null;
@@ -136,10 +151,12 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     poolsAbsentNote = `not collected: token/pool lookup ${token.status.toLowerCase()}`;
   }
 
-  const [primaryTrade, secondaryTrade, ret] = await Promise.all([
+  const infoUrl = ctx.cgBase === null ? null : cgTokenInfoUrl(ctx.cgBase, mint);
+  const [primaryTrade, secondaryTrade, ret, info] = await Promise.all([
     tradesFor(ctx, mint, selected, calls, poolsAbsentNote),
     tradesFor(ctx, mint, secondary, calls, selected === null ? poolsAbsentNote : 'no second eligible pool for a cross-check'),
     return5mFor(ctx, mint, selected, policy.return5mToleranceSec, calls, poolsAbsentNote),
+    cgGet(ctx, CG_ROUTES.tokenInfo, infoUrl, calls).then((r) => fromCg(r, (d) => normalizeTokenInfo(d, mint))),
   ]);
   const rpc = await rpcPromise;
 
@@ -353,11 +370,46 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     }
   }
 
+  // --- market: CoinGecko holder distribution (calibration C2: alternative concentration source) ---
+  let holderConcentration: EvidenceField<HolderConcentrationInput>;
+  {
+    const fetchedAt = info.fetchedAtMs === null ? null : ctx.iso(info.fetchedAtMs);
+    const common = { id: FACT_IDS.holdersTop20, source: 'CG_REST' as const, route: CG_ROUTES.tokenInfo, mint, metric: 'holders_top20_share_pct', unit: 'NONE' as const, fetchedAt: fetchedAt ?? nowIso, provenanceUrl: tokenProv };
+    const lim = 'CoinGecko holders data (beta): percent of total supply held by the top 20 holders (top_10 + 11_20); includes all wallet types (CEX, treasury, pools)';
+    let done = false;
+    if (info.ok) {
+      const t10 = info.value.distribution.find((b) => b.bucket === 'top_10');
+      const t20 = info.value.distribution.find((b) => b.bucket === '11_20');
+      const upd = info.value.holdersUpdatedAt;
+      if (t10 && t20 && upd) {
+        const pct = parseProviderDecimal(t10.pct).add(parseProviderDecimal(t20.pct)).toExactDecimal();
+        if (pct !== null) {
+          await facts.add({ ...common, value: { type: 'decimal', value: pct }, observedAt: upd, status: 'OK', limitations: [lim] });
+          holderConcentration = evidenceField<HolderConcentrationInput>('OK', { top20SharePct: pct, holdersCount: info.value.holdersCount === null ? null : String(info.value.holdersCount), lastUpdated: upd }, [FACT_IDS.holdersTop20], upd, fetchedAt);
+          done = true;
+        }
+      }
+      if (!done) {
+        await facts.add({ ...common, value: null, status: 'MISSING', limitations: [lim, 'holder distribution (top_10, 11_20, last_updated) not present for this token'] });
+        holderConcentration = evidenceField<HolderConcentrationInput>('MISSING', null, [FACT_IDS.holdersTop20], null, fetchedAt, 'holder distribution not present');
+        done = true;
+      }
+    }
+    if (!done) {
+      const st = info.ok ? 'MISSING' : info.status;
+      const note = info.ok ? 'not collected' : info.note;
+      await facts.add({ ...common, value: null, status: st, limitations: [lim, note] });
+      holderConcentration = evidenceField<HolderConcentrationInput>(st, null, [FACT_IDS.holdersTop20], null, fetchedAt, note);
+    }
+  }
+  await facts.add({ id: FACT_IDS.poolsExcluded, source: 'DERIVED', route: 'derived: pool eligibility filter', mint, metric: 'pools_excluded_unrecognized_counterpart', value: { type: 'integer', value: excludedPools }, unit: 'COUNT', fetchedAt: tokenFetchedAt ?? nowIso, provenanceUrl: null, status: token.ok ? 'OK' : 'MISSING', limitations: [`eligible counterparts: ${[...allowedCounterparts].join(', ') || 'any'}; pools against other counterparts are ignored because their USD reserve can be inflated by the counterpart's own price`] });
+
   const evidence: PolicyEvidence = {
     network,
     mintAccount,
     supplyCheck,
     topAccounts,
+    holderConcentration: holderConcentration!,
     pool: poolField,
     pricePrimary,
     priceSecondary,

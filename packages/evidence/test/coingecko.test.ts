@@ -298,7 +298,7 @@ describe('URL builders (unit)', () => {
   it('fixed paths with validated base58 path segments', () => {
     expect(cgTokenUrl(base, MINT)).toBe(`${base}/onchain/networks/solana/tokens/${MINT}?include=top_pools`);
     expect(cgTradesUrl(base, POOL_A)).toBe(`${base}/onchain/networks/solana/pools/${POOL_A}/trades?per_page=50`);
-    expect(cgOhlcvUrl(base, POOL_A, 'minute', 'quote', 10)).toBe(`${base}/onchain/networks/solana/pools/${POOL_A}/ohlcv/minute?aggregate=1&limit=10&currency=usd&token=quote`);
+    expect(cgOhlcvUrl(base, POOL_A, 'minute', 'quote', 10)).toBe(`${base}/onchain/networks/solana/pools/${POOL_A}/ohlcv/minute?aggregate=1&limit=10&currency=usd&token=quote&include_empty_intervals=true`);
     for (const bad of ['../../etc', `${MINT}?x=1`, 'abc', '0'.repeat(44)]) expect(() => cgTokenUrl(base, bad)).toThrow();
   });
   it('only the CoinGecko Pro v3 base URL is accepted', () => {

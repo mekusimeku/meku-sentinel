@@ -244,6 +244,7 @@ export interface PolicyConfig {
   topAccountsSample: number;
   requireTopAccounts: boolean; // concentration evidence required (chain top accounts OR CoinGecko holders, see C2)
   holderConcentrationMaxAgeSec?: number; // C2: max age of CoinGecko holders data (provider last_updated)
+  eligibleCounterpartMints?: string[]; // pools must pair the mint with one of these assets (anti reserve-inflation)
   requirePriceCrossCheck: boolean;
   marketPriceMaxAgeSec: number;
   marketSnapshotMaxAgeSec: number;

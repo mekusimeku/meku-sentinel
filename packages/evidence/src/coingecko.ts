@@ -74,7 +74,7 @@ export function cgTradesUrl(base: string, pool: string): string {
 export function cgOhlcvUrl(base: string, pool: string, timeframe: 'minute' | 'hour', side: 'base' | 'quote', limit: number): string {
   assertAddress(pool, 'pool');
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('limit');
-  return `${base}/onchain/networks/${COINGECKO_NETWORK_ID}/pools/${encodeURIComponent(pool)}/ohlcv/${timeframe}?aggregate=1&limit=${limit}&currency=usd&token=${side}`;
+  return `${base}/onchain/networks/${COINGECKO_NETWORK_ID}/pools/${encodeURIComponent(pool)}/ohlcv/${timeframe}?aggregate=1&limit=${limit}&currency=usd&token=${side}&include_empty_intervals=true`;
 }
 
 /** Parses a `solana_<address>` resource id. Returns 'WRONG_CHAIN' / 'BAD' markers for failures. */

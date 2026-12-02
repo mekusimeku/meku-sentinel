@@ -64,11 +64,11 @@ describe('collectMandatoryEvidence (fixture)', () => {
     expect(b.facts.find((x) => x.id === 'ev:market.pool_reserve_usd')?.provenanceUrl).toBe(`https://www.geckoterminal.com/solana/pools/${POOL_A}`);
     expect(b.facts.find((x) => x.id === 'ev:chain.top_account.01')?.provenanceUrl).toBe(`https://explorer.solana.com/address/${addr(100)}`);
 
-    // calls: 4 CoinGecko + 4 RPC, one per endpoint, budget reserved per attempt
-    expect(b.calls).toHaveLength(8);
-    expect(f.budget.reserves).toHaveLength(8);
-    expect(f.budget.reports).toHaveLength(8);
-    expect(b.calls.filter((c) => c.provider === 'COINGECKO_REST')).toHaveLength(4);
+    // calls: 5 CoinGecko (token, 2x trades, ohlcv, info) + 4 RPC, one per endpoint, budget reserved per attempt
+    expect(b.calls).toHaveLength(9);
+    expect(f.budget.reserves).toHaveLength(9);
+    expect(f.budget.reports).toHaveLength(9);
+    expect(b.calls.filter((c) => c.provider === 'COINGECKO_REST')).toHaveLength(5);
     expect(new Set(b.calls.filter((c) => c.provider === 'SOLANA_RPC').map((c) => c.route))).toEqual(new Set(['RPC getGenesisHash', 'RPC getAccountInfo', 'RPC getTokenSupply', 'RPC getTokenLargestAccounts']));
   });
 
@@ -98,7 +98,7 @@ describe('collectMandatoryEvidence (fixture)', () => {
     expect(b.evidence.priceSecondary).toMatchObject({ status: 'MISSING', note: 'no second eligible pool for a cross-check' });
     const ohlcv = f.log.find((l) => l.endpoint.startsWith('cg.ohlcv.minute.'));
     expect(ohlcv?.url).toContain('token=quote');
-    expect(b.calls.filter((c) => c.provider === 'COINGECKO_REST')).toHaveLength(3);
+    expect(b.calls.filter((c) => c.provider === 'COINGECKO_REST')).toHaveLength(4); // token, trades, ohlcv, info
   });
 
   it('no eligible pool => pool MISSING and market fields MISSING without trade/ohlcv calls', async () => {
@@ -108,7 +108,7 @@ describe('collectMandatoryEvidence (fixture)', () => {
     expect(b.evidence.pricePrimary.status).toBe('MISSING');
     expect(b.evidence.priceSecondary.status).toBe('MISSING');
     expect(b.evidence.return5m.status).toBe('MISSING');
-    expect(f.log.filter((l) => l.endpoint.startsWith('cg.'))).toHaveLength(1);
+    expect(f.log.filter((l) => l.endpoint.startsWith('cg.'))).toHaveLength(2); // token + info only
     expect(b.pools).toEqual([]);
   });
 
@@ -209,7 +209,7 @@ describe('collectMandatoryEvidence (fixture)', () => {
     expect(Object.values(statuses(b.evidence)).every((s) => s !== 'OK')).toBe(true);
     expect(f.log).toEqual([]);
     expect(b.calls.every((c) => c.outcome === 'BUDGET_DENIED')).toBe(true);
-    expect(b.calls).toHaveLength(5); // token + 4 RPC (no pool => no trades/ohlcv)
+    expect(b.calls).toHaveLength(6); // token + info + 4 RPC (no pool => no trades/ohlcv)
   });
 
   it('hostile token text stays inert data in context and text facts', async () => {
