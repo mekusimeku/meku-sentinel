@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2024", "WebWorker"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": false,
+    "baseUrl": ".",
+    "paths": {
+      "@sentinel/contracts": ["packages/contracts/src/index.ts"],
+      "@sentinel/policy": ["packages/policy/src/index.ts"],
+      "@sentinel/evidence": ["packages/evidence/src/index.ts"],
+      "@sentinel/receipts": ["packages/receipts/src/index.ts"],
+      "@sentinel/agent": ["packages/agent/src/index.ts"],
+      "@sentinel/client": ["packages/client/src/index.ts"]
+    }
+  }
+}

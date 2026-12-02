@@ -1,0 +1,22 @@
+import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from 'node:url';
+
+const r = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+export const alias = {
+  '@sentinel/contracts': r('./packages/contracts/src/index.ts'),
+  '@sentinel/policy': r('./packages/policy/src/index.ts'),
+  '@sentinel/evidence': r('./packages/evidence/src/index.ts'),
+  '@sentinel/receipts': r('./packages/receipts/src/index.ts'),
+  '@sentinel/agent': r('./packages/agent/src/index.ts'),
+  '@sentinel/client': r('./packages/client/src/index.ts'),
+};
+
+export default defineConfig({
+  resolve: { alias },
+  test: {
+    projects: [
+      { resolve: { alias }, test: { name: 'unit', environment: 'node', include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts'] } },
+      { resolve: { alias }, test: { name: 'matrix', environment: 'node', include: ['tests/matrix/**/*.test.ts'] } },
+    ],
+  },
+});

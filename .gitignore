@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.wrangler/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+evidence/raw/
+test-results/
+playwright-report/
+.DS_Store
