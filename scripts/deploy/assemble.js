@@ -15,10 +15,9 @@ async () => {
   const bundleHash = await hex(code);
   if (bundleHash !== M.bundleSha256) return { deployed: false, reason: 'bundle hash mismatch', bundleHash };
   let currentTag = null;
-  try {
-    const st = await cloudflare.request({ method: 'GET', path: `/accounts/${accountId}/workers/scripts/${M.name}/settings` });
-    currentTag = st.result?.migration_tag ?? null;
-  } catch { currentTag = null; } // first deploy: script does not exist yet
+  // migration_tag is reported by the script list (not by /settings). Only this script's entry is read; nothing else is returned.
+  const list = await cloudflare.request({ method: 'GET', path: `/accounts/${accountId}/workers/scripts` });
+  currentTag = (list.result || []).find((x) => x.id === M.name)?.migration_tag ?? null;
   const metadata = {
     main_module: 'worker.js',
     compatibility_date: M.compatibility_date,
