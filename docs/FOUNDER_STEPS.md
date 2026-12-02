@@ -1,0 +1,33 @@
+# Founder steps (only the owner can do these; the build agent never sees secret values)
+
+## A. CoinGecko key as a network secret for the build session (iPhone)
+1. Open the **Claude** app → the **Code** session running MEKU SENTINEL.
+2. Tap the **session title bar** at the top → the cloud environment menu opens → choose **meku-sentinel** → tap **Edit**.
+   If the app shows no Edit option, open **Safari → claude.ai/code**, open the same session, and use the same menu.
+3. Scroll to **Network secrets** (older app versions: **API credentials**) → **Add**.
+4. Host: `pro-api.coingecko.com` · Header name: `x-cg-pro-api-key` · Value: your CoinGecko Analyst key (no prefix) → **Save**.
+5. Add a second secret: Host `stream.coingecko.com`, same header and key → **Save**.
+6. Optional cleanup: switch the menu to **Default** → **Edit** → Network secrets → delete the `pro-api.coingecko.com` entry, so the
+   sponsor key lives only in `meku-sentinel`.
+7. Tell the agent "done". It may apply within minutes or only to a new session; a background check reports when it works.
+Never paste the key into chat, code, screenshots or commit messages.
+
+## B. CoinGecko key as a Cloudflare Worker secret (hosted app; the Worker now exists)
+1. Safari → **dash.cloudflare.com** → sign in to the MEKU Cloudflare account.
+2. Menu (☰) → **Compute (Workers)** → **Workers & Pages** → **meku-sentinel**.
+3. **Settings** → **Variables and Secrets** → **+ Add**.
+4. Type **Secret** · Variable name `COINGECKO_API_KEY` · Value: your key → **Deploy** (or **Save and deploy**).
+5. Do not edit the other variables. Later deploys keep secrets (`keep_bindings: secret_text`).
+6. Optional: add Secret `SENTINEL_ADMIN_TOKEN` = a long random string (≥ 24 characters) you keep privately; it enables the kill-switch API.
+7. Tell the agent "Cloudflare secret added" — it verifies via `/api/v1/health` (`coingeckoRest: OK`) without ever seeing the key.
+
+## C. GitHub repository and access
+1. Safari → **github.com/new** (signed in as an owner of `mekusimeku`).
+2. Owner `mekusimeku` · Repository name `meku-sentinel` · **Private** · leave README, .gitignore and license **unchecked** (empty repo) → **Create repository**.
+3. Safari → **https://claude.ai/connect-github** → connect / reconnect GitHub. When GitHub asks, install or configure the **Claude** GitHub App for
+   the `mekusimeku` organization with access to `meku-sentinel` (Only select repositories → `meku-sentinel`) → **Save**.
+4. Tell the agent "repo ready" → it requests access through the approval interface (you approve a card) and pushes the dated history.
+   The repository becomes public only after the release review passes; MIT applies to the original SENTINEL code only (NOTICE.md).
+
+## D. Hackathon submission (founder only)
+The agent prepares `docs/SUBMISSION.md` (links, description, screenshots, video script). Submitting the form and any social posts are yours.
