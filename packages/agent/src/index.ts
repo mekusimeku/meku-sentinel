@@ -28,7 +28,7 @@ export {
   type ModelProfile,
   type WorkersAiBinding,
 } from './provider';
-export { AGENT_LIMITS, AGENT_NOTE, AI_PROVIDER_ID, DEFAULT_AI_MODEL, AI_DAILY_REQUEST_CAP } from './limits';
+export { AGENT_LIMITS, AGENT_NOTE, AI_PROVIDER_ID, DEFAULT_AI_MODEL, AI_DAILY_REQUEST_CAP, NO_OPTIONAL_CHECK_NOTE } from './limits';
 export { newTrace, inactiveTrace, worseStatus } from './trace';
 export { checkProse, cleanText, dataText, type ProseCheck } from './text';
 export { PLAN_SYSTEM_PROMPT, explainSystemPrompt, buildPlanUser, buildExplainUser } from './prompts';

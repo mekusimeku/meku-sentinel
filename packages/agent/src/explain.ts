@@ -66,6 +66,9 @@ export async function explain(provider: ModelProvider | null, a: ExplainInput): 
     trace.status = worseStatus(trace.status, 'DISABLED');
     return trace;
   }
+  // An AI the server has switched off or blocked for this assessment is never called, whatever provider is
+  // passed: the trace keeps saying BLOCKED/DISABLED and carries server sentences only (no model call, no AI budget).
+  if (trace.status === 'BLOCKED' || trace.status === 'DISABLED') return trace;
   if (trace.provider === null) trace.provider = provider.provider;
   if (trace.model === null) trace.model = provider.model;
   const reject = (r: Rejection) => {

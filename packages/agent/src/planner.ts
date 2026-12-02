@@ -16,7 +16,7 @@ import {
 } from '@sentinel/contracts';
 import { attempt, raceTimeout, remainingMs, resolveDeadline, DeadlineExceeded } from './deadline';
 import { parseModelJson } from './json';
-import { AGENT_LIMITS } from './limits';
+import { AGENT_LIMITS, NO_OPTIONAL_CHECK_NOTE } from './limits';
 import type { AgentInput, AgentToolPort, ModelProvider, PlannerOutput, ToolRunResult, ToolSpec } from './ports';
 import { buildPlanUser, PLAN_SYSTEM_PROMPT, type PriorToolResult } from './prompts';
 import { planSchema } from './schemas';
@@ -134,10 +134,15 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
   const calls: ProviderCallRecord[] = [];
   const maxCalls = clampInt(input.maxToolCalls, 0, AGENT_LIMITS.maxToolCalls);
   const maxRounds = clampInt(input.maxRounds, 0, AGENT_LIMITS.maxRounds);
-  if (provider === null) return { trace, facts, findings, calls };
+  // Every return goes through here: when no optional read-only check finished OK, the trace says so explicitly.
+  const finish = (): PlannerOutput => {
+    if (!trace.toolCalls.some((c) => c.accepted && c.outcome === 'OK')) trace.note = `${trace.note} ${NO_OPTIONAL_CHECK_NOTE}`;
+    return { trace, facts, findings, calls };
+  };
+  if (provider === null) return finish();
   if (maxRounds === 0) {
     trace.status = 'DISABLED';
-    return { trace, facts, findings, calls };
+    return finish();
   }
 
   const specs = validSpecs(tools);
@@ -379,5 +384,5 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
     }
     prior = roundPrior;
   }
-  return { trace, facts, findings, calls };
+  return finish();
 }

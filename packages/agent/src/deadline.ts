@@ -3,7 +3,6 @@
  * (setTimeout), because a never-settling provider promise must still be abandoned.
  */
 import type { Clock } from '@sentinel/contracts';
-import { AGENT_LIMITS } from './limits';
 
 export class DeadlineExceeded extends Error {
   constructor() {
@@ -13,13 +12,12 @@ export class DeadlineExceeded extends Error {
 }
 
 /**
- * AgentInput.deadlineMs is an absolute Clock time (ms) shared by PLAN and EXPLAIN. Defensive reading:
- * a value below one day cannot be an epoch time, so it is taken as a duration from `startMs`.
- * Non-finite or negative values mean "no time left".
+ * AgentInput.deadlineMs / ExplainInput.deadlineMs is an absolute Clock time in milliseconds, shared by PLAN,
+ * tools and EXPLAIN. It is never reinterpreted as a duration, so a real absolute deadline is never stretched
+ * (whatever the clock reads). Non-finite, zero or negative values mean "no time left".
  */
 export function resolveDeadline(deadlineMs: number, startMs: number): number {
   if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs) || deadlineMs <= 0) return startMs;
-  if (deadlineMs < AGENT_LIMITS.relativeDeadlineThresholdMs) return startMs + deadlineMs;
   return deadlineMs;
 }
 

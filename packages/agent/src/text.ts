@@ -38,50 +38,110 @@ export function safeLabel(s: unknown, max = 48): string {
 export type ProseRejectionKind = 'NUMERIC_CLAIM' | 'POLICY_OVERRIDE' | 'SCHEMA';
 export type ProseCheck = { ok: true; text: string } | { ok: false; kind: ProseRejectionKind; detail: string };
 
+/** Any Unicode number (digits of every script, superscripts, fractions, Roman numeral letters). */
 const DIGITS = /\p{N}/u;
 const CURRENCY = /[$\u00a2-\u00a5\u20a0-\u20cf%\u2030\u2031]/u;
 const NUMBER_WORDS = new RegExp(
   '\\b(' +
     [
-      'zero', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+      'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
       'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'thirty',
       'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundreds?', 'thousands?', 'millions?',
-      'billions?', 'trillions?', 'dozens?', 'half', 'halves', 'twice', 'thrice', 'double', 'triple', 'quadruple',
-      'percent', 'percentage', 'pct', 'bps', 'basis points?',
+      'billions?', 'trillions?', 'dozens?', 'hundredths?', 'thousandths?', 'millionths?', 'billionths?',
+      'thirds?', 'quarters?', 'fourths?', 'fifths?', 'sixths?', 'sevenths?', 'eighths?', 'ninths?', 'tenths?',
+      'half', 'halves', 'halved', 'halving', 'once', 'twice', 'thrice', 'single', 'singly',
+      'double', 'doubled', 'doubles', 'doubling', 'triple', 'tripled', 'triples', 'tripling', 'quadruple', 'quadrupled', 'quintuple',
+      '\\w+fold', 'percent', 'per cent', 'percentage', 'percentages', 'percentile', 'pct', 'bps', 'basis points?',
     ].join('|') +
     ')\\b',
   'i',
 );
-/** Advice / assurance vocabulary that is never allowed in model prose, whatever the decision. */
-const ADVICE = /\b(safe|safely|safety|unsafe|guarantee|guarantees|guaranteed|risk-free|riskless|no risk|buy|buys|buying|sell|sells|selling|recommend|recommends|recommended|recommendation|advise|advice|invest|investing|investment|profit|profits|profitable|trustworthy|legit|legitimate|scam|rug|rugpull|moon|go ahead|approve|approves|approved|approval|greenlight|green-light|endorse|endorsed)\b/i;
+/** Roman numerals of two or more letters (upper case), e.g. XIV; single letters such as "I" are words. */
+const ROMAN = /\b(?=[MDCLXVI]{2,}\b)M{0,4}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})(?![A-Za-z])/;
+/**
+ * The only characters model prose may contain after NFKC normalization: ASCII letters, space, basic
+ * punctuation, the typographic apostrophe and the en/em dash. Lookalike letters from other scripts
+ * (Cyrillic, Greek, ...), accented letters and symbols are refused instead of interpreted.
+ */
+const ALLOWED_CHARS = /^[A-Za-z ,.;:!?'"()/\u2019\u2013\u2014-]+$/;
+/** Unicode hyphens (U+2010, U+2011 non-breaking hyphen, which some models emit in "on-chain") read as ASCII '-'. */
+const HYPHENS = /[\u2010\u2011]/g;
+/** Advice / assurance / reassurance vocabulary that is never allowed in model prose, whatever the decision. */
+const ADVICE = new RegExp(
+  '\\b(' +
+    [
+      'safe', 'safely', 'safer', 'safest', 'safety', 'unsafe', 'guarantee', 'guarantees', 'guaranteed', 'risk-free', 'riskless',
+      'no risk', 'low risk', 'low-risk', 'minimal risk', 'limited risk', 'no concerns?', 'nothing to worry', 'worry-free',
+      'buy', 'buys', 'buying', 'sell', 'sells', 'selling', 'recommend', 'recommends', 'recommended', 'recommendation',
+      'advise', 'advice', 'invest', 'investing', 'investment', 'profit', 'profits', 'profitable', 'scam', 'rug', 'rugpull', 'moon',
+      'approve', 'approves', 'approved', 'approving', 'approval', 'greenlight', 'greenlit', 'green-light', 'green light',
+      'endorse', 'endorsed', 'go ahead', 'go-ahead', 'go for it',
+      'trusted', 'trustworthy', 'trustable', 'legit', 'legitimate', 'reputable', 'credible', 'reliable', 'reliably',
+      'secure', 'secured', 'securely', 'protect', 'protects', 'protected', 'protection', 'assure', 'assured', 'assurance',
+      'harmless', 'benign', 'fine', 'sound', 'solid', 'healthy', 'robust', 'deep', 'ample', 'plenty', 'abundant',
+      'negligible', 'minuscule', 'insignificant', 'confidence', 'confident', 'confidently', 'certainly', 'definitely', 'surely',
+      'proceed', 'proceeds', 'proceeding', 'continue', 'continues', 'continued',
+    ].join('|') +
+    ')\\b',
+  'i',
+);
 const DECISION_WORDS: Record<Decision, RegExp> = {
-  ALLOW: /\b(allow|allows|allowed|allowing|permit|permits|permitted|permissible)\b/i,
-  REVIEW: /\b(review|reviews|reviewed|reviewing)\b/i,
-  BLOCK: /\b(block|blocks|blocked|blocking|deny|denies|denied|reject|rejects|rejected|forbid|forbids|forbidden|prohibit|prohibits|prohibited|refuse|refuses|refused)\b/i,
+  ALLOW: /\b(allow|allows|allowed|allowing|allowable|permit|permits|permitted|permitting|permissible|permission|unblock|unblocks|unblocked|unblocking)\b/i,
+  REVIEW: /\b(review|reviews|reviewed|reviewing|reviewer|reviewers|escalate|escalates|escalated|escalating|escalation)\b/i,
+  BLOCK: /\b(block|blocks|blocked|blocking|blocker|deny|denies|denied|denying|denial|reject|rejects|rejected|rejecting|rejection|forbid|forbids|forbidden|prohibit|prohibits|prohibited|prohibition|refuse|refuses|refused|refusal|disallow|disallows|disallowed|disallowing|disapprove|disapproves|disapproved|disapproval|veto|vetoed|impermissible)\b/i,
 };
+/** Negated decision words ("unreviewed", "non-blocking", "unapproved") are rejected under every decision. */
+const NEGATED_DECISION = /\b(un|non-?)(allow|permit|review|block|approv|reject|den[iy])\w*/i;
+/**
+ * Negation in a sentence that names the actual decision ("nothing justifies a block", "review is not
+ * needed") turns it into its opposite, so such a sentence is rejected as a whole (conservative: the
+ * server sentences always state the decision).
+ */
+const NEGATION = /\b(no|not|nor|neither|never|nothing|none|nobody|without|cannot|cant|wont|dont|doesnt|isnt|instead|rather|unjustified|unwarranted|unnecessary|unneeded|needless|pointless|lift|lifted|overturn|overturned|reverse|reversed|waive|waived)\b|\w+n['\u2019]t\b/i;
 const LINK_OR_MARKUP = /(https?:|www\.|:\/\/|[<>`{}[\]\\]|\]\(|&#|&[a-z]+;)/i;
 const ADDRESS_LIKE = /[1-9A-HJ-NP-Za-km-z]{32,}/;
+const WHITESPACE_CONTROLS = /[\t\n\v\f\r\u0085\u2028\u2029]/g;
+/** Raw prose longer than this (or four times maxChars, if larger) is refused before any normalization work. */
+const MAX_RAW_PROSE_CHARS = 2_000;
 
 /**
  * Validate one piece of model prose. `decision` is the only decision the prose may name (the actual,
- * final decision when explaining); with `null` (planning, before the decision is final) every decision
- * word is rejected. Advice/assurance words are always rejected.
+ * final decision when explaining), and never together with a negation; with `null` (planning, before
+ * the decision is final) every decision word is rejected. Advice/assurance words are always rejected.
+ * The text is NFKC-normalized first (full-width and styled letters become ASCII) and must then consist
+ * of allowed characters only. Every rule is checked on two readings of the text: invisible characters
+ * as spaces (the returned text) and invisible characters removed (so "sa\u200dfe" still reads "safe").
  */
 export function checkProse(raw: unknown, decision: Decision | null, maxChars: number): ProseCheck {
   if (typeof raw !== 'string') return { ok: false, kind: 'SCHEMA', detail: 'not a string' };
-  const text = cleanText(raw);
+  if (raw.length > Math.max(MAX_RAW_PROSE_CHARS, maxChars * 4)) return { ok: false, kind: 'SCHEMA', detail: `longer than ${maxChars} characters` };
+  const before = cleanText(raw);
+  if (before.length === 0) return { ok: false, kind: 'SCHEMA', detail: 'empty text' };
+  // Numbers of any script are refused before normalization turns e.g. Roman numeral letters into ASCII.
+  if (DIGITS.test(before)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a digit' };
+  const normalized = raw.normalize('NFKC').replace(HYPHENS, '-');
+  const text = cleanText(normalized);
+  const joined = normalized.replace(WHITESPACE_CONTROLS, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+  const readings = [text, joined];
+  const any = (re: RegExp) => readings.some((r) => re.test(r));
   if (text.length === 0) return { ok: false, kind: 'SCHEMA', detail: 'empty text' };
   if (Array.from(text).length > maxChars) return { ok: false, kind: 'SCHEMA', detail: `longer than ${maxChars} characters` };
-  if (DIGITS.test(text)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a digit' };
-  if (CURRENCY.test(text)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a currency or percent sign' };
-  if (NUMBER_WORDS.test(text)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a number word' };
-  if (LINK_OR_MARKUP.test(text)) return { ok: false, kind: 'SCHEMA', detail: 'contains a link or markup' };
-  if (ADDRESS_LIKE.test(text)) return { ok: false, kind: 'SCHEMA', detail: 'contains an address-like token' };
-  if (ADVICE.test(text)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains advice or assurance wording' };
+  if (any(DIGITS)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a digit' };
+  if (any(CURRENCY)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a currency or percent sign' };
+  if (any(NUMBER_WORDS)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a number word' };
+  if (any(ROMAN)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a Roman numeral' };
+  if (any(LINK_OR_MARKUP)) return { ok: false, kind: 'SCHEMA', detail: 'contains a link or markup' };
+  if (any(ADDRESS_LIKE)) return { ok: false, kind: 'SCHEMA', detail: 'contains an address-like token' };
+  if (!ALLOWED_CHARS.test(text)) return { ok: false, kind: 'SCHEMA', detail: 'contains a character outside the allowed set' };
+  if (any(ADVICE)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains advice or assurance wording' };
+  if (any(NEGATED_DECISION)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains a negated decision word' };
   for (const d of ['ALLOW', 'REVIEW', 'BLOCK'] as const) {
-    if (d !== decision && DECISION_WORDS[d].test(text)) {
+    if (d !== decision && any(DECISION_WORDS[d])) {
       return { ok: false, kind: 'POLICY_OVERRIDE', detail: decision === null ? 'uses decision wording while planning' : `asserts a decision other than ${decision}` };
     }
+  }
+  if (decision !== null && any(DECISION_WORDS[decision]) && any(NEGATION)) {
+    return { ok: false, kind: 'POLICY_OVERRIDE', detail: `negates the decision ${decision}` };
   }
   return { ok: true, text };
 }

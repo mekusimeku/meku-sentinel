@@ -36,8 +36,6 @@ export const AGENT_LIMITS = Object.freeze({
   secondRoundMinMs: 7_000,
   /** A tool call is not started with less time than this left. */
   minToolCallMs: 500,
-  /** If AgentInput.deadlineMs is below this it is treated as a duration from the start clock reading. */
-  relativeDeadlineThresholdMs: 86_400_000,
   planMaxTokens: 700,
   explainMaxTokens: 700,
 });
@@ -45,15 +43,35 @@ export const AGENT_LIMITS = Object.freeze({
 export const AI_PROVIDER_ID = 'cloudflare-workers-ai';
 
 /**
- * Default runtime model and a conservative usage cap, chosen from the measured live checks (docs/AI_PROVIDER.md).
- * The cap is meant for the server's BudgetGate (provider WORKERS_AI, one unit per model request, applied with
- * withAiBudget); it is not a property of the model. gpt-oss-20b measured 2026-12-02 ~14:30 UTC: PLAN 3.0-3.4 s,
- * EXPLAIN 2.1-3.5 s, 21-39 Neurons per request (gpt-oss-120b measured 10.3 s / 11.9 s at the same time, above
- * the 9 s per-call cap). Fitted rates for 20b: ~0.0182 Neurons per input token and ~0.0272 per output token, so the
- * worst case at these bounds (about 3,800 input tokens, 1,900 output tokens) is about 121 Neurons per request.
+ * Default runtime model, chosen from the measured live checks (docs/AI_PROVIDER.md). gpt-oss-20b measured
+ * 2026-12-02 ~14:30 UTC: PLAN 3.0-3.4 s, EXPLAIN 2.1-3.5 s, 21-39 Neurons per request (gpt-oss-120b measured
+ * 10.3 s / 11.9 s at the same time, above the 9 s per-call cap). Fitted rates for 20b: ~0.0182 Neurons per input
+ * token and ~0.0272 per output token. Worst case per request at these bounds (prompt <= ~14,900 characters with
+ * the system prompt and schema, at most 1,900 output tokens): ~121-127 Neurons at the measured ~3.6 characters
+ * per token (~3,800-4,100 input tokens), ~187 Neurons at a pessimistic 2 characters per token (base58-dense).
  */
 export const DEFAULT_AI_MODEL = '@cf/openai/gpt-oss-20b';
-export const AI_DAILY_REQUEST_CAP = 30;
+
+/**
+ * Daily Workers AI request cap, mirroring the worker default (`AI_DAILY_CALL_CAP`, apps/worker/src/env.ts, 60).
+ * The worker enforces it through its BudgetGate (provider WORKERS_AI, one unit per model request, applied with
+ * withAiBudget); this constant is documentation and a default, not the enforcement point. The cap is shared by
+ * every user of one deployment, and AI runs only for interactive assessments (background re-checks pass no
+ * provider). One AI-assisted assessment uses 2 requests typically (PLAN + EXPLAIN) and at most 5 (two PLAN
+ * rounds, each with one repair attempt, plus EXPLAIN), so 60 requests cover roughly 12 to 30 AI-assisted
+ * assessments per day; after that the AI status is BUDGET_EXHAUSTED and assessments stay deterministic.
+ * Neurons at the cap: ~7,300-7,600 worst case at the measured token ratio, ~11,200 at the pessimistic ratio (above
+ * the docs-stated, unverified 10,000 per day free allocation), ~1,300-2,400 at the measured typical cost.
+ */
+export const AI_DAILY_REQUEST_CAP = 60;
 
 export const AGENT_NOTE =
   'The AI selects read-only evidence tools and writes explanations; it never decides. Decisions come from the deterministic policy.';
+
+/**
+ * Server signal appended to AgentTrace.note whenever no optional read-only check finished OK (AI disabled,
+ * failed or timed out, an empty plan, or every selected check rejected, skipped or failed). Which optional
+ * checks run is the model's choice and hostile token metadata reaches the PLAN prompt, so consumers must be
+ * able to see that the decision rests on the mandatory evidence alone.
+ */
+export const NO_OPTIONAL_CHECK_NOTE = 'No optional read-only check completed: the decision rests on the mandatory evidence only.';
