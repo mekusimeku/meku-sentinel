@@ -30,6 +30,9 @@ describe('SseParser', () => {
     }
     expect(whole).toEqual([{ event: 'RECEIPT_REVOKED', data: '{"seq":3}', id: '3' }, { event: 'message', data: 'no-space', id: '4' }]);
   });
+  it('dispatches the data-less reset control event', () => {
+    expect(new SseParser('5').push('event: reset\n\n')).toEqual([{ event: 'reset', data: '', id: '5' }]);
+  });
   it('ignores ids containing NUL and events without data; bounds the buffer', () => {
     const p = new SseParser('9');
     expect(p.push('id: a\u0000b\nevent: X\n\n')).toEqual([]);

@@ -107,3 +107,28 @@ test('the watch start form posts the chosen duration', async ({ page }) => {
   expect((log.find((r) => r.path === '/api/v1/watches')!.body as { durationSec: number }).durationSec).toBe(3600);
   await expect(page.locator('.conn')).toContainText('closed — server refused the stream (HTTP 401)');
 });
+
+test('a reset event re-fetches the watch and resumes from the new head sequence', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  let watch = watchFor(w, a, { lastEventSeq: 3 });
+  const id = watch.watchId;
+  const opens: Array<string | undefined> = [];
+  let gets = 0;
+  await mockApi(page, w, {
+    [`GET /api/v1/watches/${id}`]: () => {
+      gets++;
+      if (gets > 1) watch = { ...watch, lastEventSeq: 40 };
+      return { body: { watch, currentReceipt: a.receipt, events: gets > 1 ? [event(w, id, 40, 'NO_CHANGE', { decision: 'ALLOW' })] : [event(w, id, 3, 'WATCH_STARTED')] } };
+    },
+    [`GET /api/v1/watches/${id}/events`]: async (req) => {
+      opens.push((await req.allHeaders())['last-event-id']);
+      return opens.length === 1 ? { headers: { 'content-type': 'text/event-stream' }, text: 'event: reset\n\n' } : { status: 404, body: { error: { code: 'NOT_FOUND', message: 'x', requestId: 'x', retryable: false } } };
+    },
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now()) }),
+  });
+  await page.goto(`${server.url}/#/watch/${id}`);
+  await expect(page.locator('.ev-NO_CHANGE')).toHaveCount(1);
+  await expect(page.locator('.ev-WATCH_STARTED')).toHaveCount(0);
+  await expect.poll(() => opens.length).toBe(2);
+  expect(opens).toEqual(['3', '40']);
+});

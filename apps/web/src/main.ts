@@ -110,6 +110,7 @@ function boot(): void {
     main.focus();
   });
   w.addEventListener('hashchange', () => render(true));
+  setInterval(() => void refreshHealth(), 60_000);
   render(false);
 }
 

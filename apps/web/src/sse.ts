@@ -38,7 +38,8 @@ export class SseParser {
 
   private line(line: string, out: SseMessage[]): void {
     if (line === '') {
-      if (this.data.length) out.push({ event: this.type || 'message', data: this.data.join('\n'), id: this.lastEventId });
+      // Per spec, data-less events are not dispatched; the API's `reset` control event is the one exception.
+      if (this.data.length || this.type === 'reset') out.push({ event: this.type || 'message', data: this.data.join('\n'), id: this.lastEventId });
       this.data = [];
       this.type = '';
       return;

@@ -3,7 +3,7 @@ import type { Assessment, ReceiptStatus } from '@sentinel/contracts';
 import type { ReplayChange } from '../api';
 import { runConsumer, type AppCtx } from '../context';
 import { h, type El } from '../dom';
-import { announce, button, errorBox, fromTemplate, notice, sectionHead, setBusy, tag, type Scope } from '../ui';
+import { button, errorBox, fromTemplate, notice, sectionHead, setBusy, tag, type Scope } from '../ui';
 import { renderAssessment, renderReport } from './assessment';
 import { statusLine } from './watch';
 
@@ -23,7 +23,6 @@ export function labView(ctx: AppCtx, scope: Scope): El {
   let current: Assessment | null = null;
   const say = (s: string): void => {
     status.textContent = s;
-    announce(s);
   };
 
   const start = button('Start controlled replay', 'btn-primary btn-lg', () => {

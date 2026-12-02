@@ -44,7 +44,7 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   const summary = h('div', h('p.muted', 'Loading watch…'));
   const stopArea = h('div.stop-area');
   const grid = h('div');
-  const conn = h('p.conn', { role: 'status' });
+  const conn = h('p.conn');
   const timeline = h('ol.events', { 'aria-label': 'Watch events, newest first' });
   const consumer = h('section.panel.consumer');
   const latest = h('div');
@@ -59,6 +59,7 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   let stream: StreamState = { kind: 'CLOSED', reason: 'not started' };
   let streaming = false;
   let queued = false;
+  let resumeFrom: string | null = null;
 
   const renderEvents = (fresh = -1): void => {
     const list = [...events.values()].sort((a, b) => b.seq - a.seq).slice(0, 200);
@@ -164,9 +165,14 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   const startStream = (lastSeq: number): void => {
     streaming = true;
     void consumeEventStream({
-      open: (last, signal) => ctx.api.openWatchEvents(id, last, signal),
+      open: (last, signal) => {
+        const from = resumeFrom ?? last;
+        resumeFrom = null;
+        return ctx.api.openWatchEvents(id, from, signal);
+      },
       onMessage: (m) => {
-        if (m.event === 'reset') return void reload(true);
+        // The requested sequence fell out of the retained window: re-fetch, then resume from the new head.
+        if (m.event === 'reset') return void reload(true).then(() => (resumeFrom = watch ? String(watch.lastEventSeq) : null));
         let ev: WatchEvent;
         try {
           ev = readWatchEvent(JSON.parse(m.data));
@@ -187,6 +193,7 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
         return /WATCH_STOPPED|WATCH_EXPIRED/.test(ev.type) ? 'stop' : undefined;
       },
       onState: (s) => {
+        if (s.kind !== stream.kind && (s.kind === 'OPEN' || s.kind === 'CLOSED')) announce(`Event stream ${s.kind === 'OPEN' ? 'connected' : 'closed'}.`);
         stream = s;
         if (!scope.disposed) renderState();
       },

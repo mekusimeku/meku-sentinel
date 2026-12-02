@@ -3,7 +3,7 @@ import { POLICY_ID, randomId, type Intent } from '@sentinel/contracts';
 import type { AppCtx } from '../context';
 import { h, prefersReducedMotion, type El, type InputEl } from '../dom';
 import { fmtDuration } from '../format';
-import { announce, button, errorBox, fromTemplate, sectionHead, setBusy, type Scope } from '../ui';
+import { button, errorBox, fromTemplate, sectionHead, setBusy, type Scope } from '../ui';
 import { renderAssessment } from './assessment';
 import { intentForm } from './intentForm';
 
@@ -11,7 +11,10 @@ export const elapsedText = (ms: number): string => (ms < 60_000 ? `${(Math.floor
 const scrollOpts = (): { behavior: 'auto' | 'smooth'; block: 'start' } => ({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
 
 export function judgeView(ctx: AppCtx, scope: Scope): El {
-  const status = h('div.status-line', { role: 'status', 'aria-live': 'polite' });
+  // Only `msg` is a live region; the ticking counter beside it is never announced.
+  const msg = h('span', { role: 'status', 'aria-live': 'polite' });
+  const elapsed = h('span.num');
+  const status = h('div.status-line', msg, elapsed);
   const result = h('div.result');
   let last: Intent | null = null;
 
@@ -19,24 +22,27 @@ export function judgeView(ctx: AppCtx, scope: Scope): El {
     last = intent;
     result.replaceChildren();
     const t0 = ctx.clock.localNow();
-    const elapsed = h('span.num');
-    status.replaceChildren(h('span.pulse', { 'aria-hidden': 'true' }), 'Request sent — gathering live evidence… ', elapsed, ' elapsed');
-    const stop = scope.every(100, () => (elapsed.textContent = elapsedText(ctx.clock.localNow() - t0)));
+    status.prepend(h('span.pulse', { 'aria-hidden': 'true' }));
+    msg.textContent = 'Request sent — gathering live evidence…';
+    const stop = scope.every(100, () => (elapsed.textContent = `${elapsedText(ctx.clock.localNow() - t0)} elapsed`));
+    const done = (text: string): void => {
+      stop();
+      status.querySelector('.pulse')?.remove();
+      elapsed.textContent = '';
+      msg.textContent = text;
+    };
     try {
       const { assessment: a, replayed } = await ctx.api.assess(intent);
-      stop();
-      if (scope.disposed) return;
-      status.replaceChildren(`Decision received in ${fmtDuration(ctx.clock.localNow() - t0)}: ${a.decision}.`);
-      announce(`Decision ${a.decision}. ${a.reasons.length} reasons.`);
+      if (scope.disposed) return stop();
+      done(`Decision received in ${fmtDuration(ctx.clock.localNow() - t0)}: ${a.decision} — ${a.reasons.length} reason(s).`);
       result.append(renderAssessment(ctx, scope, a, { actions: [watchAction(ctx, scope, intent)], replayed }));
       const word = result.querySelector('.decision-word');
       word?.setAttribute('tabindex', '-1');
       word?.focus({ preventScroll: true });
       result.firstElementChild?.scrollIntoView(scrollOpts());
     } catch (e) {
-      stop();
-      if (scope.disposed) return;
-      status.replaceChildren('The request did not produce a decision.');
+      if (scope.disposed) return stop();
+      done('The request did not produce a decision.');
       result.append(errorBox(e, () => last && void run(last)));
     }
   };

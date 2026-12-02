@@ -89,7 +89,8 @@ test('landmarks, labels and live regions are present', async ({ page }) => {
   await expect(page.getByRole('main')).toHaveCount(1);
   await expect(page.getByRole('contentinfo')).toHaveCount(1);
   await expect(page.locator('#announcer[aria-live="polite"]')).toHaveCount(1);
-  await expect(page.locator('.status-line[aria-live="polite"]')).toHaveCount(1);
+  await expect(page.locator('.status-line [role="status"][aria-live="polite"]')).toHaveCount(1);
+  await expect(page.locator('.status-line .num[aria-live], .conn[aria-live], .conn[role]')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Assess' })).toHaveAttribute('aria-current', 'page');
   for (const input of await page.locator('main input:not([type=radio]), main select').all()) {
     const named = (await input.getAttribute('aria-label')) ?? (await input.getAttribute('id'));

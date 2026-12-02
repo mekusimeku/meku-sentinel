@@ -53,8 +53,12 @@ html.is-replay .site-header { border-bottom: 4px solid var(--or); }
 .badge-DEGRADED { background: var(--or); border-color: var(--or); }
 .badge-REPLAY { background: var(--ink); color: #fff; }
 @media (max-width: 720px) {
-  .header-inner { display: grid; grid-template-columns: 1fr auto; }
-  .nav { grid-column: 1 / -1; margin: 0 -10px; }
+  .header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .nav { grid-column: 1 / -1; grid-row: 2; margin: 0 -8px; }
+  .nav a { padding: 6px 8px; }
+  .wordmark { font-size: .9rem; }
+  .wm-product { letter-spacing: .12em; }
+  .badge { padding: 4px 8px; letter-spacing: .1em; }
 }
 .site-footer { border-top: 1px solid var(--rule); margin-top: 96px; padding: 32px 0 48px; color: var(--ink2); }
 .footer-inner { display: grid; gap: 8px; }
