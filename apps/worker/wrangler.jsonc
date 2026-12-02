@@ -18,8 +18,8 @@
     "SOLANA_RPC_URL": "https://solana-rpc.publicnode.com",
     "SOLANA_RPC_FALLBACK_URLS": "https://api.mainnet-beta.solana.com",
     "SENTINEL_MAX_WATCHES": "10",
-    "AI_PROVIDER_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "AI_DAILY_CALL_CAP": "300",
+    "AI_PROVIDER_MODEL": "@cf/openai/gpt-oss-120b",
+    "AI_DAILY_CALL_CAP": "60",
     "BUILD_SHA": "0000000"
   },
   "observability": { "enabled": true }

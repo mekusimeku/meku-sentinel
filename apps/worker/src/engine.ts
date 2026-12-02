@@ -5,7 +5,7 @@ import {
 } from '@sentinel/contracts';
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
 import { buildSyntheticBundle, collectMandatoryEvidence, OPTIONAL_TOOLS, runOptionalTool, type EvidenceBundle, type EvidenceDeps, type SyntheticParams } from '@sentinel/evidence';
-import { explain, runPlanner, serverSentences, workersAiProvider, type AgentToolPort, type ModelProvider } from '@sentinel/agent';
+import { explain, runPlanner, serverSentences, withAiBudget, workersAiProvider, type AgentToolPort, type ModelProvider } from '@sentinel/agent';
 import { buildReceiptPayload, signReceipt } from '@sentinel/receipts';
 import type { Settings, Env } from './env';
 import type { KeyRing } from './keys';
@@ -69,23 +69,7 @@ function aiProvider(ctx: EngineContext, priority: 'interactive' | 'background'):
   // Workers AI usage inside its free daily allocation. The trace reports DISABLED for those runs (never claimed as AI).
   if (priority !== 'interactive') return null;
   if (!ctx.settings.hasAi || !ctx.env.AI || !ctx.aiEnabled() || ctx.environment !== 'live') return null;
-  const inner = workersAiProvider(ctx.env.AI, ctx.settings.aiModel);
-  return {
-    provider: inner.provider,
-    model: inner.model,
-    async complete(req) {
-      const r = await ctx.budget.reserve('WORKERS_AI', 1, priority);
-      if (!r.ok) throw new Error(`AI budget unavailable: ${r.reason}`);
-      try {
-        const out = await inner.complete(req);
-        ctx.budget.report('WORKERS_AI', 'OK', 200);
-        return out;
-      } catch (e) {
-        ctx.budget.report('WORKERS_AI', 'NETWORK_ERROR', null);
-        throw e;
-      }
-    },
-  };
+  return withAiBudget(workersAiProvider(ctx.env.AI, ctx.settings.aiModel), ctx.budget, priority);
 }
 
 /** Fuse a fresher CoinGecko WebSocket observation of the SAME selected pool into the primary price (provider timestamped). */
