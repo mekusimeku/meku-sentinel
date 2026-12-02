@@ -16,7 +16,7 @@ import {
 } from '@sentinel/contracts';
 import { attempt, raceTimeout, remainingMs, resolveDeadline, DeadlineExceeded } from './deadline';
 import { parseModelJson } from './json';
-import { AGENT_LIMITS, NO_OPTIONAL_CHECK_NOTE } from './limits';
+import { AGENT_LIMITS, NO_OPTIONAL_CHECK_NOTE, NO_USABLE_TOOL_NOTE } from './limits';
 import type { AgentInput, AgentToolPort, ModelProvider, PlannerOutput, ToolRunResult, ToolSpec } from './ports';
 import { buildPlanUser, PLAN_SYSTEM_PROMPT, type PriorToolResult } from './prompts';
 import { planSchema } from './schemas';
@@ -145,9 +145,16 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
     return finish();
   }
 
-  const specs = validSpecs(tools);
-  const specByName = new Map(specs.map((s) => [s.name, s]));
   const pools = new Set((bundle.pools ?? []).map((p) => p.address).filter((a) => isSolanaAddress(a)));
+  // Offer only tools whose arguments can be satisfied: a pool tool without any eligible pool is unusable, and a
+  // catalog of unusable tools was observed (live, gpt-oss-20b) to send the model into runaway hidden reasoning.
+  const specs = validSpecs(tools).filter((s) => pools.size > 0 || !Object.values(s.args).some((d) => d.type === 'pool'));
+  if (specs.length === 0) {
+    // Nothing the model could choose would run: skip PLAN (no model call, no budget spent) and say so.
+    trace.note = `${trace.note} ${NO_USABLE_TOOL_NOTE}`;
+    return finish();
+  }
+  const specByName = new Map(specs.map((s) => [s.name, s]));
   const knownIds = new Set(bundle.facts.map((f) => f.id));
   const seenCalls = new Set<string>();
   let acceptedTotal = 0;

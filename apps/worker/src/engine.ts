@@ -142,7 +142,8 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
   const provider = aiProvider(ctx, priority);
   const deadlineMs = t0 + INTERACTIVE_BUDGET_MS;
   const tools: AgentToolPort = ctx.environment === 'live'
-    ? { specs: () => OPTIONAL_TOOLS, run: (tool, args) => runOptionalTool(evidenceDeps(ctx, priority), bundle, tool, args) }
+    // Every optional tool reads CoinGecko data (directly or from the pool snapshot): without market-data access none can run.
+    ? { specs: () => (ctx.settings.hasCoingeckoKey ? OPTIONAL_TOOLS : []), run: (tool, args) => runOptionalTool(evidenceDeps(ctx, priority), bundle, tool, args) }
     : { specs: () => [], run: async () => { throw new Error('tools disabled in replay'); } };
   const planned = await runPlanner(provider, tools, { intent, bundle, provisional, maxToolCalls: 6, maxRounds: 2, deadlineMs, clock: ctx.clock });
   const facts: NormalizedFact[] = [...bundle.facts, ...planned.facts];

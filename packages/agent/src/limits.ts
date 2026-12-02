@@ -36,8 +36,13 @@ export const AGENT_LIMITS = Object.freeze({
   secondRoundMinMs: 7_000,
   /** A tool call is not started with less time than this left. */
   minToolCallMs: 500,
-  planMaxTokens: 700,
-  explainMaxTokens: 700,
+  /**
+   * Visible-output caps. Measured live (gpt-oss-20b): PLAN 209-359 and EXPLAIN 174-321 completion tokens in total,
+   * hidden reasoning included. A runaway-reasoning completion (observed: 1,900 tokens, 14.9 s, no content) must end
+   * inside the per-call cap so the bounded repair attempt can still run.
+   */
+  planMaxTokens: 450,
+  explainMaxTokens: 600,
 });
 
 export const AI_PROVIDER_ID = 'cloudflare-workers-ai';
@@ -76,3 +81,5 @@ export const AGENT_NOTE =
  * able to see that the decision rests on the mandatory evidence alone.
  */
 export const NO_OPTIONAL_CHECK_NOTE = 'No optional read-only check completed: the decision rests on the mandatory evidence only.';
+/** Trace note when PLAN is skipped because no offered tool could run (no eligible pool, or no market-data access). */
+export const NO_USABLE_TOOL_NOTE = 'No optional read-only check was available for this evidence (no eligible pool or no market-data access), so the planner was not called.';

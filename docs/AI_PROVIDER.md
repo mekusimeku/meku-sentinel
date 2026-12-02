@@ -172,6 +172,20 @@ The model id remains configuration (`AI_PROVIDER_MODEL`), and every profile is s
 per request at the measured token ratio and about 187 at a pessimistic 2 characters per token. The worker cap is therefore 50
 requests per day (clamped to at most 53), which keeps even the pessimistic case under the docs-stated 10,000 Neurons per day.
 
+### Runaway hidden reasoning (found on hosted, 2026-12-02 15:41–15:50 UTC)
+After the switch, hosted PLAN calls at 678e28b timed out again: 8.5–8.9 s, 3 of 3 assessments. EXPLAIN calls mostly finished in about 3 s.
+- **Path ruled out:** identical captured PLAN/EXPLAIN bodies sent through the REST `ai/run` endpoint took 3.0–3.9 s (6/6) and 2.3–3.4 s (4/4).
+- **Root cause:** the hosted PLAN prompt for a mint with **no eligible pool**, which is the state without CoinGecko access.
+  Its catalog offered pool tools that could not be satisfied. Through REST, 1 of 3 runs never produced content: `finish_reason: length` at
+  1,900 tokens after 14.9 s, with the hidden reasoning looping on "need a pool… eligible_pools empty".
+- **Fixes:**
+  - The planner offers only tools whose arguments can be satisfied (pool tools need at least one eligible pool), and skips PLAN
+    entirely when nothing usable remains. The trace then carries `NO_USABLE_TOOL_NOTE`, with no model call and no budget spent.
+  - The worker offers no optional tools without CoinGecko access.
+  - Output caps were lowered so that a runaway ends inside the per-call cap and the bounded repair attempt can still run. PLAN is now
+    450 + 450 reasoning tokens (≈ 7 s worst case at ~127 tokens/s) and EXPLAIN 600 + 450 (≈ 8.3 s). Measured normal completions are
+    174–359 tokens in total.
+
 ## Time budget (`AGENT_LIMITS`)
 
 One absolute deadline (`AgentInput.deadlineMs` / `explain`'s `deadlineMs`, Clock ms) is shared by PLAN, tools and

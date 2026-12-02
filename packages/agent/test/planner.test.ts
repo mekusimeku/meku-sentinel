@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AgentTrace } from '@sentinel/contracts';
-import { PLAN_SYSTEM_PROMPT, runPlanner, AGENT_NOTE, NO_OPTIONAL_CHECK_NOTE, type AgentInput, type ToolSpec } from '@sentinel/agent';
+import { PLAN_SYSTEM_PROMPT, runPlanner, AGENT_NOTE, NO_OPTIONAL_CHECK_NOTE, NO_USABLE_TOOL_NOTE, type AgentInput, type ToolSpec } from '@sentinel/agent';
 import {
   EMPTY_PLAN, INTENT, MINT, POOL_A, POOL_B, POOL_C, SPECS, T0, fakeProvider, fakeTools, fact, makeBundle, makeResult, okToolResult, traceKinds, validPlan,
 } from './fixtures';
@@ -467,11 +467,33 @@ describe('runPlanner: tool results', () => {
     const out = await runPlanner(fakeProvider([validPlan(), EMPTY_PLAN]), tools, await input());
     expect(out.facts).toEqual([]);
   });
-  it('specs() throwing or returning junk leaves an empty catalog (all tools unknown)', async () => {
+  it('specs() throwing or returning junk leaves an empty catalog: PLAN is skipped, nothing runs, the trace says why', async () => {
     const tools = { calls: [] as unknown[], specs: () => { throw new Error('x'); }, run: vi.fn() };
-    const out = await runPlanner(fakeProvider([validPlan()]), tools as never, await input());
-    expect(traceKinds(out.trace)).toContain('UNKNOWN_TOOL');
+    const provider = fakeProvider([validPlan()]);
+    const out = await runPlanner(provider, tools as never, await input());
+    expect(provider.requests).toHaveLength(0);
+    expect(out.trace.modelCalls).toEqual([]);
+    expect(out.trace.note).toContain(NO_USABLE_TOOL_NOTE);
     expect(tools.run).not.toHaveBeenCalled();
+  });
+  it('pool tools are not offered when no pool is eligible (live: an unusable catalog caused runaway reasoning)', async () => {
+    const bundle = await makeBundle();
+    const provider = fakeProvider([EMPTY_PLAN]);
+    await runPlanner(provider, fakeTools(), await input({ bundle: { ...bundle, pools: [] } }));
+    expect(provider.requests).toHaveLength(1);
+    const user = JSON.parse(provider.requests[0]!.user);
+    expect(user.eligible_pools).toEqual([]);
+    expect(user.tools.map((t: { name: string }) => t.name)).toEqual(SPECS.filter((s) => !Object.values(s.args).some((d) => d.type === 'pool')).map((s) => s.name));
+    expect(JSON.stringify(provider.requests[0]!.jsonSchema)).not.toContain('pool_price_crosscheck');
+  });
+  it('with only pool tools and no eligible pool, the model is not called at all', async () => {
+    const bundle = await makeBundle();
+    const poolOnly = { specs: () => SPECS.filter((s) => Object.values(s.args).some((d) => d.type === 'pool')), run: vi.fn() };
+    const provider = fakeProvider([validPlan()]);
+    const out = await runPlanner(provider, poolOnly as never, await input({ bundle: { ...bundle, pools: [] } }));
+    expect(provider.requests).toHaveLength(0);
+    expect(out.trace.status).toBe('OK');
+    expect(out.trace.note).toContain(NO_USABLE_TOOL_NOTE);
   });
 });
 
