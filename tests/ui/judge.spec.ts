@@ -72,6 +72,9 @@ test('assess flow: honest waiting state, decision, reasons, evidence, attributio
   await expect(ai).toContainText('fixture-model');
   await expect(ai).toContainText('1 accepted · 1 rejected');
   await expect(ai.locator('.tag-model')).toHaveText('MODEL');
+  await expect(ai).toContainText('MODEL sentences are unverified AI commentary');
+  await expect(ai).toContainText('Open questions (AI, unverified)');
+  await expect(ai).toContainText('Is the second pool liquid enough to be a meaningful cross-check?');
   await expect(ai.locator('.tag-server')).toHaveText('SERVER');
   await expect(ai.locator('.chip-missing')).toHaveCount(1);
   // Attribution next to market data, with per-pool GeckoTerminal links and no javascript: link.

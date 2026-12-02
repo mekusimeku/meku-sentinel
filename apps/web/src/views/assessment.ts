@@ -233,6 +233,7 @@ function agentBlock(t: AgentTrace, idx: FactIndex): El {
     ]),
     h('p.agent-note', safeText(t.note, 400)),
     h('h3', 'Explanation'),
+    h('p.hint', 'MODEL sentences are unverified AI commentary that passed server checks (cited evidence ids, no numbers, no advice, no other decision). Every number and the decision itself come from the server.'),
     t.explanation.length
       ? h('ol.sentences', ...t.explanation.map((s) => h('li', tag(s.origin, s.origin === 'MODEL' ? 'model' : 'server'), h('span.sentence', safeText(s.text, 600)), idx.chips(s.evidenceIds))))
       : h('p.muted', 'No explanation produced.'),
@@ -241,6 +242,8 @@ function agentBlock(t: AgentTrace, idx: FactIndex): El {
       h('p.mono.small.break', Object.entries(c.args).map(([k, v]) => `${safeText(k, 30)}=${safeText(String(v), 60)}`).join(' ')),
       c.rejectionReason && h('p.small', `Rejected: ${safeText(c.rejectionReason, 200)}`),
       idx.chips(c.factIds))))] : []),
+    ...list('Open questions (AI, unverified)', t.questions.map((q) => h('li', safeText(q, 240)))),
+    ...list('Uncertainties (AI, unverified)', t.uncertainties.map((u) => h('li', safeText(u, 240)))),
     ...list('Model output rejected by the server', t.rejected.map((r) => h('li', `${r.kind}: ${safeText(r.detail, 200)}`))),
     ...list('Model calls', t.modelCalls.map((m) => h('li.num', `${m.phase} ${m.ok ? 'ok' : 'failed'} · ${fmtDuration(m.ms)}${m.inputTokens !== null ? ` · ${m.inputTokens}/${m.outputTokens ?? '—'} tokens` : ''}${m.error ? ` · ${safeText(m.error, 120)}` : ''}`))),
   );
