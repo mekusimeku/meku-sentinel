@@ -11,6 +11,7 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { ApiError, HTTP_STATUS } from '@sentinel/contracts';
+import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -227,6 +228,48 @@ describe('official SDK client over Streamable HTTP (local integration)', () => {
     expect((r.structuredContent as J).error.code).toBe('NOT_FOUND');
     await a.close();
     await b.close();
+  });
+});
+
+describe('scripts/mcp-client-transcript.mjs (local integration)', () => {
+  const SCRIPT = fileURLToPath(new URL('../../scripts/mcp-client-transcript.mjs', import.meta.url));
+  const run = (args: string[], env: Record<string, string>) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      execFile(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH ?? '', ...env }, timeout: 30_000 }, (err, stdout, stderr) =>
+        resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      );
+    });
+
+  it.each(['legacy', 'auto'])('runs every step against the local endpoint (%s) and redacts the token', async (era) => {
+    const r = await run([`${base}/mcp`, '--mint', MINT_ALLOW, '--notional', '100', '--era', era, '--duration', '120'], { SENTINEL_SESSION_TOKEN: FAKE_TOKENS.alice });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain(FAKE_TOKENS.alice);
+    const t = JSON.parse(r.stdout) as J;
+    expect(t.ok).toBe(true);
+    expect(t.client).toBe('@modelcontextprotocol/client@2.4.0');
+    expect(t.steps.map((s: J) => s.step)).toEqual([
+      'connect',
+      'tools/list',
+      'tools/call sentinel_assess',
+      'tools/call sentinel_receipt_verify',
+      'tools/call sentinel_watch_start',
+      'tools/call sentinel_watch_status',
+      'tools/call sentinel_watch_stop',
+      'tools/call sentinel_receipt_verify (after stop)',
+    ]);
+    expect(t.steps[0].result.era).toBe(era === 'legacy' ? 'legacy' : 'modern');
+    expect(t.steps[3].result.structuredContent.proceed).toBe(true);
+    expect(t.steps[7].result.structuredContent.proceed).toBe(false);
+    expect(t.http.every((x: J) => !x.requestHeaders.authorization || x.requestHeaders.authorization === 'Bearer [REDACTED]')).toBe(true);
+    expect(t.http.some((x: J) => x.responseHeaders['mcp-session-id'])).toBe(false);
+  });
+
+  it('records the 401 path without a token', async () => {
+    const r = await run([`${base}/mcp`, '--mint', MINT_ALLOW, '--no-watch'], {});
+    expect(r.code).toBe(1);
+    const t = JSON.parse(r.stdout) as J;
+    expect(t.steps.find((s: J) => s.step === 'tools/call sentinel_assess').ok).toBe(false);
+    expect(t.http.some((x: J) => x.status === 401 && x.responseHeaders['www-authenticate'])).toBe(true);
   });
 });
 
