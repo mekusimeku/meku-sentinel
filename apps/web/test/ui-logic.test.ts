@@ -98,4 +98,21 @@ describe('palette contrast (WCAG AA)', () => {
     expect(contrast(v('or'), white)).toBeGreaterThanOrEqual(3); // focus ring / large text only
     expect(contrast(v('or'), white)).toBeLessThan(4.5); // documents why small text never uses #FF6000
   });
+  it('every decision card keeps its text readable and a focus ring of at least 3:1 against its own surface', () => {
+    const white = '#ffffff';
+    // Text on each decision surface: ALLOW (white), REVIEW (orange), BLOCK (charcoal).
+    expect(contrast(v('ink'), white)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(v('ink'), v('or'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(white, v('ink'))).toBeGreaterThanOrEqual(4.5);
+    // Focus ring: orange on white and on charcoal; charcoal on orange and orange-wash surfaces.
+    expect(contrast(v('or'), white)).toBeGreaterThanOrEqual(3); // ALLOW card, page
+    expect(contrast(v('or'), v('ink'))).toBeGreaterThanOrEqual(3); // BLOCK card
+    expect(contrast(v('or'), v('or'))).toBeLessThan(3); // why REVIEW needs the override (probe P3: 1:1)
+    expect(contrast(v('or'), v('or-wash'))).toBeLessThan(3); // and why orange-wash surfaces do too
+    expect(contrast(v('ink'), v('or'))).toBeGreaterThanOrEqual(3); // REVIEW card
+    expect(contrast(v('ink'), v('or-wash'))).toBeGreaterThanOrEqual(3); // confirm / warning notices
+    const rule = /:is\(([^)]*)\) :focus-visible \{ outline-color: var\(--ink\); \}/.exec(css);
+    expect(rule, 'charcoal focus-ring override').not.toBeNull();
+    for (const surface of ['.decision-REVIEW', '.badge-DEGRADED', '.confirm', '.notice-warn']) expect(rule![1]).toContain(surface);
+  });
 });

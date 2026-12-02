@@ -81,6 +81,44 @@ test('keyboard: skip link, nav and the primary button are reachable with a visib
   await page.locator('main').screenshot({ path: `${SHOTS}focus-1280.png` });
 });
 
+/** Runs in the page: outline colour vs the nearest opaque background behind the ring (the ring is drawn outside the element). */
+const RING_PROBE = `(() => {
+  const el = document.activeElement;
+  const rgb = (c) => (c.match(/[\\d.]+/g) || []).map(Number);
+  const lum = ([r, g, b]) => { const f = (x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  let p = el.parentElement, bg = 'rgb(255, 255, 255)';
+  for (; p; p = p.parentElement) { const c = getComputedStyle(p).backgroundColor; const v = rgb(c); if (v.length === 3 || (v.length === 4 && v[3] === 1)) { bg = c; break; } }
+  const s = getComputedStyle(el);
+  const [a, b] = [lum(rgb(s.outlineColor)), lum(rgb(bg))].sort((x, y) => y - x);
+  return { tag: el.tagName, text: (el.textContent || '').trim().slice(0, 30), inDecision: !!el.closest('.decision'), style: s.outlineStyle, width: s.outlineWidth, ratio: (a + 0.05) / (b + 0.05), color: s.outlineColor, bg };
+})()`;
+
+test('keyboard focus stays visible (>= 3:1) on every control of the REVIEW, ALLOW and BLOCK cards (P3)', async ({ page }) => {
+  const cards = { REVIEW: await makeAssessment(w, { decision: 'REVIEW' }), ALLOW: await makeAssessment(w, { decision: 'ALLOW' }), BLOCK: await makeAssessment(w, { decision: 'BLOCK' }) };
+  let next: keyof typeof cards = 'REVIEW';
+  await mockApi(page, w, { 'POST /api/v1/assessments': () => ({ status: 201, body: { assessment: cards[next] } }) });
+  await page.goto(server.url);
+  for (const d of ['REVIEW', 'ALLOW', 'BLOCK'] as const) {
+    next = d;
+    await page.getByLabel('USD amount (hypothetical)').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.decision-word')).toHaveText(d);
+    await expect(page.locator('.decision-word')).toBeFocused();
+    const seen: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab');
+      const r = (await page.evaluate(RING_PROBE)) as { tag: string; text: string; inDecision: boolean; style: string; width: string; ratio: number; color: string; bg: string };
+      if (!r.inDecision) break;
+      seen.push(r.text);
+      expect(r.style, `${d} ${r.text}`).toBe('solid');
+      expect(r.width, `${d} ${r.text}`).toBe('3px');
+      expect(r.ratio, `${d} card: ring ${r.color} on ${r.bg} for "${r.text}"`).toBeGreaterThanOrEqual(3);
+    }
+    expect(seen.length, `${d}: focusable controls reached`).toBeGreaterThanOrEqual(4); // Verify, Watch, duration, Copy, details…
+    if (d === 'REVIEW') await page.locator('.decision').screenshot({ path: `${SHOTS}focus-review-1280.png` });
+  }
+});
+
 test('landmarks, labels and live regions are present', async ({ page }) => {
   await fullMock(page);
   await page.goto(server.url);
