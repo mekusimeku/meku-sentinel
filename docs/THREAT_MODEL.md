@@ -1,0 +1,23 @@
+# Threat model and safeguards
+
+| Threat | Safeguard (implemented) | Tested by |
+|---|---|---|
+| Adversarial token metadata / prompt injection | Names/symbols are hostile `text` facts, length-capped; passed to the model only as JSON data; model output validated (allowlisted tools, typed args, known evidence ids, no digits, no decision words); decision is deterministic | agent unit tests, agent_fault matrix |
+| Model tries to override decision/policy | Model has no write path to decision, policy, budgets, URLs, keys or signing; never-upgrade guard | agent_fault matrix, engine guard |
+| Missing / stale / conflicting data → false ALLOW | Every required field must be OK; staleness, future timestamps, alignment, divergence, supply mismatch → REVIEW; BLOCK precedence | 600 policy + 50 numeric + 50 provider_fault cases |
+| Float errors at thresholds | Exact bigint rationals; equality-passes boundaries tested | policy boundary tests |
+| API key leak | Server-only secret, header-only, never logged/returned; secret scan of tree, full history, build output and deployed bundle | scripts/secret-scan.mjs |
+| Provider outage / 429 / 5xx | ≤2 retries with jitter honoring Retry-After; circuit breaker (401/403 10 min, 429 60 s, 3×5xx 30 s); fields become ERROR → REVIEW | provider_fault matrix |
+| Budget exhaustion / cost | Persisted minute/day caps for CoinGecko REST (60/min, 5,000/day; background ≤80 %), RPC, AI calls/day, WS messages/day | budget tests |
+| Stale or replayed receipts | ≤30 s TTL, read-time expiry, revision CAS, supersede/revoke on adverse re-check or stop; consumer checks live status every time | receipt_mutation + environment matrices |
+| Receipt tampering / key confusion | Ed25519 over RFC 8785 JCS of the full payload; pinned alg, issuer, audience, environment, kid prefix; unknown/revoked keys refused | receipt matrices |
+| TOCTOU between check and action | Documented: status can change after a check; consumers must re-check per action and cap check-to-action time | docs |
+| Cross-tenant access / IDOR | Opaque random ids; assessments/watches scoped to the session principal; others get 404 | authorization tests |
+| Anonymous unbounded monitoring | Guest sessions (per-IP and global rate limits), 2 watches/session, 10 global, ≤60 min | quota tests |
+| SSRF / arbitrary proxy | Fixed provider hosts and path templates; mint/pool validated base58 before use; redirects refused; bounded body sizes | evidence tests |
+| XSS | UI builds DOM with textContent only; strict CSP (`script-src 'self'`, no inline) | UI tests |
+| Replay presented as live | Separate DO/storage/keys/issuer/routes/UI banner; live verifier refuses | environment matrix |
+| Accidental private-code publication | Standalone repo, no imported MEKU code; scan before publication | release checklist |
+
+Not implied: an external security audit, protection of third parties that ignore receipts, or any guarantee of market truth.
+SENTINEL's signature proves what SENTINEL issued, not that the market data was correct.
