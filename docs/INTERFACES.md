@@ -1,0 +1,98 @@
+# SENTINEL v1 — normative internal interfaces (frozen for Wave 1/2)
+
+Owner: lead. Lanes MUST code against these signatures; changes go through the lead.
+All shared types live in `@sentinel/contracts` (`packages/contracts/src/types.ts`). Never redefine them.
+
+## Global engineering rules
+- TypeScript strict, ESM, no runtime dependencies in any package that ships in the Worker
+  (`contracts, policy, evidence, receipts, agent, apps/worker, apps/web`). Use WebCrypto, fetch, bigint.
+  Dev-only deps (vitest, @solana/spl-token for constant cross-checks) are fine. Bundle size matters:
+  the Worker + UI is deployed through hash-verified chunks, target < 150 KB minified total.
+- No JS float for money, supply, ratios, prices or reserves: use `Rational`/`parseDecimal`/`parseProviderDecimal`/`parseRawAmount`.
+- Clocks are injected (`Clock`). No `Date.now()` in policy/evidence/receipts/agent logic.
+- Never log, return, or embed secrets (API keys, signing keys, admin token, session tokens).
+- External text (token names, symbols, CG descriptions, model output) is hostile data.
+- Every test file states what environment it represents (unit / fixture / integration). Live tests are opt-in
+  (`SENTINEL_LIVE_TESTS=1`) and never counted as unit passes.
+
+## @sentinel/policy (`packages/policy`)
+```ts
+export const DEMO_CONSERVATIVE_V1: PolicyConfig;           // published, versioned config
+export function getPolicy(id: string): PolicyConfig | null; // only known ids
+export const EXTENSION_NAMES: Readonly<Record<number, string>>; // Token-2022 ExtensionType -> name
+export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidence, policy: PolicyConfig, nowMs: number): PolicyResult;
+```
+Pure: no network, no LLM, no storage, no Date.now. Deterministic given inputs. Reasons sorted by
+`REASON_CODES` order then field. BLOCK > REVIEW > ALLOW; a verified BLOCK stays BLOCK with missing data.
+
+## @sentinel/evidence (`packages/evidence`)
+```ts
+export interface EvidenceDeps {
+  fetch: FetchLike; clock: Clock; budget: BudgetGate; priority: BudgetPriority;
+  coingecko: { baseUrl: string; apiKey: string | null };   // key sent only as x-cg-pro-api-key header
+  solana: { rpcUrl: string };
+  limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number };
+}
+export interface PoolCandidate { address: string; orientation: 'BASE'|'QUOTE'; counterpartMint: string; reserveUsd: string; dex: string|null; name: string|null }
+export interface EvidenceBundle {
+  mint: string;
+  facts: NormalizedFact[];         // all facts incl. derived ones
+  evidence: PolicyEvidence;        // policy input; findings: [] ; conditions: []
+  pools: PoolCandidate[];          // eligible pools, sorted (reserve desc, address asc)
+  calls: ProviderCallRecord[];
+  context: { symbol: string | null; name: string | null };  // hostile text, for display/model data only
+}
+export function collectMandatoryEvidence(deps: EvidenceDeps, mint: string, policy: PolicyConfig): Promise<EvidenceBundle>;
+export interface ToolSpec { name: string; description: string; args: Record<string, { type: 'pool' | 'enum'; values?: string[] }>; costUnits: number }
+export const OPTIONAL_TOOLS: readonly ToolSpec[];
+export interface ToolRunResult { facts: NormalizedFact[]; findings: ChallengeFinding[]; calls: ProviderCallRecord[]; summary: Record<string, string> }
+export function runOptionalTool(deps: EvidenceDeps, bundle: EvidenceBundle, tool: string, args: Record<string, string>): Promise<ToolRunResult>;
+export interface SyntheticParams { reserveUsd: string | null; priceStale: boolean; unknownExtension: boolean; priceDivergence: string; removePrice?: boolean }
+export function buildSyntheticBundle(mint: string, params: SyntheticParams, nowMs: number): Promise<EvidenceBundle>; // REPLAY_FIXTURE facts
+```
+Mandatory collection: CG `GET /onchain/networks/solana/tokens/{mint}?include=top_pools`, `GET /onchain/networks/solana/pools/{pool}/trades`
+for the selected pool and the second eligible pool (if any), `GET /onchain/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1&limit=10&currency=usd&token={base|quote}`;
+Solana RPC `getGenesisHash`, `getAccountInfo(base64, commitment confirmed)`, `getTokenSupply`, `getTokenLargestAccounts`.
+Fixed hosts/paths only; mint/pool are validated base58 before encoding; no redirects; bounded body and timeout;
+<= 2 retries with jitter honoring Retry-After; budget reserved before every attempt (retries included).
+
+## @sentinel/receipts (`packages/receipts`)
+```ts
+export interface SigningKey { kid: string; environment: Environment; privateKey: CryptoKey; publicX: string; createdAt: string }
+export function generateSigningKey(environment: Environment, nowMs: number): Promise<{ key: SigningKey; privateJwk: JsonWebKey }>;
+export function importSigningKey(privateJwk: JsonWebKey, kid: string, environment: Environment, createdAt: string): Promise<SigningKey>;
+export function buildReceiptPayload(a: { receiptId: string; issuer: string; audience: string; environment: Environment; intentHash: string; policyHash: string; evidenceDigest: string; revision: number; decision: Decision; issuedAtMs: number; expiresAtMs: number; kid: string }): ReceiptPayload;
+export function signReceipt(payload: ReceiptPayload, key: SigningKey): Promise<SignedReceipt>; // Ed25519 over UTF-8 JCS(payload)
+export function verifyReceiptSignature(r: SignedReceipt, keyset: KeySet, nowMs: number): Promise<{ ok: boolean; reason: string | null }>;
+export function publicKeyEntry(key: SigningKey, status: PublicKeyEntry['status'], notBeforeMs: number, notAfterMs: number): PublicKeyEntry;
+```
+kid format: `${environment}-${yyyymmdd}-${8 base64url chars}`. Live and replay keys never share a kid prefix.
+
+## @sentinel/client (`packages/client`) — independent consumer
+```ts
+export interface VerifierConfig { issuer: string; audience: string; keysetUrl: string; statusUrl: (receiptId: string) => string; fetch: FetchLike; clock: Clock; expectedPolicyHash: string | null; maxTtlSec: number }
+export type RefusalCode = 'SCHEMA' | 'ALG' | 'UNKNOWN_KID' | 'REVOKED_KEY' | 'BAD_SIGNATURE' | 'WRONG_ISSUER' | 'WRONG_AUDIENCE' | 'NOT_LIVE' | 'INTENT_MISMATCH' | 'POLICY_MISMATCH' | 'POLICY_NO_LONGER_CURRENT' | 'NOT_YET_VALID' | 'EXPIRED' | 'TTL_TOO_LONG' | 'STATUS_UNAVAILABLE' | 'STATUS_NOT_CURRENT' | 'REVISION_MISMATCH' | 'NOT_ALLOW' | 'KEYSET_UNAVAILABLE';
+export function verifyForAction(receipt: unknown, expectedIntent: NormalizedIntent, cfg: VerifierConfig): Promise<{ proceed: boolean; refusals: RefusalCode[]; checkedAt: string }>;
+```
+Fail closed on any network error. Never trades: no swap/sendTransaction/wallet code anywhere in the repo.
+
+## @sentinel/agent (`packages/agent`)
+```ts
+export interface ModelProvider { readonly provider: string; readonly model: string;
+  complete(req: { system: string; user: string; jsonSchema: Record<string, unknown>; maxTokens: number; timeoutMs: number }): Promise<{ text: string; inputTokens: number | null; outputTokens: number | null }> }
+export function workersAiProvider(ai: { run(model: string, input: unknown): Promise<unknown> }, model: string): ModelProvider;
+export interface AgentToolPort { specs(): readonly ToolSpec[]; run(tool: string, args: Record<string, string>): Promise<ToolRunResult> }
+export interface AgentInput { intent: NormalizedIntent; bundle: EvidenceBundle; provisional: PolicyResult; maxToolCalls: number; maxRounds: number; deadlineMs: number; clock: Clock }
+export function runPlanner(provider: ModelProvider | null, tools: AgentToolPort, input: AgentInput): Promise<{ trace: AgentTrace; facts: NormalizedFact[]; findings: ChallengeFinding[]; calls: ProviderCallRecord[] }>;
+export function explain(provider: ModelProvider | null, a: { intent: NormalizedIntent; result: PolicyResult; facts: NormalizedFact[]; deadlineMs: number; clock: Clock; trace: AgentTrace }): Promise<AgentTrace>; // fills trace.explanation
+export function serverSentences(result: PolicyResult, facts: NormalizedFact[]): AgentSentence[];
+```
+The model may only pick tools from `specs()` with typed args (pool must be one of `bundle.pools`). It never returns
+or influences decisions, signing, budgets, URLs or policy. Model prose containing any digit, unknown evidence id,
+or decision words is rejected; numbers are always server-generated. Failure/timeout => deterministic fallback
+(no optional tools, server sentences only, status DEGRADED/TIMEOUT/...). Findings are downgrade-only.
+
+## Server pipeline (apps/worker)
+validate -> session/quota/idempotency -> collectMandatoryEvidence -> provisional evaluatePolicy -> runPlanner (optional tools, findings)
+-> final evaluatePolicy(evidence+findings) -> explain -> evidenceDigest -> sign receipt -> atomic persist (assessment, receipt, subject revision,
+supersede/revoke old, outbox event) -> respond. Decision can only stay equal or get more conservative after findings.

@@ -1,0 +1,61 @@
+# SENTINEL REST / SSE / MCP API — v1 (normative)
+
+Base URL: the deployment origin (e.g. `https://meku-sentinel.mekusi-team.workers.dev`). JSON only (`Content-Type: application/json`),
+request bodies <= 8 KiB, unknown fields rejected. Auth: `Authorization: Bearer <sessionToken>` (never in query strings).
+Errors: `{"error":{"code","message","requestId","retryable"}}` with 400/401/403/404/405/409/413/415/429(+Retry-After)/503. No stack traces.
+Every response carries `x-request-id`, `cache-control: no-store` for dynamic data, and security headers (CSP, nosniff, frame-ancestors 'none').
+
+## Sessions (bounded guest demo principal)
+`POST /api/v1/sessions` body `{}` -> 201 `{ sessionToken, expiresAt, limits: { assessmentsPerHour, maxActiveWatches, maxWatchSec } }`
+Opaque random token, stored only as SHA-256; TTL 60 min; per-IP (hashed) creation rate limit. No signup, no PII.
+
+## Health
+`GET /api/v1/health` -> `{ service, status: 'ok'|'degraded', buildSha, environment: 'live', time, liveEnabled, accessEndsAt,
+  policy: { id, version, hash }, ai: { state, provider, model, lastSuccessAt }, providers: { coingeckoRest, coingeckoWs, solanaRpc } each { state: 'UNKNOWN'|'OK'|'DEGRADED'|'DOWN'|'DISABLED', lastSuccessAt },
+  budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap }, watches: { active, max } }`
+Coarse timestamps only; no keys, internal paths or raw provider errors. `GET /api/v1/ready` -> 200/503 readiness.
+
+## Policy and demo catalog
+`GET /api/v1/policies/demo-conservative-v1` -> `{ config: PolicyConfig, hash }`
+`GET /api/v1/demo/mints` -> `{ mints: [{ mint, label, selection }] }` curated exact addresses (selection = how it was chosen from live data).
+
+## Assessments
+`POST /api/v1/assessments` (auth) body = `Intent` (contracts/intent schema). `requestId` is the idempotency key, scoped to the session:
+same requestId + same normalized intent -> 200 with the stored assessment (`idempotent-replay: true` header); different intent -> 409.
+-> 201 `{ assessment: Assessment }`. Data gaps are returned as REVIEW assessments (not errors). 503 only when no safe envelope can be produced
+(e.g. kill switch, budget exhausted before any evidence).
+`GET /api/v1/assessments/:assessmentId` (auth, owner only; others get 404) -> `{ assessment }`.
+
+## Watches (autonomous monitoring)
+`POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
+Limits: per session 2 active, global 10 active. Rechecks: every 30 s (dedup per mint), CoinGecko WebSocket price updates trigger an
+earlier recheck (debounced per mint), and expiry is enforced logically at read time.
+`GET /api/v1/watches/:watchId` (auth, owner) -> `{ watch, currentReceipt: SignedReceipt | null, events: WatchEvent[] (last 25) }`
+`DELETE /api/v1/watches/:watchId` (auth, owner) -> 200 `{ watch }`; stops monitoring, revokes the current receipt, idempotent.
+`GET /api/v1/watches/:watchId/events` (auth, owner) -> `text/event-stream`. Each event: `id: <seq>`, `event: <WatchEventType>`, `data: <WatchEvent JSON>`.
+Resume with `Last-Event-ID` header (or `?after=<seq>`). Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
+retained window the server sends `event: reset` and the client must re-fetch `GET /watches/:id`. Disconnecting does not stop the watch.
+Browsers use `fetch()` streaming (so the Authorization header is sent), not `EventSource`.
+
+## Receipts
+`GET /api/v1/receipts/:receiptId/status` -> `ReceiptStatus` (no-store). The receiptId (128-bit random) is the capability; unknown ids -> 404.
+`state` is CURRENT only if not revoked, not superseded, not expired at `checkedAt`. `policyCurrent` false => consumers refuse with POLICY_NO_LONGER_CURRENT.
+`GET /.well-known/sentinel-keys.json` -> live `KeySet` (public keys only). Replay keys: `GET /replay/.well-known/sentinel-keys.json`.
+
+## Replay / Challenge Lab (environment = replay; separate Durable Object, storage, signing key, issuer path, UI banner)
+`POST /api/v1/replay/watches` (auth) body `{ scenario: 'baseline-pass' }` -> 201 `{ watch, assessment }` built from synthetic fixtures (REPLAY_FIXTURE facts).
+`POST /api/v1/replay/watches/:id/inject` (auth, owner) body `{ change: 'LOWER_RESERVE' | 'REMOVE_PRICE' | 'STALE_PRICE' | 'DIVERGE_PRICE' | 'RESTORE' }`
+-> 200 `{ watch, assessment, previousReceiptStatus }` (old receipt is superseded/revoked; new revision issued).
+`GET /api/v1/replay/watches/:id`, `DELETE /api/v1/replay/watches/:id`, `GET /api/v1/replay/receipts/:id/status` mirror the live routes.
+Replay receipts have `environment: "replay"`, issuer `<origin>/replay`, kid prefix `replay-`; live verifiers must refuse them.
+
+## Admin
+`POST /api/v1/admin/kill-switch` body `{ enabled: boolean }` with `Authorization: Bearer <SENTINEL_ADMIN_TOKEN>` (server secret; if unset, admin is disabled).
+Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revokes current watch receipts.
+
+## MCP (Streamable HTTP)
+`POST /mcp` JSON-RPC 2.0. Supports `initialize` (protocol versions 2025-03-26, 2025-06-18, 2025-11-25; negotiated), `notifications/initialized`,
+`ping`, `tools/list`, `tools/call`. `GET /mcp` -> 405. Tools (same auth as REST via the Authorization header):
+`sentinel_assess`, `sentinel_get_assessment`, `sentinel_watch_start`, `sentinel_watch_status`, `sentinel_watch_stop`, `sentinel_receipt_verify`.
+No signing or trading tool exists. Results include `structuredContent` plus a text summary and provider provenance.
+A stdio MCP server built on the official `@modelcontextprotocol/server` SDK (`packages/mcp-stdio`) bridges to this REST API for local agents.
