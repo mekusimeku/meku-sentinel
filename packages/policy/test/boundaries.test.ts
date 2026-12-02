@@ -122,6 +122,17 @@ describe('top token account share (> 0.75 reviews)', () => {
     expect(r.decision).toBe('REVIEW');
     expect(actionable(r)).toEqual(['TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM']);
   });
+  it('share exactly 1 is valid evidence (REVIEW for concentration); supply + 1 raw unit is INVALID', () => {
+    const all = share(['600000000000000', '400000000000000']);
+    expect(actionable(all)).toEqual(['TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM']);
+    expect(metric(all, 'topAccountShare').value).toBe('1');
+    const over = share(['600000000000000', '400000000000001']);
+    expect(actionable(over)).toEqual(['REQUIRED_EVIDENCE_INVALID']);
+    expect(has(over, 'REQUIRED_EVIDENCE_INVALID', 'topAccounts')).toBe(true);
+    expect(metric(over, 'topAccountShare').status).toBe('UNAVAILABLE');
+    const single = share(['1000000000000001']);
+    expect(has(single, 'REQUIRED_EVIDENCE_INVALID', 'topAccounts')).toBe(true);
+  });
   it('equal balances (ties) are legitimate', () => {
     expect(share(['100000000000000', '100000000000000', '0']).decision).toBe('ALLOW');
   });
