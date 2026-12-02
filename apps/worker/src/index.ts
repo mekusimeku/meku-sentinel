@@ -73,7 +73,7 @@ const ID = '([A-Za-z0-9_-]{8,48})';
 const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray, requestId: string) => Promise<Response>]> = [
   ['GET', /^\/api\/v1\/health$/, async (env) => json(await unwrap(core(env, 'live').health('live')))],
   ['GET', /^\/api\/v1\/ready$/, async (env) => {
-    const h = await unwrap(core(env, 'live').health('live'));
+    const h = (await unwrap(core(env, 'live').health('live'))) as { status?: unknown };
     return json({ ready: true, status: h.status }, 200);
   }],
   ['GET', /^\/api\/v1\/stream\/status$/, async (env) => json({ stream: await unwrap(core(env, 'live').streamStatus('live')) })],
@@ -143,10 +143,10 @@ export default {
     void ctx;
     try {
       if (url.pathname === '/mcp') {
-        mcpHandler ??= createMcpHttpHandler(service(env), (r) => authenticate(env, r), {
+        const handler = (mcpHandler ??= createMcpHttpHandler(service(env), (r) => authenticate(env, r), {
           serverName: 'meku-sentinel', serverVersion: env.BUILD_SHA ?? 'dev', allowedOrigins: [originOf(env)], maxBodyBytes: 16_384,
-        });
-        return withHeaders(await mcpHandler(req), requestId);
+        }));
+        return withHeaders(await handler(req), requestId);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         const a = staticAsset(url.pathname);
