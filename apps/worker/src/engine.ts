@@ -231,8 +231,10 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
     const signAt = ctx.clock.now();
     const atSign = evaluatePolicy(intent, evidence, policy, signAt);
     if (atSign.decision !== result.decision) {
+      const global = (r: PolicyResult) => r.reasons.some((x) => x.code === 'KILL_SWITCH_ACTIVE' || x.code === 'PROVIDER_ACCESS_ENDED');
+      const why = global(atSign) && !global(result) ? 'a global condition (kill switch or provider access) changed before signing' : 'evidence aged during explanation';
       result = RANK[atSign.decision] >= RANK[result.decision] ? atSign : result;
-      trace = { ...trace, explanation: serverSentences(result, facts), note: `${trace.note} Decision changed while evidence aged during explanation; model sentences discarded.` };
+      trace = { ...trace, explanation: serverSentences(result, facts), note: `${trace.note} Decision changed because ${why}; model sentences discarded.` };
     } else {
       result = atSign;
     }

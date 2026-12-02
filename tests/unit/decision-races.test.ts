@@ -66,6 +66,7 @@ describe('kill switch vs. an assessment in flight (CORRECTNESS-1)', () => {
     expect(a.receipt.payload.decision).toBe('REVIEW');
     expect(a.reasons.map((r) => r.code)).toContain('KILL_SWITCH_ACTIVE');
     expect(a.agent.explanation.every((s) => s.origin === 'SERVER')).toBe(true);
+    expect(a.agent.note).toMatch(/a global condition \(kill switch or provider access\) changed before signing/);
     const v = await verify(sh, a.receipt, sh.clock.now() + 1_000);
     expect(v.proceed).toBe(false);
     expect(v.refusals).toContain('NOT_ALLOW');
