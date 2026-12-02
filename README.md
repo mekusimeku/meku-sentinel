@@ -56,4 +56,4 @@ cd apps/worker && npx wrangler dev   # set secrets in .dev.vars (never commit): 
 Filled from docs/EVIDENCE_LEDGER.md at release time.
 
 ## License
-To be chosen by the project owner before publication (MIT proposed for this new code).
+MIT for the original SENTINEL hackathon code only — see [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is included or relicensed.
