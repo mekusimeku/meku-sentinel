@@ -1,0 +1,19 @@
+{
+  "name": "@sentinel/mcp-stdio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MEKU SENTINEL stdio MCP server (official @modelcontextprotocol/server SDK) bridging local agents to the hosted SENTINEL REST API. Read-only decision firewall: no trading, no signing, no wallets.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "bin": { "meku-sentinel-mcp": "./dist/server.mjs" },
+  "exports": { ".": "./src/server.ts" },
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.mjs --external:@modelcontextprotocol/server --external:zod --banner:js=#!/usr/bin/env\\ node",
+    "start": "node dist/server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  }
+}
