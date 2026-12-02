@@ -33,3 +33,23 @@ every attempt including retries.
   BLOCK; hard incompatibilities stay BLOCK; CoinGecko honeypot flag → BLOCK (attributed). Published as
   `administrativeCapabilityContext`; context never yields ALLOW (property-tested).
 - Policy hash after C2+C4+C5: `aab0d56b342fa29e24e4a54b3788f42352cf777d4fd9b29020795c2088058bc3`.
+
+## Kernel hardening from the independent policy review (reviewed SHA 8051832, applied 2026-12-02 ~14:20 UTC)
+The reviewer's verdict was PASS WITH FIXES, with no critical or high findings. Every finding came from a probe that returned
+ALLOW, or overstated coverage, before the fix. Each one is now pinned in `packages/policy/test/review-hardening.test.ts`,
+which has 30 tests.
+
+| Review | Finding | Fix |
+|---|---|---|
+| M1 | Two fail-open guards had no tests: deleting either one still passed all 1005 tests. One makes a missing `fetchedAt` on RPC or pool evidence REVIEW, the other makes a missing price `observedAt` REVIEW. | Parameterised tests now cover both null and absent keys for all five RPC/pool fields and both price fields. |
+| M2 | Freshness of the secondary (cross-check) price was never checked, so an ALLOW could rest on a 119 s old price. | The secondary price now has the same `marketPriceMaxAgeSec` as the primary (`PRICE_STALE` on `priceSecondary`) and its deadline bounds the receipt window. The old test that pinned the weaker behaviour is inverted. |
+| L | Evidence fields were not bound to each other. | The primary price must come from the selected pool, and the secondary must not. The pool counterpart must not be the intent mint. 5-minute candles must come from the selected pool, otherwise `RETURN_5M_UNAVAILABLE` (informational). A field with status OK and no fact ids has no provenance and is INVALID. |
+| L | TransferFeeConfig with only a partial decode counted as a zero fee. | INACTIVE requires both exact keys `olderTransferFeeBasisPoints` and `newerTransferFeeBasisPoints` to be 0. Any other shape is UNVERIFIED, which means REVIEW. |
+| L | Impossible timestamp orderings were accepted. | Price and return fields need `observedAt ≤ fetchedAt + maxClockSkewSec`, and price fields need a `fetchedAt`. |
+| L | Result size grew without limit with the input. | At most 64 findings and 8 conditions. Overflow adds one `REQUIRED_EVIDENCE_INVALID` (REVIEW). |
+| L | Coverage counted supply and top accounts even when the mint could not be decoded. | They count only when they were cross-checked against a decoded mint (`state = MINT`). |
+
+The configuration is unchanged, so the policy hash stays `aab0d56b…8bc3`. The policy hash identifies the configuration, and the
+kernel code is identified by the deployed git SHA, which `/api/health` and the verifier info report. The synthetic fixtures were
+corrected to be physically consistent: a trade is never observed after the response that reported it was fetched. The policy
+matrix (600), numeric (50) and provider-fault (50) suites still pass unchanged with the corrected fixtures.

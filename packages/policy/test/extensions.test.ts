@@ -52,7 +52,11 @@ describe('unconditional extension rules', () => {
 describe('conditional extension rules', () => {
   it('TransferFeeConfig (1): REVIEW only with a nonzero fee', () => {
     expect(withExt(ext(1, { olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('ALLOW');
-    expect(withExt(ext(1, { transferFeeBasisPoints: 0 })).decision).toBe('ALLOW');
+    // Only both exact keys at zero prove a zero fee; a partial decode is unverified (REVIEW), never ALLOW.
+    expect(withExt(ext(1, { transferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
+    expect(withExt(ext(1, { newerTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
+    expect(withExt(ext(1, { olderTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
+    expect(withExt(ext(1, { xTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
     expect(withExt(ext(1, { olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 25 })).decision).toBe('REVIEW');
     expect(withExt(ext(1, { olderTransferFeeBasisPoints: '100', newerTransferFeeBasisPoints: '0' })).decision).toBe('REVIEW');
     expect(actionable(withExt(ext(1, { transferFeeBasisPoints: 1 })))).toEqual(['REVIEW_EXTENSION']);
@@ -132,7 +136,8 @@ describe('unknown and invalid extensions', () => {
     const r = withExt(ext(t));
     expect(r.decision).toBe('REVIEW');
     expect(has(r, 'REQUIRED_EVIDENCE_INVALID', 'mintAccount')).toBe(true);
-    expect(r.coverage.valid).toBe(r.coverage.required - 1);
+    // The mint is invalid, and supply / top accounts were never cross-checked against it.
+    expect(r.coverage.valid).toBe(r.coverage.required - 3);
   });
 
   it('a BLOCK extension next to an account-only type is not a verified BLOCK', () => {

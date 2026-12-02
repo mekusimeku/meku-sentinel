@@ -38,10 +38,18 @@ describe('expiresAt = min(now + TTL, evidence deadlines) for ALLOW', () => {
     });
     expect(r.expiresAt).toBe(iso(NOW + 6_000));
   });
-  it('secondary price age does not shorten the window (alignment bounds it instead)', () => {
-    const r = run({ mutate: (e) => void (e.priceSecondary.observedAt = ago(64)) });
+  it('secondary price deadline is selected too (observed 45 s ago => now + 15 s)', () => {
+    const r = run({ mutate: (e) => void (e.priceSecondary.observedAt = ago(45)) });
     expect(r.decision).toBe('ALLOW');
-    expect(r.expiresAt).toBe(iso(NOW + 30_000));
+    expect(r.expiresAt).toBe(iso(NOW + 15_000));
+  });
+  it('a secondary price older than the maximum age => REVIEW PRICE_STALE on priceSecondary', () => {
+    for (const s of [61, 64, 119]) {
+      const r = run({ mutate: (e) => void (e.priceSecondary.observedAt = ago(s)) });
+      expect(r.decision).toBe('REVIEW');
+      expect(has(r, 'PRICE_STALE', 'priceSecondary')).toBe(true);
+      expect(r.coverage.valid).toBe(6);
+    }
   });
   it('a deadline exactly at now closes the window => REVIEW RECEIPT_WINDOW_CLOSED with TTL expiry', () => {
     const r = run({ mutate: (e) => void (e.network.fetchedAt = ago(90)) });
@@ -88,7 +96,8 @@ describe('coverage', () => {
   it('a verified NOT_FOUND mint is valid evidence (of absence)', () => {
     const r = run({ mutate: (e) => void (e.mintAccount.value = { ...e.mintAccount.value!, state: 'NOT_FOUND' }) });
     expect(r.decision).toBe('BLOCK');
-    expect(r.coverage.valid).toBe(7);
+    // The mint is verified (absent); supply and top accounts could not be cross-checked against a decoded mint.
+    expect(r.coverage.valid).toBe(5);
   });
 });
 

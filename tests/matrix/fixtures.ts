@@ -61,6 +61,11 @@ export interface EvidenceOverrides {
   policy?: PolicyConfig;
 }
 
+/** The later of two RFC 3339 instants (same canonical format, so the parse is exact). */
+export function laterOf(a: string, b: string): string {
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
 export function buildIntent(usdNotional: string, mint: string = SYNTH.mint): NormalizedIntent {
   return { chain: 'solana', mint, side: 'ACQUIRE', usdNotional, policyId: POLICY_ID };
 }
@@ -122,8 +127,9 @@ export function buildValidEvidence(nowMs: number, overrides: EvidenceOverrides =
             observedAt: null,
             fetchedAt,
           },
-    pricePrimary: { status: 'OK', value: { priceUsd: p1, pool: SYNTH.poolA, tradeTx: null }, factIds: ['fx-price-1'], observedAt: primaryAt, fetchedAt },
-    priceSecondary: { status: 'OK', value: { priceUsd: p2, pool: SYNTH.poolB, tradeTx: null }, factIds: ['fx-price-2'], observedAt: priceAt, fetchedAt },
+    // A trade is always observed at or before the response that reports it was fetched.
+    pricePrimary: { status: 'OK', value: { priceUsd: p1, pool: SYNTH.poolA, tradeTx: null }, factIds: ['fx-price-1'], observedAt: primaryAt, fetchedAt: laterOf(fetchedAt, primaryAt) },
+    priceSecondary: { status: 'OK', value: { priceUsd: p2, pool: SYNTH.poolB, tradeTx: null }, factIds: ['fx-price-2'], observedAt: priceAt, fetchedAt: laterOf(fetchedAt, priceAt) },
     return5m: {
       status: 'OK',
       value: { closeNow: '2.02', close5m: '2', tNow: toRfc3339(nowMs - 60_000), t5m: toRfc3339(nowMs - 360_000), pool: SYNTH.poolA },
@@ -195,6 +201,10 @@ export function applySeedVariation(e: PolicyEvidence, seed: number, nowMs: numbe
   const priceAt = toRfc3339(nowMs - priceAge * 1000);
   e.priceSecondary.observedAt = priceAt;
   if (!opts.priceStale) e.pricePrimary.observedAt = priceAt;
+  for (const k of ['pricePrimary', 'priceSecondary'] as const) {
+    const f = e[k];
+    if (f.status === 'OK' && f.observedAt !== null && f.fetchedAt !== null) f.fetchedAt = laterOf(f.fetchedAt, f.observedAt);
+  }
   const k = 1 + (Math.floor(seed / 7) % policy.topAccountsSample);
   if (e.topAccounts.value) e.topAccounts.value.rawAmounts = splitAmount((BigInt(SUPPLY_RAW) * 40n) / 100n, k);
   const m = e.mintAccount.value;

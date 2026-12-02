@@ -128,7 +128,8 @@ describe('evidence status mapping', () => {
           expect(has(r, code as never, f)).toBe(true);
         }
         if (f === 'network') expect(has(r, 'NETWORK_UNVERIFIED', 'network')).toBe(true);
-        expect(r.coverage).toEqual({ valid: 6, required: 7 });
+        // Without a decoded mint, supply and top accounts were never cross-checked, so they do not count either.
+        expect(r.coverage).toEqual({ valid: f === 'mintAccount' ? 4 : 6, required: 7 });
       });
     }
   }

@@ -113,16 +113,18 @@ function activation(e: ValidatedExtension): { a: Activation; note: string } {
   const d = e.detail;
   switch (e.type) {
     case 1: {
-      // TransferFeeConfig: older/newer fee basis points (decoder may flatten them under any *TransferFeeBasisPoints key).
+      // TransferFeeConfig: both the older (in force until the newer epoch) and the newer fee must be decoded.
+      // Any other *TransferFeeBasisPoints key must also be well-formed; a nonzero value anywhere is ACTIVE.
       const keys = Object.keys(d).filter((k) => /transferfeebasispoints$/i.test(k)).sort();
-      if (keys.length === 0) return { a: 'UNVERIFIED', note: 'fee basis points not decoded' };
       let any = false;
       for (const k of keys) {
         const bp = basisPoints(d[k]);
         if (bp === null) return { a: 'UNVERIFIED', note: 'fee basis points malformed' };
         if (bp > 0) any = true;
       }
-      return any ? { a: 'ACTIVE', note: 'a nonzero transfer fee is configured' } : { a: 'INACTIVE', note: 'transfer fee is zero' };
+      if (any) return { a: 'ACTIVE', note: 'a nonzero transfer fee is configured' };
+      if (!('olderTransferFeeBasisPoints' in d) || !('newerTransferFeeBasisPoints' in d)) return { a: 'UNVERIFIED', note: 'older and newer fee basis points were not both decoded' };
+      return { a: 'INACTIVE', note: 'transfer fee is zero' };
     }
     case 6: {
       const s = d.state;

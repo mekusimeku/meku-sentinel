@@ -230,6 +230,8 @@ function compile(p: PolicyConfig): Compiled | null {
 type FieldName = 'network' | 'mintAccount' | 'supplyCheck' | 'topAccounts' | 'pool' | 'pricePrimary' | 'priceSecondary' | 'return5m';
 const FACT_STATUSES: ReadonlySet<string> = new Set<FactStatus>(['OK', 'MISSING', 'STALE', 'INVALID', 'ERROR']);
 const MAX_FACT_IDS = 64;
+const MAX_CONDITIONS = 8;
+const MAX_FINDINGS = 64;
 
 interface FieldState {
   name: FieldName;
@@ -285,6 +287,11 @@ class Evaluator {
     }
     if (status !== 'OK') {
       this.nonOk(s, status as Exclude<FactStatus, 'OK'>, null);
+      return s;
+    }
+    if (s.factIds.length === 0) {
+      // An OK field must be traceable to at least one normalized fact; otherwise it has no provenance.
+      this.invalid(s, 'evidence carries no fact ids, so it has no provenance');
       return s;
     }
     // An absent key is treated as null; fields that need a timestamp are checked by the per-field requirements.
@@ -564,7 +571,15 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   }
   for (const f of [p1F, p2F]) {
     if (f.usable && f.observedAtMs === null) ev.invalid(f, 'observedAt is missing (no fetchedAt proxy in policy v1)');
+    else if (f.usable && f.fetchedAtMs === null) ev.invalid(f, 'fetchedAt is missing, so the observation cannot be bound to a response');
   }
+  // An observation cannot postdate the response that reported it (beyond the clock-skew allowance).
+  for (const f of [p1F, p2F, retF]) {
+    if (f.usable && f.observedAtMs !== null && f.fetchedAtMs !== null && f.observedAtMs - f.fetchedAtMs > c.skewMs) {
+      ev.invalid(f, 'the observation is dated after the response that reported it');
+    }
+  }
+  const intentMint = isPlainObject(intent) && typeof intent.mint === 'string' ? intent.mint : null;
 
   // -- network ---------------------------------------------------------------------------------------------------
   let networkVerified = false;
@@ -703,12 +718,14 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   }
 
   // -- pool reserve and exposure ---------------------------------------------------------------------------------
+  let poolAddress: string | null = null;
   if (poolF.usable) {
     const v = poolF.raw;
     let reserve: Rational | null = null;
     let problem: string | null = null;
     if (!isPlainObject(v)) problem = 'pool value is malformed';
     else if (!isSolanaAddress(v.address) || !isSolanaAddress(v.counterpartMint)) problem = 'pool or counterpart address is not a Solana address';
+    else if (v.counterpartMint === intentMint) problem = 'pool counterpart is the intent mint itself'
     else if (Array.isArray(p.eligibleCounterpartMints) && p.eligibleCounterpartMints.length > 0 && !p.eligibleCounterpartMints.includes(v.counterpartMint as string)) problem = 'pool counterpart is not an eligible counterpart asset under this policy (reported USD reserve could be inflated)';
     else if (v.orientation !== 'BASE' && v.orientation !== 'QUOTE') problem = 'pool orientation is malformed';
     else if (typeof v.candidates !== 'number' || !Number.isSafeInteger(v.candidates) || v.candidates < 0) problem = 'pool candidate count is malformed';
@@ -719,6 +736,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     if (problem !== null || reserve === null) ev.invalid(poolF, problem ?? 'reserve is not a finite non-negative decimal within plausibility bounds');
     else {
       poolF.parsed = true;
+      poolAddress = (v as Record<string, unknown>).address as string;
       if (reserve.lt(c.minReserve)) {
         R.add('RESERVE_BELOW_MINIMUM', 'pool', `Reported pool reserve ${show(reserve)} USD is below the policy minimum ${show(c.minReserve)} USD.`, poolF.factIds);
       }
@@ -748,6 +766,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   if (p1F.usable) {
     const r = parsePrice(p1F.raw);
     if (typeof r === 'string') ev.invalid(p1F, r);
+    else if (poolAddress !== null && r.pool !== poolAddress) ev.invalid(p1F, 'the primary price is not from the selected pool');
     else {
       p1 = r;
       p1F.parsed = true;
@@ -756,7 +775,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   if (p2F.usable) {
     const r = parsePrice(p2F.raw);
     if (typeof r === 'string') ev.invalid(p2F, r);
-    else if (p1 !== null && r.pool === p1.pool) ev.invalid(p2F, 'the secondary price comes from the same pool as the primary price');
+    else if ((p1 !== null && r.pool === p1.pool) || r.pool === poolAddress) ev.invalid(p2F, 'the secondary price comes from the same pool as the primary price');
     else {
       p2 = r;
       p2F.parsed = true;
@@ -792,7 +811,9 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     const v = retF.raw;
     let problem: string | null = null;
     let ret: Rational | null = null;
+    const boundPool = poolAddress ?? p1?.pool ?? null;
     if (!isPlainObject(v)) problem = 'return value is malformed';
+    else if (!isSolanaAddress(v.pool) || (boundPool !== null && v.pool !== boundPool)) problem = 'the candles are not from the selected pool';
     else {
       const closeNow = priceDecimal(v.closeNow);
       const close5m = priceDecimal(v.close5m);
@@ -828,6 +849,14 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
       R.add('PRICE_STALE', 'pricePrimary', `The primary trade price is ${show(secondsOf(age))} s old, above the maximum age of ${p.marketPriceMaxAgeSec} s.`, p1F.factIds);
     } else deadlines.push(p1F.observedAtMs + c.priceMaxMs);
   }
+  if (p2 !== null && p2F.observedAtMs !== null) {
+    // The cross-check price backs the ALLOW too, so it has the same maximum age and bounds the receipt window.
+    const age = nowMs - p2F.observedAtMs;
+    if (age > c.priceMaxMs) {
+      p2F.stale = true;
+      R.add('PRICE_STALE', 'priceSecondary', `The secondary (cross-check) trade price is ${show(secondsOf(age))} s old, above the maximum age of ${p.marketPriceMaxAgeSec} s.`, p2F.factIds);
+    } else deadlines.push(p2F.observedAtMs + c.priceMaxMs);
+  }
   if (poolF.parsed && poolF.fetchedAtMs !== null) {
     const age = nowMs - poolF.fetchedAtMs;
     ev.metric(measured('marketSnapshotAgeSec', M.marketSnapshotAgeSec.formula, M.marketSnapshotAgeSec.label, secondsOf(ev.ageMs(poolF.fetchedAtMs)), Rational.of(BigInt(p.marketSnapshotMaxAgeSec)), poolF.factIds));
@@ -855,13 +884,19 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
 
   // -- validity for coverage ---------------------------------------------------------------------------------------
   for (const f of [mintF, supplyF, topF, poolF, p1F, p2F]) f.valid = f.parsed && !f.stale;
+  // Supply and top accounts only count as verified when they were cross-checked against a decoded mint.
+  if (mint === null || mint.state !== 'MINT') {
+    supplyF.valid = false;
+    topF.valid = false;
+  }
   network.valid = network.parsed && networkVerified && !network.stale;
 
   // -- global conditions and challenge findings ---------------------------------------------------------------------
   const conds = Array.isArray(e.conditions) ? (e.conditions as unknown[]) : null;
   if (conds === null) R.add('REQUIRED_EVIDENCE_INVALID', 'conditions', 'Global condition list is malformed.');
   else {
-    for (const x of conds) {
+    if (conds.length > MAX_CONDITIONS) R.add('REQUIRED_EVIDENCE_INVALID', 'conditions', `Global condition list has more than ${MAX_CONDITIONS} entries.`);
+    for (const x of conds.slice(0, MAX_CONDITIONS)) {
       if (x === 'KILL_SWITCH_ACTIVE') R.add('KILL_SWITCH_ACTIVE', null, 'The operator kill switch is active; SENTINEL issues no ALLOW while it is on.');
       else if (x === 'PROVIDER_ACCESS_ENDED') R.add('PROVIDER_ACCESS_ENDED', null, 'Provider data access has ended; evidence cannot be refreshed.');
       else if (x === 'PROVIDER_DEGRADED') R.add('PROVIDER_DEGRADED', null, 'A data provider is degraded; evidence completeness is not assured.');
@@ -871,7 +906,8 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   const findings = Array.isArray(e.findings) ? (e.findings as unknown[]) : null;
   if (findings === null) R.add('REQUIRED_EVIDENCE_INVALID', 'findings', 'Challenge finding list is malformed.');
   else {
-    for (const raw of findings) {
+    if (findings.length > MAX_FINDINGS) R.add('REQUIRED_EVIDENCE_INVALID', 'findings', `Challenge finding list has more than ${MAX_FINDINGS} entries.`);
+    for (const raw of findings.slice(0, MAX_FINDINGS)) {
       const f = isPlainObject(raw) ? (raw as Partial<ChallengeFinding>) : {};
       const ids = Array.isArray(f.factIds) ? f.factIds.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 200).slice(0, MAX_FACT_IDS) : [];
       R.add('CHALLENGE_DISCREPANCY', null, `Optional read tool ${sanitizeToolName(f.tool)} reported a discrepancy with the mandatory evidence.`, ids);

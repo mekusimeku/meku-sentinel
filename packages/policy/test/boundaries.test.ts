@@ -3,6 +3,7 @@
  * Environment: unit — real evaluatePolicy over SYNTHETIC evidence; no network.
  */
 import { describe, expect, it } from 'vitest';
+import type { PolicyEvidence } from '@sentinel/contracts';
 import { NOW, actionable, ago, has, iso, metric, run } from './helpers';
 
 describe('pool reserve minimum (reserve < 50000 blocks)', () => {
@@ -177,7 +178,8 @@ describe('evidence age (age > max is stale; age == max leaves no receipt window)
 
 describe('clock skew (timestamps > 5 s in the future are invalid)', () => {
   it('+5 s passes', () => {
-    const r = run({ mutate: (e) => void (e.pricePrimary.observedAt = iso(NOW + 5000)) });
+    // A provider clock 5 s ahead stamps both the trade and the response.
+    const r = run({ mutate: (e) => void Object.assign(e.pricePrimary, { observedAt: iso(NOW + 5000), fetchedAt: iso(NOW + 5000) }) });
     expect(r.decision).toBe('ALLOW');
     expect(metric(r, 'priceAgeSec').value).toBe('0');
   });
@@ -192,14 +194,17 @@ describe('clock skew (timestamps > 5 s in the future are invalid)', () => {
   it('future fetchedAt on RPC evidence invalidates that field', () => {
     const r = run({ mutate: (e) => void (e.mintAccount.fetchedAt = iso(NOW + 6000)) });
     expect(has(r, 'TIMESTAMP_IN_FUTURE', 'mintAccount')).toBe(true);
-    expect(r.coverage.valid).toBe(6);
+    // mintAccount is invalid, so supplyCheck and topAccounts lose their cross-check too.
+    expect(r.coverage.valid).toBe(4);
   });
 });
 
 describe('price alignment (|t1 - t2| > 60 s reviews)', () => {
+  // Both prices are bounded by the 60 s maximum age, so alignment is only reachable on its own inside the skew window.
+  const skewedPrimary = (e: PolicyEvidence): void => void Object.assign(e.pricePrimary, { observedAt: iso(NOW + 5000), fetchedAt: iso(NOW + 5000) });
   it('60 s apart passes, 61 s apart => PRICE_TIMESTAMPS_UNALIGNED', () => {
-    expect(run({ mutate: (e) => void (e.priceSecondary.observedAt = ago(65)) }).decision).toBe('ALLOW');
-    const r = run({ mutate: (e) => void (e.priceSecondary.observedAt = ago(66)) });
+    expect(run({ mutate: (e) => (skewedPrimary(e), void (e.priceSecondary.observedAt = ago(55))) }).decision).toBe('ALLOW');
+    const r = run({ mutate: (e) => (skewedPrimary(e), void (e.priceSecondary.observedAt = ago(56))) });
     expect(actionable(r)).toEqual(['PRICE_TIMESTAMPS_UNALIGNED']);
   });
 });
