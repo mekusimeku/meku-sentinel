@@ -1,5 +1,6 @@
 /**
- * LIVE test (opt-in: SENTINEL_LIVE_TESTS=1; skipped otherwise and never counted as a unit pass).
+ * LIVE test (opt-in: SENTINEL_LIVE_TESTS=1 AND a COINGECKO_API_KEY; skipped otherwise, so it is never counted as a unit
+ * pass — there is deliberately no always-passing placeholder test in this file).
  * Runs the CoinGecko portion of mandatory collection against the real CoinGecko Pro onchain API for
  * JUP and for one long-tail mint chosen at runtime from /onchain/networks/solana/new_pools, with the Solana RPC
  * deliberately pointed at an unreachable host (every RPC field must become ERROR, never OK).
@@ -12,8 +13,9 @@ import { evidenceDigest, factDigest, isSolanaAddress, parseProviderDecimal, pars
 import { collectMandatoryEvidence, runOptionalTool, type EvidenceBundle, type EvidenceDeps } from '@sentinel/evidence';
 import { TEST_POLICY } from './fixtures/policy';
 
-const LIVE = process.env.SENTINEL_LIVE_TESTS === '1';
 const KEY = process.env.COINGECKO_API_KEY ?? '';
+/** Both the explicit opt-in and a key are required; without them every test here is reported as skipped. */
+const LIVE = process.env.SENTINEL_LIVE_TESTS === '1' && KEY.length > 0;
 const CG_BASE = 'https://pro-api.coingecko.com/api/v3';
 const UNREACHABLE_RPC = 'https://rpc.unreachable.invalid/';
 const JUP = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -38,7 +40,7 @@ function deps(): EvidenceDeps {
     clock: systemClock,
     budget,
     priority: 'interactive',
-    coingecko: { baseUrl: CG_BASE, apiKey: KEY || null },
+    coingecko: { baseUrl: CG_BASE, apiKey: KEY },
     solana: { rpcUrl: UNREACHABLE_RPC },
     limits: { timeoutMs: 6000 },
   };
@@ -102,7 +104,7 @@ describe.skipIf(!LIVE)('LIVE CoinGecko onchain evidence (opt-in)', () => {
 
   it('long-tail mint chosen at runtime from new_pools', { timeout: 90_000 }, async () => {
     expect(await budget.reserve('COINGECKO_REST', 1, 'interactive')).toEqual({ ok: true });
-    const res = await fetch(`${CG_BASE}/onchain/networks/solana/new_pools`, { headers: KEY ? { 'x-cg-pro-api-key': KEY, accept: 'application/json' } : { accept: 'application/json' }, redirect: 'manual' });
+    const res = await fetch(`${CG_BASE}/onchain/networks/solana/new_pools`, { headers: { 'x-cg-pro-api-key': KEY, accept: 'application/json' }, redirect: 'manual' });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { data: Array<{ attributes: Record<string, unknown>; relationships: Record<string, { data: { id: string } }> }> };
     const rule = 'first new_pools entry (provider order, newest first) whose base token is not wSOL/USDC/USDT, reserve_in_usd >= 1000 and m5 buys+sells >= 1';
@@ -132,11 +134,5 @@ describe.skipIf(!LIVE)('LIVE CoinGecko onchain evidence (opt-in)', () => {
     writeFileSync(new URL('live-coingecko.json', dir), `${JSON.stringify(out, null, 2)}\n`);
     console.log(JSON.stringify(out, null, 2));
     expect(cgCalls).toBeLessThanOrEqual(MAX_CG_CALLS);
-  });
-});
-
-describe('LIVE gate', () => {
-  it('live tests are opt-in', () => {
-    expect(typeof LIVE).toBe('boolean');
   });
 });
