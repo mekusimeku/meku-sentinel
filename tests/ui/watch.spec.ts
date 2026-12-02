@@ -235,3 +235,18 @@ test('a reset never reconnects with the stale id, and a refused stream is not re
   expect(opens).toEqual(['3', '40']);
 });
 
+test('no event stream is opened (or kept) past the logical expiry of the watch', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  const watch = watchFor(w, a, { expiresAt: new Date(Date.now() - 5_000).toISOString() }); // server still says ACTIVE
+  let opens = 0;
+  await mockApi(page, w, {
+    [`GET /api/v1/watches/${watch.watchId}`]: () => ({ body: { watch, currentReceipt: a.receipt, events: [] } }),
+    [`GET /api/v1/watches/${watch.watchId}/events`]: () => (opens++, { headers: { 'content-type': 'text/event-stream' }, text: ': keepalive\n\n' }),
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now()) }),
+  });
+  await page.goto(`${server.url}/#/watch/${watch.watchId}`);
+  await expect(page.locator('.kv-row').filter({ hasText: 'Watch ends' })).toContainText('ended (logical expiry)');
+  await expect(page.locator('.conn')).toContainText('closed — the watch reached its logical expiry');
+  await page.waitForTimeout(1500);
+  expect(opens).toBe(0);
+});

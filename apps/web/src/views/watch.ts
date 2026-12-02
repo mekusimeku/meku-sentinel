@@ -184,7 +184,10 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       renderEvents();
       await refreshStatus();
       if (prev && current && prev !== current.payload.receiptId) announce(`New receipt issued: ${current.payload.decision}. The previous receipt is no longer current.`);
+      const ends = parseRfc3339(watch.expiresAt);
+      if (ends !== null && ctx.clock.now() > ends) endedReason ??= 'the watch reached its logical expiry';
       if (watch.lifecycle === 'ACTIVE' && !streaming && !refused && !endedReason) startStream(watch.lastEventSeq);
+      else if (!streaming) renderState();
     } catch (e) {
       if (!scope.disposed) summary.replaceChildren(e instanceof ApiFailure && (e.status === 404 || e.status === 401)
         ? h('div.notice', h('b', 'Watch unavailable'), h('p', 'Not found for this guest session. Watches are private to the session that started them.'))
