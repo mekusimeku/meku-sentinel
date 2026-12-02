@@ -319,7 +319,8 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
       const note = mismatch ? 'getTokenSupply decimals differ from the decoded mint account (identity mismatch)' : null;
       await facts.add({ ...common, id: FACT_IDS.tokenSupply, metric: 'token_supply_raw', value: { type: 'u64', value: s.value.supplyRaw }, unit: 'RAW_BASE_UNITS', slot: s.value.slot, status, limitations: note ? [note] : [] });
       await facts.add({ ...common, id: FACT_IDS.tokenSupplyDecimals, metric: 'token_supply_decimals', value: { type: 'integer', value: s.value.decimals }, unit: 'DECIMALS', slot: s.value.slot, status, limitations: note ? [note] : [] });
-      supplyCheck = evidenceField(status, s.value, ids, null, fetchedAt, note);
+      // An identity mismatch keeps the observed numbers in the (INVALID) facts for display, but never hands them to policy.
+      supplyCheck = evidenceField(status, mismatch ? null : s.value, ids, null, fetchedAt, note);
     } else {
       for (const [id, metric, unit] of [
         [FACT_IDS.tokenSupply, 'token_supply_raw', 'RAW_BASE_UNITS'],
