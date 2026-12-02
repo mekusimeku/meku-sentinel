@@ -8,7 +8,8 @@ not as service levels.
 
 - **Does**: (PLAN) picks optional read-only evidence tools from the server catalog with typed arguments, lists
   open questions/uncertainties, cites evidence ids; (EXPLAIN) writes up to six digit-free sentences, each citing
-  known evidence ids.
+  one to six known evidence ids (the EXPLAIN input lists at most six ids per reason or metric; an unknown id is rejected
+  as `UNKNOWN_EVIDENCE_ID`, a missing or over-long id list as `SCHEMA`).
 - **Does not**: decide, change or recommend a decision; touch policy, thresholds, budgets, URLs, keys, signing
   or the intent mint. Decisions come only from `@sentinel/policy` (deterministic). Every model field is
   re-validated by the server (`packages/agent/src/planner.ts`, `explain.ts`); numbers in explanations are only

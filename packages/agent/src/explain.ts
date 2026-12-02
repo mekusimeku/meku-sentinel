@@ -170,8 +170,11 @@ export async function explain(provider: ModelProvider | null, a: ExplainInput): 
       reject(isForbiddenKey(k) ? { kind: 'POLICY_OVERRIDE', detail: `sentence ${i}: field ${safeLabel(k, 32)} ignored` } : { kind: 'SCHEMA', detail: `sentence ${i}: field ${safeLabel(k, 32)} ignored` });
     }
     const evid = o.evidence_ids;
-    if (!Array.isArray(evid) || evid.length === 0 || evid.length > AGENT_LIMITS.maxEvidenceIdsPerSentence) {
-      return reject({ kind: 'UNKNOWN_EVIDENCE_ID', detail: `sentence ${i}: must cite between one and ${AGENT_LIMITS.maxEvidenceIdsPerSentence} evidence ids` });
+    // Shape and count are schema rules (evidence_ids: array, minItems 1, maxItems maxEvidenceIdsPerSentence): SCHEMA.
+    // UNKNOWN_EVIDENCE_ID is reserved for an id that is not in the evidence (release review HOSTED-12).
+    if (!Array.isArray(evid)) return reject({ kind: 'SCHEMA', detail: `sentence ${i}: evidence_ids is not a list` });
+    if (evid.length === 0 || evid.length > AGENT_LIMITS.maxEvidenceIdsPerSentence) {
+      return reject({ kind: 'SCHEMA', detail: `sentence ${i}: cites ${evid.length} evidence ids; one to ${AGENT_LIMITS.maxEvidenceIdsPerSentence} are allowed` });
     }
     const bad = evid.find((x) => typeof x !== 'string' || !known.has(x));
     if (bad !== undefined) return reject({ kind: 'UNKNOWN_EVIDENCE_ID', detail: `sentence ${i}: evidence id ${safeLabel(bad, 64)} is not in the evidence` });
