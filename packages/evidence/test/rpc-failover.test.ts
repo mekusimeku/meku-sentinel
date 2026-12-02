@@ -12,7 +12,7 @@ function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>, 
   const f = async (url: string, init?: RequestInit) => {
     const host = new URL(url).hostname;
     if (host === 'pro-api.coingecko.com') return new Response('{"status":{"error_code":401}}', { status: 401, headers: { 'content-type': 'application/json' } });
-    const body = JSON.parse(String(init?.body)) as { method: string; id: number };
+    const body = JSON.parse(String(init?.body)) as { method: string; id: number; params?: unknown[] };
     seen.push(`${host} ${body.method}`);
     const b = behaviour[host];
     if (b === 'forbidden') return new Response('forbidden', { status: 403 });
@@ -20,7 +20,8 @@ function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>, 
     const result = (() => {
       switch (body.method) {
         case 'getGenesisHash': return b === 'devnet' ? DEVNET : SOLANA_MAINNET_GENESIS_HASH;
-        case 'getAccountInfo': return { context: { slot: 1 }, value: { data: [Buffer.from(encodeSplMint({ mintAuthority: null, supply: 1000n, decimals: 6, freezeAuthority: null })).toString('base64'), 'base64'], executable: false, lamports: 1, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 82 } };
+        case 'getAccountInfo': if ((body as { params?: Array<{ encoding?: string }> }).params?.[1]?.encoding === 'jsonParsed') return { context: { slot: 1 }, value: { data: { program: 'spl-token', parsed: { type: 'mint', info: { supply: '1000', decimals: 6, isInitialized: true, mintAuthority: null, freezeAuthority: null } }, space: 82 }, executable: false, lamports: 1, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 82 } };
+          return { context: { slot: 1 }, value: { data: [Buffer.from(encodeSplMint({ mintAuthority: null, supply: 1000n, decimals: 6, freezeAuthority: null })).toString('base64'), 'base64'], executable: false, lamports: 1, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 82 } };
         case 'getTokenSupply': return { context: { slot: 1 }, value: { amount: '1000', decimals: 6, uiAmountString: '0.001' } };
         default: return { context: { slot: 1 }, value: [] };
       }
@@ -52,6 +53,13 @@ describe('Solana RPC ordered failover (fixture)', () => {
     expect(seen).toContain('b.example getGenesisHash'); // b proved mainnet before being used
     expect(seen).toContain('b.example getTokenSupply');
     expect(seen.filter((x) => x === 'a.example getGenesisHash')).toHaveLength(1); // genesis proved once, cached
+  });
+  it('getTokenSupply refused everywhere -> supply cross-check via the RPC node jsonParsed mint parser (labeled)', async () => {
+    const { f } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' }, { 'a.example': ['getTokenSupply'], 'b.example': ['getTokenSupply'] });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(b.evidence.supplyCheck.status).toBe('OK');
+    expect(b.evidence.supplyCheck.value).toMatchObject({ supplyRaw: '1000', decimals: 6 });
+    expect(b.facts.find((x) => x.id === 'ev:chain.token_supply')?.route).toBe('RPC getAccountInfo(jsonParsed) supply cross-check');
   });
   it('does not probe further endpoints when the first serves everything', async () => {
     const { f, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' });

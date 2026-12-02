@@ -22,6 +22,8 @@ export const RPC_ROUTES = {
   getTokenLargestAccounts: 'RPC getTokenLargestAccounts',
 } as const;
 export type RpcMethod = keyof typeof RPC_ROUTES;
+/** Route label for the supply cross-check fallback: the RPC node's own jsonParsed mint parser (independent of SENTINEL's decoder). */
+export const RPC_SUPPLY_FALLBACK_ROUTE = 'RPC getAccountInfo(jsonParsed) supply cross-check';
 
 /** Maximum account data we will decode (a mint with rich Token-2022 metadata is a few KB). */
 export const MAX_ACCOUNT_DATA_BYTES = 64 * 1024;
@@ -163,6 +165,22 @@ export function normalizeTokenSupply(result: unknown): RpcNormalized<{ supplyRaw
   if (amount === null || typeof decimals !== 'number' || !Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
     return { ok: false, status: 'INVALID', note: 'token supply amount/decimals malformed' };
   }
+  return { ok: true, value: { supplyRaw: amount.toString(), decimals, slot } };
+}
+
+/**
+ * Supply cross-check fallback when getTokenSupply is refused: the RPC node's jsonParsed parse of the same mint account.
+ * Independent of SENTINEL's own base64 decoder, so agreement still cross-checks the decoder.
+ */
+export function normalizeParsedMintSupply(result: unknown): RpcNormalized<{ supplyRaw: string; decimals: number; slot: string | null }> {
+  const slot = contextSlot(result);
+  if (!isObj(result) || !isObj(result.value) || slot === null) return { ok: false, status: 'INVALID', note: 'parsed mint payload malformed' };
+  const d = result.value.data;
+  if (!isObj(d) || !isObj(d.parsed) || d.parsed.type !== 'mint' || !isObj(d.parsed.info)) return { ok: false, status: 'INVALID', note: 'account is not reported as a mint by the RPC parser' };
+  if (d.program !== 'spl-token' && d.program !== 'spl-token-2022') return { ok: false, status: 'INVALID', note: 'parsed program is not SPL Token / Token-2022' };
+  const amount = rawU64(d.parsed.info.supply);
+  const decimals = d.parsed.info.decimals;
+  if (amount === null || typeof decimals !== 'number' || !Number.isInteger(decimals) || decimals < 0 || decimals > 255) return { ok: false, status: 'INVALID', note: 'parsed supply/decimals malformed' };
   return { ok: true, value: { supplyRaw: amount.toString(), decimals, slot } };
 }
 

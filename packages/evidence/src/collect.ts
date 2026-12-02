@@ -52,6 +52,8 @@ import {
   normalizeGenesis,
   normalizeLargestAccounts,
   normalizeTokenSupply,
+  normalizeParsedMintSupply,
+  RPC_SUPPLY_FALLBACK_ROUTE,
   RPC_COMMITMENT,
   RPC_ROUTES,
   rpcCall,
@@ -83,6 +85,7 @@ interface RpcOutcomes {
   account: Outcome<MintAccountInfo>;
   supply: Outcome<{ supplyRaw: string; decimals: number; slot: string | null }>;
   largest: Outcome<LargestAccounts>;
+  supplyViaParsed?: boolean;
 }
 
 async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCallRecord[]): Promise<RpcOutcomes> {
@@ -131,16 +134,25 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     return last;
   };
   const notProven = { ok: false as const, status: 'ERROR' as const, note: 'not collected: no configured RPC endpoint proved Solana mainnet', fetchedAtMs: null };
-  const [a, s, l] = await Promise.all([
+  const supplyWithFallback = async (): Promise<{ r: RpcCallResult | null; parsed: boolean }> => {
+    const r = await withFailover('getTokenSupply', [mint, cfg], 3);
+    if (r && r.ok) return { r, parsed: false };
+    // getTokenSupply refused everywhere: cross-check with the RPC node's own jsonParsed mint parser instead.
+    const p = await withFailover('getAccountInfo', [mint, { encoding: 'jsonParsed', commitment: RPC_COMMITMENT }], 5);
+    return p && p.ok ? { r: p, parsed: true } : { r, parsed: false };
+  };
+  const [a, sp, l] = await Promise.all([
     withFailover('getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2),
-    withFailover('getTokenSupply', [mint, cfg], 3),
+    supplyWithFallback(),
     withFailover('getTokenLargestAccounts', [mint, cfg], 4),
   ]);
+  const s = sp.r;
   const g = (genesis ?? notProven) as Outcome<{ genesisHash: string; matchesMainnet: boolean }>;
   return {
     genesis: g,
     account: a ? fromRpc(a, normalizeAccountInfo) : notProven,
-    supply: s ? fromRpc(s, normalizeTokenSupply) : notProven,
+    supply: s ? fromRpc(s, sp.parsed ? normalizeParsedMintSupply : normalizeTokenSupply) : notProven,
+    supplyViaParsed: sp.parsed,
     largest: l ? fromRpc(l, normalizeLargestAccounts) : notProven,
   };
 }
@@ -367,7 +379,7 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
   {
     const s = rpc.supply;
     const fetchedAt = s.fetchedAtMs === null ? null : ctx.iso(s.fetchedAtMs);
-    const common = { source: 'SOLANA_RPC' as const, route: RPC_ROUTES.getTokenSupply, mint, fetchedAt: fetchedAt ?? nowIso, provenanceUrl: mintProv };
+    const common = { source: 'SOLANA_RPC' as const, route: rpc.supplyViaParsed ? RPC_SUPPLY_FALLBACK_ROUTE : RPC_ROUTES.getTokenSupply, mint, fetchedAt: fetchedAt ?? nowIso, provenanceUrl: mintProv };
     const ids = [FACT_IDS.tokenSupply, FACT_IDS.tokenSupplyDecimals];
     if (s.ok) {
       const acct = mintAccount.status === 'OK' && mintAccount.value?.state === 'MINT' ? mintAccount.value : null;
