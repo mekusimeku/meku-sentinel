@@ -12,6 +12,7 @@ export interface Env {
   COINGECKO_REST_DAILY_CAP?: string;
   COINGECKO_REST_RPM_CAP?: string;
   COINGECKO_WS_URL?: string;
+  COINGECKO_WS_ENABLED?: string; // 'false' disables the WebSocket stream only (operator switch); default enabled
   SOLANA_RPC_URL?: string;
   SOLANA_RPC_RPM_CAP?: string;
   SENTINEL_MAX_WATCHES?: string;
@@ -43,6 +44,7 @@ export interface Settings {
   aiModel: string;
   hasCoingeckoKey: boolean;
   hasAi: boolean;
+  wsEnabled: boolean;
 }
 
 const int = (v: string | undefined, d: number, min: number, max: number) => {
@@ -75,5 +77,6 @@ export function settings(env: Env, environment: Environment): Settings {
     aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
     hasAi: !!env.AI && typeof env.AI.run === 'function',
+    wsEnabled: env.COINGECKO_WS_ENABLED !== 'false',
   };
 }

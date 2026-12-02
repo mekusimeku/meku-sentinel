@@ -107,6 +107,7 @@ export class SentinelCore extends DurableObject<Env> {
       if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     }
     if (provider === 'WORKERS_AI' && !cfg.hasAi) return 'DISABLED';
+    if (provider === 'COINGECKO_WS' && !cfg.wsEnabled) return 'DISABLED';
     return null;
   }
 
@@ -249,7 +250,7 @@ export class SentinelCore extends DurableObject<Env> {
       const ih = await computeIntentHash(intent);
       const id = this.createWatchRow(p, intent, ih, durationSec, null);
       const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
-      await this.tick();
+      await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
   }
@@ -266,7 +267,7 @@ export class SentinelCore extends DurableObject<Env> {
     return this.call(environment, async () => {
       const w = this.ownedWatch(p, id);
       if (w.lifecycle === 'ACTIVE') this.finishWatch(w, 'STOPPED', 'WATCH_STOPPED');
-      await this.tick();
+      await this.kick();
       return { watch: this.state(this.watchRow(id)!) };
     });
   }
@@ -318,7 +319,7 @@ export class SentinelCore extends DurableObject<Env> {
       const ih = await computeIntentHash(intent);
       const id = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE);
       const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: REPLAY_BASELINE });
-      await this.tick();
+      await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
   }
@@ -361,7 +362,7 @@ export class SentinelCore extends DurableObject<Env> {
         }
         this.stream?.close('kill switch');
       }
-      await this.tick();
+      await this.kick();
       return { killSwitch: enabled, revoked };
     });
   }
@@ -496,6 +497,11 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   // ---------- scheduler ----------
+  /** Cheap, never blocks on providers: schedule the alarm soon so the alarm handler runs the scheduler pass. */
+  private async kick(): Promise<void> {
+    await this.scheduleAlarm(Date.now() + 250);
+  }
+
   private async scheduleAlarm(at: number): Promise<void> {
     const cur = await this.ctx.storage.getAlarm();
     if (cur === null || at < cur) await this.ctx.storage.setAlarm(at);

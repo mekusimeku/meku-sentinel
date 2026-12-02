@@ -1,11 +1,18 @@
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { fileURLToPath } from 'node:url';
-import { alias } from '../../vitest.config';
+import { alias } from '../../vitest.config.ts';
+import { existsSync } from 'node:fs';
 import { outbound } from './test/fake-providers.mjs';
 
+// Vertical-slice fallbacks (same rule as scripts/build.mjs): only when the agent / MCP lanes are not merged yet.
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+const sliceAlias: Array<{ find: string | RegExp; replacement: string }> = [];
+if (!existsSync(here('../../packages/agent/src/index.ts'))) sliceAlias.push({ find: '@sentinel/agent', replacement: here('./src/slice/agent-fallback.ts') });
+if (!existsSync(here('./src/mcp/handler.ts'))) sliceAlias.push({ find: /^\.\/mcp\/handler$/, replacement: here('./src/slice/mcp-unavailable.ts') });
+
 export default defineConfig({
-  resolve: { alias },
+  resolve: { alias: [...sliceAlias, ...Object.entries(alias).filter(([k]) => !sliceAlias.some((a) => a.find === k)).map(([find, replacement]) => ({ find, replacement }))] },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: fileURLToPath(new URL('./wrangler.jsonc', import.meta.url)) },
@@ -16,10 +23,11 @@ export default defineConfig({
           SENTINEL_ADMIN_TOKEN: 'test-admin-token-not-real-000000',
           BUILD_SHA: 'abc1234',
           COINGECKO_WS_URL: 'https://stream.coingecko.com/v1',
+          COINGECKO_WS_ENABLED: 'false', // stream logic is covered by test/stream.test.ts; Miniflare outbound cannot serve WS upgrades
         },
         outboundService: outbound,
       },
     }),
   ],
-  test: { name: 'worker', include: ['test/**/*.integration.test.ts'], testTimeout: 30_000 },
+  test: { name: 'worker', include: ['test/**/*.integration.test.ts'], testTimeout: 30_000, hookTimeout: 30_000 },
 });

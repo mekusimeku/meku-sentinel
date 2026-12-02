@@ -29,7 +29,7 @@ const pool = (addr, reserve, px) => ({
   attributes: { address: addr, name: 'SYNTH / SOL', reserve_in_usd: reserve, base_token_price_usd: px, quote_token_price_usd: '150.0', pool_created_at: '2024-03-19T03:11:43Z', price_change_percentage: { m5: '0.04', h1: '0.1', h24: '-3.1' }, transactions: { m5: { buys: 3, sells: 4, buyers: 2, sellers: 3 } }, volume_usd: { m5: '1000', h24: '100000' } },
   relationships: { base_token: { data: { id: `solana_${MINT}`, type: 'token' } }, quote_token: { data: { id: `solana_${SOL}`, type: 'token' } }, dex: { data: { id: 'meteora', type: 'dex' } } },
 });
-const trade = (now, px, ageSec) => ({ id: 'synthetic', type: 'trade', attributes: { block_number: 1, block_timestamp: iso(now - ageSec * 1000), tx_hash: 'synthetic', tx_from_address: 'synthetic', kind: 'sell', from_token_address: MINT, to_token_address: SOL, from_token_amount: '10', to_token_amount: '0.01', price_from_in_usd: px, price_to_in_usd: '150.0', price_from_in_currency_token: '0.0016', price_to_in_currency_token: '1.0', volume_in_usd: '2.4', is_anomalous: false } });
+const trade = (now, px, ageSec) => ({ id: `solana_${Math.floor(now / 1000)}_synthetic_trade`, type: 'trade', attributes: { block_number: 1, block_timestamp: iso(now - ageSec * 1000), tx_hash: 'synthetic', tx_from_address: 'synthetic', kind: 'sell', from_token_address: MINT, to_token_address: SOL, from_token_amount: '10', to_token_amount: '0.01', price_from_in_usd: px, price_to_in_usd: '150.0', price_from_in_currency_token: '0.0016', price_to_in_currency_token: '1.0', volume_in_usd: '2.4', is_anomalous: false } });
 
 function json(body, status = 200, headers = {}) { return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } }); }
 
@@ -46,7 +46,9 @@ async function coingecko(url, now) {
   const ohlcv = /^\/onchain\/networks\/solana\/pools\/([A-Za-z0-9]+)\/ohlcv\/minute$/.exec(p);
   if (ohlcv) {
     const t = Math.floor(now / 60000) * 60;
-    return json({ data: { id: 'x', type: 'ohlcv_request_response', attributes: { ohlcv_list: [[t, 0.2415, 0.2416, 0.2414, 0.2415, 100], [t - 300, 0.2410, 0.2412, 0.2409, 0.2411, 50]] } }, meta: {} });
+    const pool = ohlcv[1];
+    const quote = SOL;
+    return json({ data: { id: 'synthetic', type: 'ohlcv_request_response', attributes: { ohlcv_list: [[t, 0.2415, 0.2416, 0.2414, 0.2415, 100], [t - 300, 0.2410, 0.2412, 0.2409, 0.2411, 50]] } }, meta: { base: { address: MINT, name: 'SYNTH', symbol: 'SYN', coingecko_coin_id: null }, quote: { address: quote, name: 'Wrapped SOL', symbol: 'SOL', coingecko_coin_id: 'wrapped-solana' } }, _pool: pool });
   }
   if (p === `/onchain/networks/solana/tokens/${MINT}/info`) return json({ data: { id: `solana_${MINT}`, type: 'token', attributes: { address: MINT, mint_authority: 'no', freeze_authority: 'no', holders: { count: 1000, distribution_percentage: { top_10: '40', '11_20': '5', '21_40': '5', rest: '50' }, last_updated: iso(now) } } } });
   return json({ status: { error_code: 404, error_message: 'not found (synthetic)' } }, 404);
@@ -76,6 +78,6 @@ export async function outbound(req) {
   state.calls.push(`${req.method} ${url.hostname}${url.pathname}`);
   if (url.hostname === 'pro-api.coingecko.com') return coingecko(url, now);
   if (url.hostname === 'api.mainnet-beta.solana.com') return rpc(req);
-  return new Response('blocked by test outbound (synthetic)', { status: 599 });
+  return new Response('blocked by test outbound (synthetic)', { status: 400 });
 }
 export const FIXTURE = { MINT, POOL1, POOL2 };

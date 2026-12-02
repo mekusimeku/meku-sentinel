@@ -101,7 +101,12 @@ export class StreamSupervisor {
       let ws: WebSocket | null;
       if (this.deps.connect) ws = await this.deps.connect(this.deps.url, headers);
       else {
-        const resp = await fetch(this.deps.url, { headers });
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 10_000);
+        const resp = await Promise.race([
+          fetch(this.deps.url, { headers, signal: ctl.signal }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('connect timeout')), 10_500)),
+        ]).finally(() => clearTimeout(timer));
         ws = (resp as Response & { webSocket?: WebSocket | null }).webSocket ?? null;
         if (!ws) throw new Error(`upgrade refused (HTTP ${resp.status})`);
       }

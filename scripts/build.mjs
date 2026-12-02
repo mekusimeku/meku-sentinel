@@ -15,6 +15,8 @@ const dirty = git('status', '--porcelain').length > 0;
 const out = join(root, 'dist');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, 'deploy', 'chunks'), { recursive: true });
+// Vertical-slice fallbacks: only when a lane has not been merged yet. Recorded in the manifest so a deploy can never hide it.
+const fallbacks = [];
 
 // 1) web UI
 if (existsSync(join(root, 'apps/web/build.mjs'))) execFileSync(process.execPath, [join(root, 'apps/web/build.mjs')], { cwd: root, stdio: 'inherit' });
@@ -28,7 +30,7 @@ if (existsSync(webDist)) {
     assets[f] = { type: types[ext], body: readFileSync(join(webDist, f), 'utf8') };
   }
 }
-if (!assets['index.html']) throw new Error('web build missing index.html');
+if (!assets['index.html']) { assets['index.html'] = { type: 'text/html; charset=utf-8', body: '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MEKU SI · SENTINEL</title><body style="font-family:system-ui;margin:2rem;color:#16161a"><h1>MEKU SI · SENTINEL</h1><p>API online. The judge UI is not in this build yet (vertical slice). See <a href="/api/v1/health">/api/v1/health</a>.</p></body></html>' }; fallbacks.push('web'); }
 
 // 2) worker bundle with the UI embedded through a virtual module
 const uiPlugin = {
@@ -39,10 +41,14 @@ const uiPlugin = {
   },
 };
 const alias = Object.fromEntries(['contracts', 'policy', 'evidence', 'receipts', 'agent', 'client'].map((p) => [`@sentinel/${p}`, join(root, `packages/${p}/src/index.ts`)]));
+if (!existsSync(alias['@sentinel/agent'])) { alias['@sentinel/agent'] = join(root, 'apps/worker/src/slice/agent-fallback.ts'); fallbacks.push('agent'); }
+const mcpReal = join(root, 'apps/worker/src/mcp/handler.ts');
+if (!existsSync(mcpReal)) fallbacks.push('mcp');
+const mcpPlugin = { name: 'mcp-fallback', setup(b) { b.onResolve({ filter: /\/mcp\/handler$/ }, () => (existsSync(mcpReal) ? undefined : { path: join(root, 'apps/worker/src/slice/mcp-unavailable.ts') })); } };
 const res = await build({
   entryPoints: [join(root, 'apps/worker/src/index.ts')],
   bundle: true, format: 'esm', platform: 'neutral', target: 'es2023', minify: true, legalComments: 'none', sourcemap: false,
-  external: ['cloudflare:workers'], alias, plugins: [uiPlugin], write: false, metafile: true, conditions: ['worker', 'browser'], mainFields: ['module', 'main'],
+  external: ['cloudflare:workers'], alias, plugins: [uiPlugin, mcpPlugin], write: false, metafile: true, conditions: ['worker', 'browser'], mainFields: ['module', 'main'],
   define: { 'process.env.NODE_ENV': '"production"' },
 });
 const code = res.outputFiles[0].text;
@@ -69,6 +75,7 @@ const manifest = {
   migrations: { new_tag: 'v1', new_sqlite_classes: ['SentinelCore'] },
   uiAssets: Object.fromEntries(Object.entries(assets).map(([k, v]) => [k, { bytes: Buffer.byteLength(v.body), sha256: sha256(v.body) }])),
   inputs: Object.keys(res.metafile.inputs).length,
+  sliceFallbacks: fallbacks,
 };
 writeFileSync(join(out, 'deploy', 'manifest.json'), JSON.stringify(manifest, null, 2));
-console.log(JSON.stringify({ gitSha, dirty, bundleBytes: Buffer.byteLength(code), bundleSha256: manifest.bundleSha256, chunks: chunks.length, ui: manifest.uiAssets }, null, 2));
+console.log(JSON.stringify({ gitSha, dirty, sliceFallbacks: fallbacks, bundleBytes: Buffer.byteLength(code), bundleSha256: manifest.bundleSha256, chunks: chunks.length, ui: manifest.uiAssets }, null, 2));

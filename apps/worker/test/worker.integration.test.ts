@@ -23,7 +23,16 @@ async function session(): Promise<string> {
   return ((await r.json()) as { sessionToken: string }).sessionToken;
 }
 
-beforeEach(async () => { await scenario({ scenario: 'healthy', reserve1: '1646298.18', reserve2: '498020.30' }); });
+beforeEach(async () => {
+  await scenario({ scenario: 'healthy', reserve1: '1646298.18', reserve2: '498020.30' });
+  // Durable Object storage persists across tests in this file: reset circuit breakers, budget/rate windows and the kill switch
+  // so one test's provider failures (e.g. a 401 opening the CoinGecko circuit for 10 min, as in production) cannot leak.
+  const stub = env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName('sentinel-live-v1'));
+  await runInDurableObject(stub, (_i, state) => {
+    for (const t of ['circuits', 'counters']) { try { state.storage.sql.exec(`DELETE FROM ${t}`); } catch { /* table not created yet */ } }
+    try { state.storage.sql.exec("DELETE FROM meta WHERE key = 'kill_switch'"); } catch { /* not created yet */ }
+  });
+});
 
 describe('health, headers, keys', () => {
   it('health reports build sha and policy without secrets', async () => {
