@@ -91,6 +91,10 @@ The model may only pick tools from `specs()` with typed args (pool must be one o
 or influences decisions, signing, budgets, URLs or policy. Model prose containing any digit, unknown evidence id,
 or decision words is rejected; numbers are always server-generated. Failure/timeout => deterministic fallback
 (no optional tools, server sentences only, status DEGRADED/TIMEOUT/...). Findings are downgrade-only.
+`deadlineMs` (runPlanner and explain) is an absolute Clock time in milliseconds, never a duration; the worker passes
+one shared deadline. `explain` never calls the model when the incoming trace status is BLOCKED or DISABLED. When no
+optional read-only check finished OK, `runPlanner` appends `NO_OPTIONAL_CHECK_NOTE` to `trace.note` (additive export).
+Prose rules in detail: docs/AI_PROVIDER.md ("Model prose rules").
 
 ## Server pipeline (apps/worker)
 validate -> session/quota/idempotency -> collectMandatoryEvidence -> provisional evaluatePolicy -> runPlanner (optional tools, findings)

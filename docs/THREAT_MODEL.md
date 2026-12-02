@@ -2,8 +2,8 @@
 
 | Threat | Safeguard (implemented) | Tested by |
 |---|---|---|
-| Adversarial token metadata / prompt injection | Names/symbols are hostile `text` facts, length-capped; passed to the model only as JSON data; model output validated (allowlisted tools, typed args, known evidence ids, no digits, no decision words); decision is deterministic | agent unit tests, agent_fault matrix |
-| Model tries to override decision/policy | Model has no write path to decision, policy, budgets, URLs, keys or signing; never-upgrade guard | agent_fault matrix, engine guard |
+| Adversarial token metadata / prompt injection | Names/symbols are hostile `text` facts, length-capped; passed to the model only as JSON data in `*_untrusted` fields; model output validated (allowlisted tools, typed args, known evidence ids; prose NFKC-normalized and limited to ASCII letters and basic punctuation, no digits or number words, no reassurance, no decision word other than the decision and never a negated one); linear-time JSON parsing; an empty or failed challenge plan is flagged in the trace note; decision is deterministic | agent unit tests, agent_fault matrix |
+| Model tries to override decision/policy | Model has no write path to decision, policy, budgets, URLs, keys or signing; never-upgrade guard | agent_fault matrix (real policy; mutation checks prove an upgrading or finding-dropping planner is caught), engine guard |
 | Missing / stale / conflicting data → false ALLOW | Every required field must be OK; staleness, future timestamps, alignment, divergence, supply mismatch → REVIEW; BLOCK precedence | 600 policy + 50 numeric + 50 provider_fault cases |
 | Float errors at thresholds | Exact bigint rationals; equality-passes boundaries tested | policy boundary tests |
 | API key leak | Server-only secret, header-only, never logged/returned; secret scan of tree, full history, build output and deployed bundle | scripts/secret-scan.mjs |
