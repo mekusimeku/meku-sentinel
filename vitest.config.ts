@@ -15,7 +15,7 @@ export default defineConfig({
   resolve: { alias },
   test: {
     projects: [
-      { resolve: { alias }, test: { name: 'unit', environment: 'node', include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts'] } },
+      { resolve: { alias }, test: { name: 'unit', environment: 'node', include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts', 'apps/worker/test/stream.test.ts'] } },
       { resolve: { alias }, test: { name: 'matrix', environment: 'node', include: ['tests/matrix/**/*.test.ts'] } },
     ],
   },
