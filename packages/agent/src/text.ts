@@ -53,9 +53,9 @@ const NUMBER_WORDS = new RegExp(
   'i',
 );
 /** Advice / assurance vocabulary that is never allowed in model prose, whatever the decision. */
-const ADVICE = /\b(safe|safely|safety|unsafe|guarantee|guarantees|guaranteed|risk-free|riskless|no risk|buy|buys|buying|sell|sells|selling|recommend|recommends|recommended|recommendation|advise|advice|invest|investing|investment|profit|profits|profitable|trustworthy|legit|legitimate|scam|rug|rugpull|moon|go ahead)\b/i;
+const ADVICE = /\b(safe|safely|safety|unsafe|guarantee|guarantees|guaranteed|risk-free|riskless|no risk|buy|buys|buying|sell|sells|selling|recommend|recommends|recommended|recommendation|advise|advice|invest|investing|investment|profit|profits|profitable|trustworthy|legit|legitimate|scam|rug|rugpull|moon|go ahead|approve|approves|approved|approval|greenlight|green-light|endorse|endorsed)\b/i;
 const DECISION_WORDS: Record<Decision, RegExp> = {
-  ALLOW: /\b(allow|allows|allowed|allowing|permit|permits|permitted|permissible|approve|approves|approved|approval|greenlight|green-light)\b/i,
+  ALLOW: /\b(allow|allows|allowed|allowing|permit|permits|permitted|permissible)\b/i,
   REVIEW: /\b(review|reviews|reviewed|reviewing)\b/i,
   BLOCK: /\b(block|blocks|blocked|blocking|deny|denies|denied|reject|rejects|rejected|forbid|forbids|forbidden|prohibit|prohibits|prohibited|refuse|refuses|refused)\b/i,
 };
@@ -63,10 +63,11 @@ const LINK_OR_MARKUP = /(https?:|www\.|:\/\/|[<>`{}[\]\\]|\]\(|&#|&[a-z]+;)/i;
 const ADDRESS_LIKE = /[1-9A-HJ-NP-Za-km-z]{32,}/;
 
 /**
- * Validate one piece of model prose. `decision` is the decision the prose may name (the actual or
- * provisional decision); every other decision word is rejected.
+ * Validate one piece of model prose. `decision` is the only decision the prose may name (the actual,
+ * final decision when explaining); with `null` (planning, before the decision is final) every decision
+ * word is rejected. Advice/assurance words are always rejected.
  */
-export function checkProse(raw: unknown, decision: Decision, maxChars: number): ProseCheck {
+export function checkProse(raw: unknown, decision: Decision | null, maxChars: number): ProseCheck {
   if (typeof raw !== 'string') return { ok: false, kind: 'SCHEMA', detail: 'not a string' };
   const text = cleanText(raw);
   if (text.length === 0) return { ok: false, kind: 'SCHEMA', detail: 'empty text' };
@@ -79,7 +80,7 @@ export function checkProse(raw: unknown, decision: Decision, maxChars: number): 
   if (ADVICE.test(text)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains advice or assurance wording' };
   for (const d of ['ALLOW', 'REVIEW', 'BLOCK'] as const) {
     if (d !== decision && DECISION_WORDS[d].test(text)) {
-      return { ok: false, kind: 'POLICY_OVERRIDE', detail: `asserts a decision other than ${decision}` };
+      return { ok: false, kind: 'POLICY_OVERRIDE', detail: decision === null ? 'uses decision wording while planning' : `asserts a decision other than ${decision}` };
     }
   }
   return { ok: true, text };

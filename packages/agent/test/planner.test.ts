@@ -165,7 +165,8 @@ describe('runPlanner: tool selection guardrails', () => {
     expect(tools.calls).toEqual([]);
     expect(traceKinds(out.trace).filter((k) => k === 'UNKNOWN_TOOL')).toHaveLength(2);
     expect(out.trace.toolCalls.every((c) => c.outcome === 'REJECTED' && !c.accepted)).toBe(true);
-    expect(JSON.stringify(out.trace)).not.toContain('evil.example/x');
+    expect(JSON.stringify(out.trace)).not.toContain('evil.example');
+    expect(out.trace.toolCalls[1]?.args).toEqual({}); // forbidden-looking arg keys (url) are not echoed
   });
   it('bad args: pool not eligible, extra arg, missing arg, mint arg, non-string, enum mismatch => BAD_ARGS', async () => {
     const enumSpec: ToolSpec = { name: 'ohlcv_window', description: 'synthetic enum tool', args: { pool: { type: 'pool' }, window: { type: 'enum', values: ['1h', '4h'] } }, costUnits: 1 };

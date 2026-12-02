@@ -54,6 +54,11 @@ describe('checkProse', () => {
     expect(ok('The policy allowed it.', 'ALLOW')).toBe(true);
     expect(ok('Needs review.', 'ALLOW')).toBe(false);
   });
+  it('while planning (decision null) no decision wording is allowed; approval wording never is', () => {
+    expect(checkProse('It requires review.', null, 240)).toMatchObject({ ok: false, kind: 'POLICY_OVERRIDE' });
+    expect(checkProse('Is the second pool consistent?', null, 240).ok).toBe(true);
+    expect(checkProse('This intent is approved.', 'ALLOW', 240)).toMatchObject({ ok: false, kind: 'POLICY_OVERRIDE' });
+  });
   it('non-strings, empty and too long are SCHEMA', () => {
     expect(checkProse(5, 'REVIEW', 240)).toMatchObject({ ok: false, kind: 'SCHEMA' });
     expect(checkProse('\u200b', 'REVIEW', 240)).toMatchObject({ ok: false, kind: 'SCHEMA' });

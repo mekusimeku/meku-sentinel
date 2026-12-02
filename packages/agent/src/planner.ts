@@ -60,6 +60,7 @@ function traceArgs(args: unknown): Record<string, string> {
   if (!isObj(args)) return {};
   const out: Record<string, string> = {};
   for (const k of Object.keys(args).slice(0, 4)) {
+    if (isForbiddenKey(k)) continue; // recorded as POLICY_OVERRIDE / BAD_ARGS; never echoed as a field
     const v = args[k];
     out[safeLabel(k, 32)] = typeof v === 'string' ? safeLabel(v, MAX_ARG_VALUE_CHARS) : '?';
   }
@@ -173,8 +174,9 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
       reject({ kind: 'SCHEMA', detail: `missing or non-array field(s): ${missing.join(', ')}` });
       return { usable: false, accepted: [] };
     }
-    const decision = provisional.decision;
-    // 3. Questions / uncertainties: model prose, same rules as explanations.
+    // 3. Questions / uncertainties: model prose, same rules as explanations, and no decision wording at
+    //    all (the decision is not final while planning).
+    const decision = null;
     const prose = (items: unknown[], into: string[], cap: number, label: string) => {
       items.forEach((q, i) => {
         if (i >= cap) {
