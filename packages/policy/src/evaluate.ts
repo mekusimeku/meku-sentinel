@@ -477,7 +477,7 @@ function sanitizeToolName(t: unknown): string {
 }
 
 /** Validated CoinGecko holder concentration (calibration C2) or null when unusable. Optional evidence: never adds reasons itself. */
-function holderEvidence(field: unknown, p: PolicyConfig, nowMs: number, skewMs: number): { share: Rational; factIds: string[] } | null {
+function holderEvidence(field: unknown, p: PolicyConfig, nowMs: number, skewMs: number): { share: Rational; factIds: string[]; validUntilMs: number } | null {
   if (!isPlainObject(field) || field.status !== 'OK' || !isPlainObject(field.value)) return null;
   const ids = Array.isArray(field.factIds) && field.factIds.length > 0 && field.factIds.length <= MAX_FACT_IDS && field.factIds.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 200) ? [...new Set(field.factIds as string[])] : null;
   if (ids === null) return null;
@@ -491,7 +491,8 @@ function holderEvidence(field: unknown, p: PolicyConfig, nowMs: number, skewMs: 
   let pct: Rational;
   try { pct = parseProviderDecimal(v.top20SharePct); } catch { return null; }
   if (pct.isNegative() || pct.gt(Rational.of(100n))) return null;
-  return { share: pct.div(Rational.of(100n)), factIds: ids };
+  // Valid while nowMs - obs <= maxAge: an ALLOW resting on this data must expire by then (see the freshness deadlines).
+  return { share: pct.div(Rational.of(100n)), factIds: ids, validUntilMs: obs + maxAge };
 }
 
 function requiredCount(p: unknown): number {
@@ -888,6 +889,9 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     }
     ev.metric(measured('rpcAgeSec', M.rpcAgeSec.formula, M.rpcAgeSec.label, secondsOf(oldest), Rational.of(BigInt(p.rpcMaxAgeSec)), ids));
   }
+  // C2 holder data that fills the required concentration slot backs the ALLOW like any other required field, so its maximum
+  // age bounds the receipt window too (otherwise a receipt could outlive holder data that ages out inside its window).
+  if (holder !== null && p.requireTopAccounts) deadlines.push(holder.validUntilMs);
 
   // -- validity for coverage ---------------------------------------------------------------------------------------
   for (const f of [mintF, supplyF, topF, poolF, p1F, p2F]) f.valid = f.parsed && !f.stale;

@@ -60,7 +60,7 @@ const EXTENSION_RULES_V1: Record<string, ExtensionDisposition> = {
   '9': 'BLOCK', // NonTransferable
   '10': 'REVIEW', // InterestBearingConfig
   '12': 'BLOCK', // PermanentDelegate: applies only when a delegate is set; null delegate => ALLOW
-  '14': 'BLOCK', // TransferHook: applies only when a hook program is set; null program => ALLOW
+  '14': 'BLOCK', // TransferHook: applies when a hook program is set; no program but a hook authority => REVIEW (latent); neither => ALLOW
   '16': 'REVIEW', // ConfidentialTransferFeeConfig
   '18': 'ALLOW', // MetadataPointer
   '19': 'ALLOW', // TokenMetadata

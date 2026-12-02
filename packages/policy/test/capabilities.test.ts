@@ -16,6 +16,7 @@ const ext = {
   noDelegate: { type: 12, name: 'PermanentDelegate', known: true, detail: { delegate: null } },
   hook: { type: 14, name: 'TransferHook', known: true, detail: { authority: null, programId: HOOK } },
   noHook: { type: 14, name: 'TransferHook', known: true, detail: { authority: null, programId: null } },
+  latentHook: { type: 14, name: 'TransferHook', known: true, detail: { authority: syntheticAddress(64), programId: null } },
   nonTransferable: { type: 9, name: 'NonTransferable', known: true, detail: {} },
   frozenDefault: { type: 6, name: 'DefaultAccountState', known: true, detail: { state: 'Frozen' } },
   paused: { type: 26, name: 'PausableConfig', known: true, detail: { authority: null, paused: true } },
@@ -68,6 +69,19 @@ describe('C5 administrative capabilities vs malicious behavior', () => {
     expect(r.decision).toBe('ALLOW');
     expect(r.capabilities!.filter((c) => c.capability !== 'METADATA').every((c) => c.active === false && c.disposition === 'ALLOW')).toBe(true);
   });
+  // Release review CORRECTNESS-4: a hook authority with no program yet can install a sell-blocking hook at any time.
+  it('latent transfer hook (no program, hook authority set) => REVIEW in every context, controller = the hook authority', () => {
+    for (const c of [undefined, ctx({}, 'ERROR'), ctx({}), ctx({ listedOnCoinGecko: true, gtVerified: true })]) {
+      const r = run(withMint([ext.latentHook], {}, c));
+      expect(r.decision).toBe('REVIEW');
+      expect(codes(r)).toContain('REVIEW_EXTENSION');
+      expect(codes(r)).toContain('ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION');
+      expect(codes(r)).not.toContain('DISALLOWED_EXTENSION');
+      expect(r.capabilities!.find((x) => x.capability === 'TRANSFER_HOOK')).toMatchObject({ active: true, disposition: 'REVIEW', controller: syntheticAddress(64) });
+    }
+    // With a program set, the active hook keeps its context-dependent refusal (BLOCK / REVIEW), and the controller is the program.
+    expect(run(withMint([ext.hook])).capabilities!.find((x) => x.capability === 'TRANSFER_HOOK')).toMatchObject({ active: true, disposition: 'BLOCK', controller: HOOK });
+  });
   it('provider honeypot flag => BLOCK attributed to CoinGecko; "no"/"unknown" have no effect', () => {
     const yes = run(withMint([], {}, ctx({ honeypot: 'yes', listedOnCoinGecko: true })));
     expect(yes.decision).toBe('BLOCK');
@@ -77,7 +91,7 @@ describe('C5 administrative capabilities vs malicious behavior', () => {
   });
   it('property: no combination of context and active administrative capability ever yields ALLOW', () => {
     const contexts = [undefined, ctx({}, 'ERROR'), ctx({ listedOnCoinGecko: true }), ctx({ gtVerified: true }), ctx({ listedOnCoinGecko: true, gtVerified: true }), ctx({})];
-    const sets = [[ext.permanentDelegate], [ext.hook], [ext.permanentDelegate, ext.hook], [ext.paused], [ext.frozenDefault], [ext.nonTransferable]];
+    const sets = [[ext.permanentDelegate], [ext.hook], [ext.latentHook], [ext.permanentDelegate, ext.hook], [ext.paused], [ext.frozenDefault], [ext.nonTransferable]];
     for (const c of contexts) for (const s of sets) {
       expect(run(withMint(s, {}, c)).decision).not.toBe('ALLOW');
       expect(run(withMint([], { freeze: syntheticAddress(70) }, c)).decision).not.toBe('ALLOW');
