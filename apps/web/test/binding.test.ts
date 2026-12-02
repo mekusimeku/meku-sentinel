@@ -94,6 +94,16 @@ describe('consumerPins: local trust anchors the server cannot loosen', () => {
     expect((await consumerPins('http://127.0.0.1:1', 'live', null)).expectedPolicyHash).toBeNull();
   });
 
+  it('the real published policy (as served over JSON) recomputes to the server hash, within the local clamps', async () => {
+    const { DEMO_CONSERVATIVE_V1 } = await import('@sentinel/policy');
+    const { policyHash } = await import('@sentinel/contracts');
+    const served = { config: JSON.parse(JSON.stringify(DEMO_CONSERVATIVE_V1)), hash: await policyHash(DEMO_CONSERVATIVE_V1) };
+    const p = await consumerPins('https://sentinel.example', 'live', served);
+    expect(p.expectedPolicyHash).toBe(served.hash);
+    expect(p.maxTtlSec).toBe(DEMO_CONSERVATIVE_V1.receiptTtlSec); // 30 s today, under the 900 s pin
+    expect(p.maxClockSkewSec).toBe(DEMO_CONSERVATIVE_V1.maxClockSkewSec);
+  });
+
   it('clamps TTL and clock skew to local maxima even for a correctly hashed policy', async () => {
     const loose = { ...POLICY, receiptTtlSec: 1_000_000_000, maxClockSkewSec: 3600 };
     const { sha256Hex, canonicalize } = await import('@sentinel/contracts');

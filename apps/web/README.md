@@ -87,7 +87,9 @@ and the screen's environment (see above), never with values from the response. I
 pins the server cannot loosen: the published policy is used only if `policyHash(config)` recomputes to
 the served hash, its TTL is clamped to at most 900 s and its clock skew to at most 30 s, the audience is
 pinned to `sentinel-consumer-v1` (the deployment's `SENTINEL_AUDIENCE`), and over https the issuer is
-pinned to this page's origin (`<origin>` live, `<origin>/replay` replay). It checks, in order:
+pinned to this page's origin (`<origin>` live, `<origin>/replay` replay). Consequence: the page must be
+served from `SENTINEL_PUBLIC_ORIGIN`; served from any other https origin, the browser consumer refuses
+with `WRONG_ISSUER` (fail closed). It checks, in order:
 
 1. Schema (exact keys) and `alg`.
 2. Environment (a live consumer refuses replay receipts with `NOT_LIVE`).
