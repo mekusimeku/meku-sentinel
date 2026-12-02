@@ -29,7 +29,7 @@ import {
   isModernVersion,
   type Era,
 } from './protocol';
-import { DISCLAIMER, TOOLS, TOOL_BY_NAME, runTool, type ToolDef, type ToolOutcome, type VerifyReceipt } from './tools';
+import { DISCLAIMER, TOOLS, TOOL_BY_NAME, legacyResultText, runTool, type ToolDef, type ToolOutcome, type VerifyReceipt } from './tools';
 
 export interface McpHandlerOptions {
   serverName: string;
@@ -170,6 +170,10 @@ function validId(id: unknown): id is RequestId {
   return (typeof id === 'string' && id.length <= LIMITS.maxStringIdLength) || (typeof id === 'number' && Number.isSafeInteger(id));
 }
 
+function invalidIdMessage(id: unknown): string {
+  return typeof id === 'string' ? `id string exceeds ${LIMITS.maxStringIdLength} characters` : 'id must be a string or integer (not null)';
+}
+
 function classify(m: unknown): Message {
   if (!isPlainObject(m)) return { kind: 'invalid', id: null, message: 'JSON-RPC message must be an object' };
   const id = validId(m.id) ? m.id : null;
@@ -177,11 +181,28 @@ function classify(m: unknown): Message {
   if ('method' in m) {
     if (typeof m.method !== 'string' || m.method.length === 0 || m.method.length > 128) return { kind: 'invalid', id, message: 'method must be a non-empty string' };
     if (!('id' in m)) return { kind: 'notification', method: m.method, params: m.params };
-    if (id === null) return { kind: 'invalid', id: null, message: 'id must be a string or integer (not null)' };
+    if (id === null) return { kind: 'invalid', id: null, message: invalidIdMessage(m.id) };
     return { kind: 'request', id, method: m.method, params: m.params };
   }
   if ('id' in m && ('result' in m || 'error' in m)) return { kind: 'response' };
   return { kind: 'invalid', id, message: 'not a JSON-RPC request, notification or response' };
+}
+
+/**
+ * Iterative (stack-free) walk of parsed JSON: JSON.stringify and other recursive code overflow the call stack on deeply
+ * nested input (a few thousand levels fit in a 32 KiB body), which would surface as a 500 instead of a client error.
+ */
+function argumentsTooComplex(v: unknown): string | null {
+  const stack: Array<{ v: unknown; depth: number }> = [{ v, depth: 1 }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const { v: x, depth } = stack.pop()!;
+    if (++nodes > LIMITS.maxArgumentNodes) return `tools/call arguments exceed ${LIMITS.maxArgumentNodes} values`;
+    if (typeof x !== 'object' || x === null) continue;
+    if (depth > LIMITS.maxArgumentDepth) return `tools/call arguments are nested deeper than ${LIMITS.maxArgumentDepth} levels`;
+    for (const c of Array.isArray(x) ? x : Object.values(x)) stack.push({ v: c, depth: depth + 1 });
+  }
+  return null;
 }
 
 function envelopeOf(params: unknown): Record<string, unknown> | null {
@@ -271,7 +292,9 @@ export function createMcpHttpHandler(service: SentinelService, authenticate: Aut
     const content: Json[] = [{ type: 'text', text: out.summary }];
     const r: Json = { content };
     if (eraFeatures(era).structured) r.structuredContent = out.structured;
-    else content.push({ type: 'text', text: JSON.stringify(out.structured) }); // 2025-03-26 has no structuredContent
+    // 2025-03-26 has no structuredContent: the JSON goes into model-visible text, so it is labelled as untrusted data and
+    // third-party / AI text is withheld (the same exposure as the newer-era summary).
+    else content.push({ type: 'text', text: legacyResultText(out.structured) });
     if (out.isError) r.isError = true;
     return wrap(era, r);
   }
@@ -303,6 +326,8 @@ export function createMcpHttpHandler(service: SentinelService, authenticate: Aut
     if (!isPlainObject(params) || typeof params.name !== 'string') return rpcError(200, id, RPC.INVALID_PARAMS, 'tools/call requires params.name');
     const args = params.arguments === undefined ? {} : params.arguments;
     if (!isPlainObject(args)) return rpcError(200, id, RPC.INVALID_PARAMS, 'tools/call params.arguments must be an object');
+    const complex = argumentsTooComplex(args);
+    if (complex !== null) return rpcError(200, id, RPC.INVALID_PARAMS, complex);
     if (encoder.encode(JSON.stringify(args)).byteLength > LIMITS.maxArgumentBytes) {
       return rpcError(200, id, RPC.INVALID_PARAMS, `tools/call arguments exceed ${LIMITS.maxArgumentBytes} bytes`);
     }
@@ -409,8 +434,21 @@ export function createMcpHttpHandler(service: SentinelService, authenticate: Aut
     const era: Era = { kind: 'legacy', version: '2025-03-26' };
     const out: Json[] = [];
     let unauthorized: Record<string, string> | undefined;
+    // Fan-out bound: one HTTP request may start at most maxBatchToolCalls tool executions, and none once the batch's time
+    // budget is spent (an in-flight call is not interrupted). Skipped requests are answered so the client can resend them.
+    const started = Date.now();
+    let toolCalls = 0;
     for (const item of items) {
-      const r = await handleMessage(ctx, item, era);
+      const m = classify(item);
+      const toolCall = m.kind === 'request' && m.method === 'tools/call' ? m : null;
+      let r: Reply;
+      if (toolCall !== null && ++toolCalls > LIMITS.maxBatchToolCalls) {
+        r = rpcError(200, toolCall.id, RPC.INVALID_REQUEST, `Invalid Request: a batch may contain at most ${LIMITS.maxBatchToolCalls} tools/call requests; send this one separately`);
+      } else if (toolCall !== null && Date.now() - started >= LIMITS.batchTimeBudgetMs) {
+        r = rpcError(200, toolCall.id, RPC.INVALID_REQUEST, `Invalid Request: batch time budget of ${LIMITS.batchTimeBudgetMs} ms spent; tools/call not executed, send it separately`);
+      } else {
+        r = await handleMessage(ctx, item, era);
+      }
       if (r.status === 401) unauthorized = r.headers;
       if (r.body !== null && !Array.isArray(r.body)) out.push(r.body);
     }
