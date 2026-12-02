@@ -18,6 +18,8 @@ interface CatalogEntry {
   legitimateUses: string;
   agentRisk: string;
   controllerKey?: string;
+  /** Who controls a LATENT capability (not configured yet, but switchable at any time), e.g. the transfer hook authority. */
+  latentControllerKey?: string;
   /** Administrative capabilities whose BLOCK becomes REVIEW when the issuer context is established. */
   contextual?: boolean;
 }
@@ -30,7 +32,7 @@ const CATALOG: Readonly<Record<number, CatalogEntry>> = Object.freeze({
   9: { capability: 'NON_TRANSFERABLE', class: 'TRANSFER_RESTRICTION', effect: 'Tokens cannot be transferred after they are minted.', legitimateUses: 'Soulbound credentials, badges, memberships.', agentRisk: 'An acquired position could never be sold or moved.' },
   10: { capability: 'INTEREST_BEARING', class: 'ECONOMIC_TERMS', effect: 'Displayed amounts accrue interest at a configured rate; raw balances do not change.', legitimateUses: 'Yield-bearing representations.', agentRisk: 'Displayed and raw amounts differ; valuation needs care.' },
   12: { capability: 'PERMANENT_DELEGATE', class: 'ISSUER_ADMINISTRATION', controllerKey: 'delegate', contextual: true, effect: 'A permanent delegate can transfer or burn tokens from any holder account without the holder signing.', legitimateUses: 'Regulated stablecoins and tokenized real-world assets (court orders, sanctions compliance, recovery); expiring or subscription assets.', agentRisk: 'Holdings acquired by the agent could be moved or burned unilaterally.' },
-  14: { capability: 'TRANSFER_HOOK', class: 'TRANSFER_LOGIC', controllerKey: 'programId', contextual: true, effect: 'Every transfer invokes an external program chosen by the hook authority.', legitimateUses: 'Royalty enforcement, compliance checks, allow-lists.', agentRisk: 'Program logic can restrict or block later transfers, including selling.' },
+  14: { capability: 'TRANSFER_HOOK', class: 'TRANSFER_LOGIC', controllerKey: 'programId', latentControllerKey: 'authority', contextual: true, effect: 'Every transfer invokes an external program chosen by the hook authority; with no program set, the hook authority can install one at any time.', legitimateUses: 'Royalty enforcement, compliance checks, allow-lists.', agentRisk: 'Program logic can restrict or block later transfers, including selling.' },
   16: { capability: 'CONFIDENTIAL_TRANSFER_FEES', class: 'PRIVACY', effect: 'Transfer fees can be withheld confidentially.', legitimateUses: 'Fee collection for confidential tokens.', agentRisk: 'Fee amounts may not be observable.' },
   24: { capability: 'CONFIDENTIAL_MINT_BURN', class: 'PRIVACY', effect: 'Mint and burn amounts can be confidential.', legitimateUses: 'Privacy-preserving issuance.', agentRisk: 'Supply changes may not be observable.' },
   25: { capability: 'SCALED_UI_AMOUNT', class: 'ECONOMIC_TERMS', effect: 'Displayed amounts are scaled by a multiplier an authority can update.', legitimateUses: 'Stock splits, rebasing representations.', agentRisk: 'Displayed value can change without any transfer.' },
@@ -113,10 +115,12 @@ export function assessCapabilities(
         basis = `${verdict.message} ${ctxText}: a token whose controller can affect holder balances or transfers without an established issuer context is blocked under this policy. This is a policy decision, not an allegation of malicious behavior.`;
         extraIds.push(...issuer.factIds);
       }
-    } else if (cat.class === 'ISSUER_ADMINISTRATION' && verdict.disposition !== 'ALLOW') {
+    } else if ((cat.class === 'ISSUER_ADMINISTRATION' || verdict.latent) && verdict.disposition !== 'ALLOW') {
+      // A latent power (e.g. a hook authority with no program yet) is administrative too: REVIEW, never an allegation.
       administrative = true;
     }
-    caps.push({ capability: cat.capability, class: cat.class, active, controller: controllerOf(e, cat.controllerKey), effect: cat.effect, legitimateUses: cat.legitimateUses, agentRisk: cat.agentRisk, disposition, basis, factIds: [...mintFactIds, ...extraIds] });
+    const controller = verdict.latent ? controllerOf(e, cat.latentControllerKey) : controllerOf(e, cat.controllerKey);
+    caps.push({ capability: cat.capability, class: cat.class, active, controller, effect: cat.effect, legitimateUses: cat.legitimateUses, agentRisk: cat.agentRisk, disposition, basis, factIds: [...mintFactIds, ...extraIds] });
     if (code) reasons.push({ code, message: `${cat.capability.replace(/_/g, ' ').toLowerCase()}: ${basis}`, extraIds });
   }
 

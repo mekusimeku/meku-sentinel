@@ -60,6 +60,26 @@ describe('verifyReceiptInBrowser', () => {
     expect(rep.proceed).toBe(false);
   });
 
+  // Release review HOSTED-13: the cross-environment status lookup (a guaranteed 404, logged by browsers) is never sent.
+  it('never requests the status of another environment\'s receipt, and still refuses it with STATUS_UNAVAILABLE', async () => {
+    for (const [env, receiptEnv] of [['live', 'replay'], ['replay', 'live']] as const) {
+      const r = await allow(receiptEnv);
+      const urls: string[] = [];
+      const base = cfg(env, { keyset: keyset(env === 'live' ? w.live : w.replay, w.now), status: statusFor(r, w.now) });
+      const rep = await verifyReceiptInBrowser(r, { ...base, fetch: async (u, i) => { urls.push(String(u)); return base.fetch(u, i); } });
+      expect(urls).toEqual([base.keysetUrl]);
+      expect(rep.refusals).toContain('STATUS_UNAVAILABLE');
+      expect(rep.checks.find((c) => c.id === 'status')?.detail).toMatch(/^Not requested/);
+      expect(rep.proceed).toBe(false);
+    }
+    // a same-environment receipt still has its status looked up
+    const r = await allow('live');
+    const urls: string[] = [];
+    const base = cfg('live', { keyset: keyset(w.live, w.now), status: statusFor(r, w.now) });
+    expect((await verifyReceiptInBrowser(r, { ...base, fetch: async (u, i) => { urls.push(String(u)); return base.fetch(u, i); } })).proceed).toBe(true);
+    expect(urls).toContain(`/api/v1/receipts/${r.payload.receiptId}/status`);
+  });
+
   it('a replay consumer accepts the current replay receipt but refuses a superseded one', async () => {
     const r1 = await allow('replay', 1);
     const ok = await verifyReceiptInBrowser(r1, cfg('replay', { keyset: keyset(w.replay, w.now), status: statusFor(r1, w.now) }));

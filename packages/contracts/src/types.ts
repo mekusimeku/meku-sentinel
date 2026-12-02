@@ -407,7 +407,12 @@ export interface ProviderCallRecord {
   at: string;
   ms: number;
   httpStatus: number | null;
-  outcome: 'OK' | 'HTTP_ERROR' | 'TIMEOUT' | 'INVALID' | 'BUDGET_DENIED' | 'CIRCUIT_OPEN' | 'NETWORK_ERROR' | 'TOO_LARGE';
+  /**
+   * 'DISABLED' (additive, release review HOSTED-4): not attempted because the provider is switched off or not configured
+   * (e.g. no CoinGecko key, live provider calls disabled, kill switch, provider access ended). 'BUDGET_DENIED' is reserved
+   * for an exhausted minute/daily cap or an unavailable budget store.
+   */
+  outcome: 'OK' | 'HTTP_ERROR' | 'TIMEOUT' | 'INVALID' | 'BUDGET_DENIED' | 'CIRCUIT_OPEN' | 'DISABLED' | 'NETWORK_ERROR' | 'TOO_LARGE';
 }
 
 export interface Attribution {
@@ -452,8 +457,15 @@ export interface WatchState {
   createdAt: string;
   expiresAt: string;
   revision: number;
+  /** The subject's latest receipt, whatever its state (see currentReceiptState). */
   currentReceiptId: string | null;
+  /** Non-null only while the watch is ACTIVE and currentReceiptState is CURRENT: never a revoked, superseded or expired receipt's decision. */
   currentDecision: Decision | null;
+  /**
+   * Additive (release review CORRECTNESS-6): read-time state of currentReceiptId, same rule as GET /receipts/:id/status
+   * (null when the subject has no receipt yet). Always sent by this Worker.
+   */
+  currentReceiptState?: 'CURRENT' | 'SUPERSEDED' | 'REVOKED' | 'EXPIRED' | null;
   currentReceiptExpiresAt: string | null;
   lastCheckAt: string | null;
   nextCheckAt: string | null;

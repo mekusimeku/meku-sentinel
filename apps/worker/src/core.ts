@@ -9,7 +9,7 @@ import { Db } from './db';
 import { settings, type Env, type Settings } from './env';
 import { SqlBudget } from './budget';
 import { KeyRing } from './keys';
-import { Store, toWatchState, type WatchRow } from './store';
+import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
 import { authenticateToken, createSession, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
@@ -111,7 +111,7 @@ export class SentinelCore extends DurableObject<Env> {
     return null;
   }
 
-  private killSwitch(): boolean { return this.db.getMeta('kill_switch') === '1'; }
+  private killSwitch(): boolean { return this.db.getMeta(KILL_SWITCH_META) === '1'; }
 
   private conditions(): PolicyEvidence['conditions'] {
     const c: PolicyEvidence['conditions'] = [];
@@ -259,7 +259,9 @@ export class SentinelCore extends DurableObject<Env> {
     return this.call(environment, () => {
       const w = this.ownedWatch(p, id);
       const st = this.state(w);
-      return { watch: st, currentReceipt: st.currentReceiptId ? this.store!.signedReceipt(st.currentReceiptId) : null, events: this.store!.recentEvents(id, 25) };
+      // Only a CURRENT receipt of an ACTIVE watch is returned as currentReceipt (st.currentDecision is set exactly then); a
+      // revoked, superseded or expired one is named by currentReceiptId / currentReceiptState and the events, never returned.
+      return { watch: st, currentReceipt: st.currentDecision !== null && st.currentReceiptId ? this.store!.signedReceipt(st.currentReceiptId) : null, events: this.store!.recentEvents(id, 25) };
     });
   }
 
@@ -279,11 +281,10 @@ export class SentinelCore extends DurableObject<Env> {
       const n = this.db.run("UPDATE watches SET lifecycle = ?, stopped_at = ?, next_check_at = NULL WHERE id = ? AND lifecycle = 'ACTIVE'", lifecycle, now, w.id);
       if (n === 0) return;
       const rev = this.store!.subjectRevision(w.subject_key);
-      const s = this.db.first<{ current_receipt_id: string | null }>('SELECT current_receipt_id FROM subjects WHERE subject_key = ?', w.subject_key);
-      const rid = s?.current_receipt_id ?? null;
-      if (rid && this.db.run('UPDATE receipts SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL', now, type, rid) > 0) {
-        this.store!.appendEventInTx(w.id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason: type }, now);
-      }
+      // The subject's current receipt is shared by every watch (and interactive assessment) of this intent in this session:
+      // the other ACTIVE watches of the subject get RECEIPT_REVOKED too (with byWatchId), so none keeps reporting it.
+      const rid = this.store!.revokeSubjectInTx(w.subject_key, type, now, w.id, w.id);
+      if (rid) this.store!.appendEventInTx(w.id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason: type }, now);
       this.store!.appendEventInTx(w.id, type, rev, { at: toRfc3339(now) }, now);
     });
   }
@@ -352,16 +353,15 @@ export class SentinelCore extends DurableObject<Env> {
   // ---------- admin ----------
   async adminKillSwitch(environment: Environment, enabled: boolean): Promise<RpcResult<{ killSwitch: boolean; revoked: number }>> {
     return this.call(environment, async () => {
-      this.db.setMeta('kill_switch', enabled ? '1' : '0');
-      let revoked = 0;
-      if (enabled) {
-        const active = this.db.all<WatchRow & Record<string, SqlStorageValue>>("SELECT * FROM watches WHERE lifecycle = 'ACTIVE'") as unknown as WatchRow[];
-        for (const w of active) {
-          const rid = this.store!.revokeCurrent(w.subject_key, 'KILL_SWITCH', Date.now());
-          if (rid) { revoked++; this.store!.appendEvent(w.id, 'RECEIPT_REVOKED', this.store!.subjectRevision(w.subject_key), { receiptId: rid, reason: 'KILL_SWITCH' }, Date.now()); }
-        }
-        this.stream?.close('kill switch');
-      }
+      // One transaction: the switch and the sweep. The sweep revokes EVERY current, unexpired ALLOW receipt (interactive ones
+      // included) plus every ACTIVE watch's current receipt; Store.commit refuses any ALLOW while the switch is on, so an
+      // assessment already in flight cannot add one afterwards (release review CORRECTNESS-1).
+      const now = Date.now();
+      const revoked = this.db.tx(() => {
+        this.db.setMeta(KILL_SWITCH_META, enabled ? '1' : '0');
+        return enabled ? this.store!.killSwitchSweepInTx(now) : 0;
+      });
+      if (enabled) this.stream?.close('kill switch');
       await this.kick();
       return { killSwitch: enabled, revoked };
     });

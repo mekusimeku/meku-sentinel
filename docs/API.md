@@ -25,12 +25,36 @@ same requestId + same normalized intent -> 200 with the stored assessment (`idem
 -> 201 `{ assessment: Assessment }`. Data gaps are returned as REVIEW assessments (not errors). 503 only when no safe envelope can be produced
 (e.g. kill switch, budget exhausted before any evidence).
 `GET /api/v1/assessments/:assessmentId` (auth, owner only; others get 404) -> `{ assessment }`.
+`assessment.providerCalls[].outcome` names the real cause of a call that was not made: `DISABLED` (provider switched off or not
+configured: no CoinGecko key, live calls disabled, kill switch, access ended), `CIRCUIT_OPEN`, or `BUDGET_DENIED` (minute/daily
+cap exhausted). The jsonParsed supply cross-check is recorded as `RPC getAccountInfo(jsonParsed) [host]`.
+Subject ordering: the session's assessments and watches of one intent share a subject (`subject.revision`). Its current decision is
+ordered by evidence time, not commit time: an assessment whose evidence is older than the current decision's (e.g. it awaited the
+model while a watch re-check committed) collects the mandatory evidence again before signing (the AI trace note says so) instead of
+superseding newer evidence; a second such race in one request gives `409 CONFLICT` (retryable).
+Kill switch (Admin below; response `{ live: { killSwitch, revoked } }`, live environment only): turning it on revokes, in the same
+transaction, **every** current unexpired ALLOW receipt (interactive assessments included, not only watch receipts) and every active
+watch's current receipt (`revokedReason: KILL_SWITCH`, `RECEIPT_REVOKED` on the watches). While it is on no ALLOW can be committed: an
+assessment already in flight re-reads the conditions before signing and the commit itself refuses an ALLOW, so it signs REVIEW (release
+review CORRECTNESS-1). Receipts revoked by it stay revoked when it is turned off.
 
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
 Limits: per session 2 active, global 10 active. Rechecks: every 30 s (dedup per mint), CoinGecko WebSocket price updates trigger an
 earlier recheck (debounced per mint), and expiry is enforced logically at read time.
 `GET /api/v1/watches/:watchId` (auth, owner) -> `{ watch, currentReceipt: SignedReceipt | null, events: WatchEvent[] (last 25) }`
+A watch reports its subject's latest receipt: `watch.currentReceiptId` names it whatever its state, `watch.currentReceiptState`
+(`CURRENT | SUPERSEDED | REVOKED | EXPIRED | null`, same rule as the receipt status route) gives its read-time state, and
+`watch.currentDecision` / `currentReceipt` are non-null only while the watch is `ACTIVE` and that receipt is `CURRENT`. A receipt revoked
+by the kill switch, an adverse re-check or a stop, or one that expired (e.g. while re-checks fail), is never presented as current.
+Any commit on the subject (this watch's re-check, an interactive assessment of the same intent, another watch of it) becomes the watch's
+current receipt and is announced on every ACTIVE watch of the subject: `ASSESSMENT_ISSUED`, then `DECISION_CHANGED` or `NO_CHANGE`,
+then `RECEIPT_REVOKED` / `RECEIPT_SUPERSEDED` for the previous receipt; the first two carry `origin: THIS_WATCH | OTHER_WATCH | INTERACTIVE`
+(only `THIS_WATCH` advances `checks`). Stopping a watch revokes the subject's current receipt; the subject's other active watches get
+`RECEIPT_REVOKED` with `byWatchId`.
+`DECISION_CHANGED` data: `{ from, to, reasons, direction: STRICTER | LESS_STRICT, basis: EVIDENCE_CHANGED | EVIDENCE_UNAVAILABLE, note, origin }`.
+`basis: EVIDENCE_UNAVAILABLE` means the new decision is a REVIEW with incomplete coverage: e.g. a BLOCK followed by such a REVIEW
+was **not re-verified** (the note says so); it is not a clearance, and REVIEW still bars autonomous action.
 `DELETE /api/v1/watches/:watchId` (auth, owner) -> 200 `{ watch }`; stops monitoring, revokes the current receipt, idempotent.
 `GET /api/v1/watches/:watchId/events` (auth, owner) -> `text/event-stream`. Each event: `id: <seq>`, `event: <WatchEventType>`, `data: <WatchEvent JSON>`.
 Resume with `Last-Event-ID` header (or `?after=<seq>`). Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the

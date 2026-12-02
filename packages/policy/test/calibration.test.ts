@@ -64,6 +64,24 @@ describe('C2: CoinGecko holders as alternative concentration source', () => {
     ];
     for (const h of bad) expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: h }).decision, JSON.stringify(h)).toBe('REVIEW');
   });
+  // Release review CORRECTNESS-5: holder data that fills the required slot bounds the receipt like every other required field.
+  it('an ALLOW resting on holder data expires no later than that data reaches its maximum age (boundary)', () => {
+    const e = { ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('40', 86_390) };
+    const r = codes(e);
+    expect(r.decision).toBe('ALLOW');
+    expect(r.reasons.map((x) => x.code)).toContain('CONCENTRATION_FROM_HOLDERS');
+    expect(r.expiresAt).toBe(iso(NOW + 10_000)); // 86,400 s max age - 86,390 s old = 10 s, earlier than the 30 s TTL
+    // Inside the window it still holds; at the deadline the same evidence no longer supports ALLOW.
+    expect(evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, NOW + 9_999).decision).toBe('ALLOW');
+    const atDeadline = evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, NOW + 10_000);
+    expect(atDeadline.decision).toBe('REVIEW');
+    expect(atDeadline.reasons.map((x) => x.code)).toContain('RECEIPT_WINDOW_CLOSED');
+    expect(evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, NOW + 10_001).decision).toBe('REVIEW');
+    // Fresh holder data leaves the usual TTL in place.
+    expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('40', 600) }).expiresAt).toBe(iso(NOW + 30_000));
+    // Every re-evaluation inside an issued window gives the same decision (receipt never outlives its evidence).
+    for (let t = NOW; t < Date.parse(r.expiresAt); t += 1_000) expect(evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, t).decision).toBe('ALLOW');
+  });
 });
 
 describe('eligible counterpart assets', () => {

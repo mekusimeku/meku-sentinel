@@ -2,8 +2,44 @@ import type { Assessment, Decision, Environment, NormalizedIntent, ReceiptStatus
 import type { Db } from './db';
 
 export const EVENTS_RETAINED_PER_WATCH = 500;
+/** Durable Object meta key of the operator kill switch ('1' = on). Read by the commit guard and SentinelCore. */
+export const KILL_SWITCH_META = 'kill_switch';
 
 export interface PendingEvent { type: WatchEventType; data: WatchEvent['data'] }
+
+const RANK: Record<Decision, number> = { ALLOW: 0, REVIEW: 1, BLOCK: 2 };
+
+export type ReceiptState = ReceiptStatus['state'];
+
+/** Read-time state of a stored receipt (same rule as GET /receipts/:id/status). */
+export function receiptStateAt(r: { revision: number; expires_at: number; revoked_at: number | null; superseded_by: string | null }, currentRevision: number, now: number): ReceiptState {
+  return r.revoked_at ? 'REVOKED' : r.superseded_by || currentRevision !== r.revision ? 'SUPERSEDED' : now >= r.expires_at ? 'EXPIRED' : 'CURRENT';
+}
+
+/**
+ * DECISION_CHANGED payload. `direction` says whether the new decision is stricter; `basis` says whether it follows from
+ * evidence that was observed (EVIDENCE_CHANGED) or from required evidence that was unavailable at this check
+ * (EVIDENCE_UNAVAILABLE: a REVIEW with incomplete coverage). A BLOCK followed by such a REVIEW is not a clearance: the
+ * BLOCK finding was not re-verified, and REVIEW still bars autonomous action (release review HOSTED-3).
+ */
+export function decisionChangedData(from: Decision, a: Assessment): WatchEvent['data'] {
+  const to = a.decision;
+  const stricter = RANK[to] > RANK[from];
+  const unavailable = to === 'REVIEW' && a.coverage.valid < a.coverage.required;
+  const note = unavailable
+    ? stricter
+      ? `Required evidence was unavailable at this check, so ${from} could not be re-confirmed; the decision is ${to}.`
+      : `Required evidence was unavailable at this check, so the earlier ${from} was not re-verified. This is not a clearance: ${to} still bars autonomous action.`
+    : stricter
+      ? `New evidence produced ${to}.`
+      : to === 'ALLOW'
+        ? `Evidence at this check satisfies the policy: a new short-lived, revocable ALLOW for this instant.`
+        : `Evidence at this check no longer produces ${from}; ${to} still bars autonomous action.`;
+  return {
+    from, to, reasons: a.reasons.filter((r) => r.severity !== 'INFO').map((r) => r.code).join(','),
+    direction: stricter ? 'STRICTER' : 'LESS_STRICT', basis: unavailable ? 'EVIDENCE_UNAVAILABLE' : 'EVIDENCE_CHANGED', note,
+  };
+}
 
 export interface CommitInput {
   subjectKey: string;
@@ -15,9 +51,24 @@ export interface CommitInput {
   watchId: string | null;
   nextCheckAt: number | null;
   extraEvents?: PendingEvent[];
+  /**
+   * Additive (release review CORRECTNESS-3): when the evidence behind this decision was collected (epoch ms; the collection
+   * start of its bundle). The subject's current decision is ordered by evidence time, not commit time: a candidate whose
+   * evidence is older than the current decision's is refused (STALE_EVIDENCE) and never becomes current. The engine always
+   * sends it; a caller that omits it gets no ordering check and leaves the subject's recorded evidence time unchanged.
+   */
+  evidenceAt?: number;
 }
 
-export type CommitResult = { ok: true; previousReceiptId: string | null; previousState: 'SUPERSEDED' | 'REVOKED' | null } | { ok: false; currentRevision: number };
+/**
+ * A lost revision CAS keeps its original shape `{ ok: false, currentRevision }`; the additive refusals carry `reason`:
+ * STALE_EVIDENCE (older evidence than the current decision) and KILL_SWITCH (an ALLOW while the switch is on).
+ */
+export type CommitRefusal = 'STALE_EVIDENCE' | 'KILL_SWITCH';
+export type CommitResult = { ok: true; previousReceiptId: string | null; previousState: 'SUPERSEDED' | 'REVOKED' | null } | { ok: false; currentRevision: number; reason?: CommitRefusal };
+
+/** The subject's revision and the evidence time of its current decision (null: unknown, e.g. a row from before the column). */
+export interface SubjectHead { revision: number; evidenceAt: number | null }
 
 export class Store {
   constructor(private readonly db: Db, private readonly environment: Environment) {}
@@ -27,15 +78,41 @@ export class Store {
     return r ? r.revision : 0;
   }
 
-  /** Atomic: receipt + subject pointer + supersede/revoke previous + assessment + outbox events. Old revisions can never overwrite new ones. */
+  subjectHead(subjectKey: string): SubjectHead {
+    const r = this.db.first<{ revision: number; evidence_at: number | null }>('SELECT revision, evidence_at FROM subjects WHERE subject_key = ?', subjectKey);
+    return r ? { revision: r.revision, evidenceAt: typeof r.evidence_at === 'number' ? r.evidence_at : null } : { revision: 0, evidenceAt: null };
+  }
+
+  killSwitchOn(): boolean {
+    return this.db.getMeta(KILL_SWITCH_META) === '1';
+  }
+
+  /** Watches that report this subject's current receipt (ACTIVE and not logically expired), oldest first. */
+  activeWatchIds(subjectKey: string, now: number): string[] {
+    return this.db.all<{ id: string }>("SELECT id FROM watches WHERE subject_key = ? AND lifecycle = 'ACTIVE' AND expires_at > ? ORDER BY created_at ASC, id ASC", subjectKey, now).map((r) => r.id);
+  }
+
+  /**
+   * Atomic: receipt + subject pointer + supersede/revoke previous + assessment + outbox events. Old revisions can never
+   * overwrite new ones, a decision built from older evidence than the current one never becomes current, and no ALLOW is
+   * committed while the kill switch is on. Every ACTIVE watch of the subject is told about the change.
+   */
   commit(input: CommitInput, now: number): CommitResult {
     const p = input.receipt.payload;
     if (p.revision !== input.expectedRevision + 1) throw new Error('revision invariant violated');
     return this.db.tx((): CommitResult => {
-      const subj = this.db.first<{ revision: number; current_receipt_id: string | null }>(
-        'SELECT revision, current_receipt_id FROM subjects WHERE subject_key = ?', input.subjectKey);
+      const subj = this.db.first<{ revision: number; current_receipt_id: string | null; evidence_at: number | null }>(
+        'SELECT revision, current_receipt_id, evidence_at FROM subjects WHERE subject_key = ?', input.subjectKey);
       const currentRev = subj ? subj.revision : 0;
       if (currentRev !== input.expectedRevision) return { ok: false, currentRevision: currentRev };
+      // Evidence order, not commit order: an assessment that collected its evidence before the current decision's
+      // evidence (e.g. an interactive assessment that awaited the model while a watch re-check committed) must not
+      // supersede it. The engine re-collects and tries again.
+      const evidenceAt = typeof input.evidenceAt === 'number' && Number.isFinite(input.evidenceAt) ? input.evidenceAt : null;
+      if (subj && typeof subj.evidence_at === 'number' && evidenceAt !== null && evidenceAt < subj.evidence_at) return { ok: false, reason: 'STALE_EVIDENCE', currentRevision: currentRev };
+      // The kill switch is re-checked in the same transaction as the write: an assessment that was already in flight when
+      // the operator turned it on can never commit an ALLOW (release review CORRECTNESS-1).
+      if (p.decision === 'ALLOW' && this.killSwitchOn()) return { ok: false, reason: 'KILL_SWITCH', currentRevision: currentRev };
       this.db.run(
         `INSERT INTO receipts (id, subject_key, revision, decision, issued_at, expires_at, policy_hash, payload, signature)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -62,23 +139,31 @@ export class Store {
         }
       }
       this.db.run(
-        `INSERT INTO subjects (subject_key, principal, intent_hash, revision, current_receipt_id) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(subject_key) DO UPDATE SET revision = excluded.revision, current_receipt_id = excluded.current_receipt_id`,
-        input.subjectKey, input.principal, input.intentHash, p.revision, p.receiptId,
+        `INSERT INTO subjects (subject_key, principal, intent_hash, revision, current_receipt_id, evidence_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(subject_key) DO UPDATE SET revision = excluded.revision, current_receipt_id = excluded.current_receipt_id,
+           evidence_at = COALESCE(excluded.evidence_at, subjects.evidence_at)`,
+        input.subjectKey, input.principal, input.intentHash, p.revision, p.receiptId, evidenceAt,
       );
       this.db.run(
         'INSERT INTO assessments (id, principal, created_at, subject_key, revision, decision, watch_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         input.assessment.assessmentId, input.principal, now, input.subjectKey, p.revision, p.decision, input.watchId, JSON.stringify(input.assessment),
       );
-      if (input.watchId) {
-        const evs: PendingEvent[] = [...(input.extraEvents ?? [])];
-        evs.push({ type: 'ASSESSMENT_ISSUED', data: { assessmentId: input.assessment.assessmentId, receiptId: p.receiptId, decision: p.decision, expiresAt: p.expiresAt, coverage: `${input.assessment.coverage.valid}/${input.assessment.coverage.required}` } });
+      // A watch reports its subject's current receipt, so a commit from ANY origin (this watch's re-check, an interactive
+      // assessment of the same intent, another watch on it) is announced on every active watch of the subject.
+      const targets = this.activeWatchIds(input.subjectKey, now);
+      if (input.watchId && !targets.includes(input.watchId)) targets.unshift(input.watchId);
+      const codes = input.assessment.reasons.filter((r) => r.severity !== 'INFO').map((r) => r.code).join(',');
+      for (const wid of targets) {
+        const own = wid === input.watchId;
+        const origin = own ? 'THIS_WATCH' : input.watchId ? 'OTHER_WATCH' : 'INTERACTIVE';
+        const evs: PendingEvent[] = own ? [...(input.extraEvents ?? [])] : [];
+        evs.push({ type: 'ASSESSMENT_ISSUED', data: { assessmentId: input.assessment.assessmentId, receiptId: p.receiptId, decision: p.decision, expiresAt: p.expiresAt, coverage: `${input.assessment.coverage.valid}/${input.assessment.coverage.required}`, origin } });
         evs.push(prevDecision !== null && prevDecision !== p.decision
-          ? { type: 'DECISION_CHANGED', data: { from: prevDecision, to: p.decision, reasons: input.assessment.reasons.filter((r) => r.severity !== 'INFO').map((r) => r.code).join(',') } }
-          : { type: 'NO_CHANGE', data: { decision: p.decision, reasons: input.assessment.reasons.filter((r) => r.severity !== 'INFO').map((r) => r.code).join(',') } });
+          ? { type: 'DECISION_CHANGED', data: { ...decisionChangedData(prevDecision, input.assessment), origin } }
+          : { type: 'NO_CHANGE', data: { decision: p.decision, reasons: codes, origin } });
         if (prevId && previousState) evs.push({ type: previousState === 'REVOKED' ? 'RECEIPT_REVOKED' : 'RECEIPT_SUPERSEDED', data: { receiptId: prevId, by: p.receiptId, reason: previousState === 'REVOKED' ? 'ADVERSE_RECHECK' : 'NEWER_REVISION' } });
-        for (const e of evs) this.appendEventInTx(input.watchId, e.type, p.revision, e.data, now);
-        this.db.run('UPDATE watches SET last_check_at = ?, checks = checks + 1, next_check_at = ? WHERE id = ?', now, input.nextCheckAt, input.watchId);
+        for (const e of evs) this.appendEventInTx(wid, e.type, p.revision, e.data, now);
+        if (own) this.db.run('UPDATE watches SET last_check_at = ?, checks = checks + 1, next_check_at = ? WHERE id = ?', now, input.nextCheckAt, input.watchId);
       }
       return { ok: true, previousReceiptId: prevId, previousState };
     });
@@ -106,12 +191,40 @@ export class Store {
     });
   }
 
+  /**
+   * In-transaction: revoke the subject's current receipt (if not yet revoked) and append RECEIPT_REVOKED to every ACTIVE
+   * watch of the subject except `exceptWatchId` (whose caller reports it itself). Returns the revoked receipt id or null.
+   */
+  revokeSubjectInTx(subjectKey: string, reason: string, now: number, exceptWatchId: string | null, byWatchId: string | null = null): string | null {
+    const s = this.db.first<{ revision: number; current_receipt_id: string | null }>('SELECT revision, current_receipt_id FROM subjects WHERE subject_key = ?', subjectKey);
+    const id = s?.current_receipt_id ?? null;
+    if (!s || !id) return null;
+    if (this.db.run('UPDATE receipts SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL', now, reason, id) === 0) return null;
+    for (const wid of this.activeWatchIds(subjectKey, now)) {
+      if (wid !== exceptWatchId) this.appendEventInTx(wid, 'RECEIPT_REVOKED', s.revision, byWatchId ? { receiptId: id, reason, byWatchId } : { receiptId: id, reason }, now);
+    }
+    return id;
+  }
+
+  /**
+   * Kill-switch sweep, in the caller's transaction: revoke EVERY current, unexpired live ALLOW receipt (interactive ones
+   * included) and the current receipt of every ACTIVE watch, announcing each on the subject's active watches.
+   */
+  killSwitchSweepInTx(now: number): number {
+    const rows = this.db.all<{ subject_key: string }>(
+      `SELECT s.subject_key AS subject_key FROM subjects s JOIN receipts r ON r.id = s.current_receipt_id
+       WHERE r.revoked_at IS NULL AND ((r.decision = 'ALLOW' AND r.expires_at > ?) OR s.subject_key IN (SELECT subject_key FROM watches WHERE lifecycle = 'ACTIVE'))`, now);
+    let n = 0;
+    for (const r of rows) if (this.revokeSubjectInTx(r.subject_key, 'KILL_SWITCH', now, null)) n++;
+    return n;
+  }
+
   receiptStatus(receiptId: string, now: number, currentPolicyHash: string): ReceiptStatus | null {
     const r = this.db.first<{ subject_key: string; revision: number; decision: Decision; issued_at: number; expires_at: number; policy_hash: string; revoked_at: number | null; revoked_reason: string | null; superseded_by: string | null }>(
       'SELECT subject_key, revision, decision, issued_at, expires_at, policy_hash, revoked_at, revoked_reason, superseded_by FROM receipts WHERE id = ?', receiptId);
     if (!r) return null;
     const currentRevision = this.subjectRevision(r.subject_key);
-    const state = r.revoked_at ? 'REVOKED' : r.superseded_by || currentRevision !== r.revision ? 'SUPERSEDED' : now >= r.expires_at ? 'EXPIRED' : 'CURRENT';
+    const state = receiptStateAt(r, currentRevision, now);
     return {
       receiptId, environment: this.environment, state, decision: r.decision, revision: r.revision, currentRevision,
       issuedAt: new Date(r.issued_at).toISOString(), expiresAt: new Date(r.expires_at).toISOString(), checkedAt: new Date(now).toISOString(),
@@ -161,17 +274,28 @@ export interface WatchRow {
   checks: number; stopped_at: number | null; replay_state: string | null;
 }
 
+/**
+ * Watch state at read time. A watch reports its subject's latest receipt: `currentReceiptId` names it whatever its state,
+ * `currentReceiptState` is its read-time status (same rule as the receipt status route), and `currentDecision` is set only
+ * while the watch is ACTIVE and that receipt is CURRENT. A revoked (kill switch, stop), superseded or expired receipt is
+ * never presented as the current decision (release review CORRECTNESS-6).
+ */
 export function toWatchState(w: WatchRow, environment: Environment, store: Store, db: Db, stream: StreamStatus, now: number): WatchState {
   const subj = db.first<{ revision: number; current_receipt_id: string | null }>('SELECT revision, current_receipt_id FROM subjects WHERE subject_key = ?', w.subject_key);
   const rid = subj?.current_receipt_id ?? null;
-  const rec = rid ? db.first<{ decision: Decision; expires_at: number }>('SELECT decision, expires_at FROM receipts WHERE id = ?', rid) : null;
+  const rec = rid
+    ? db.first<{ decision: Decision; revision: number; expires_at: number; revoked_at: number | null; superseded_by: string | null }>('SELECT decision, revision, expires_at, revoked_at, superseded_by FROM receipts WHERE id = ?', rid)
+    : null;
   const last = db.first<{ s: number | null }>('SELECT MAX(seq) AS s FROM events WHERE watch_id = ?', w.id);
   const lifecycle = w.lifecycle === 'ACTIVE' && now >= w.expires_at ? 'EXPIRED' : w.lifecycle;
+  const recState = rec ? receiptStateAt(rec, subj?.revision ?? 0, now) : null;
+  const current = rec !== null && lifecycle === 'ACTIVE' && recState === 'CURRENT';
   return {
     watchId: w.id, environment, intent: JSON.parse(w.intent) as NormalizedIntent, intentHash: w.intent_hash, lifecycle,
     degraded: w.degraded === 1, degradedReasons: JSON.parse(w.degraded_reasons) as string[],
     createdAt: new Date(w.created_at).toISOString(), expiresAt: new Date(w.expires_at).toISOString(),
-    revision: subj?.revision ?? 0, currentReceiptId: rid, currentDecision: rec?.decision ?? null,
+    revision: subj?.revision ?? 0, currentReceiptId: rid, currentDecision: current ? rec.decision : null,
+    currentReceiptState: recState,
     currentReceiptExpiresAt: rec ? new Date(rec.expires_at).toISOString() : null,
     lastCheckAt: w.last_check_at ? new Date(w.last_check_at).toISOString() : null,
     nextCheckAt: lifecycle === 'ACTIVE' && w.next_check_at ? new Date(w.next_check_at).toISOString() : null,

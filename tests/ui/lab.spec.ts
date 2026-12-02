@@ -13,6 +13,9 @@ test.afterAll(async () => server.close());
 
 test('REPLAY banner, baseline, injected change, superseded receipt and refusing consumers', async ({ page }) => {
   const problems = await watchPage(page);
+  // The shared harness tolerates 'Failed to load resource'; the Lab demo flow must not log even that (release review HOSTED-13).
+  const resourceErrors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') resourceErrors.push(m.text()); });
   const base = await makeAssessment(w, { decision: 'ALLOW', env: 'replay', revision: 1 });
   const after = await makeAssessment(w, { decision: 'BLOCK', env: 'replay', revision: 2 });
   const watch = watchFor(w, base);
@@ -58,10 +61,14 @@ test('REPLAY banner, baseline, injected change, superseded receipt and refusing 
   await expect(fresh.locator('.refusals')).toHaveText(/NOT_ALLOW/);
   expect(log.some((r) => r.path === '/replay/.well-known/sentinel-keys.json')).toBe(true);
   expect(log.some((r) => r.path === '/.well-known/sentinel-keys.json')).toBe(true);
+  // the live consumer refuses the replay receipt without asking the live status route about it (a guaranteed 404)
+  expect(log.some((r) => r.path.startsWith('/api/v1/receipts/'))).toBe(false);
+  await expect(live.locator('.check').filter({ hasText: 'Status is CURRENT' })).toContainText('Not requested');
   await page.screenshot({ path: `${SHOTS}lab-1280.png`, fullPage: true });
 
   await page.getByRole('button', { name: 'End replay' }).click();
   await expect(page.locator('.status-line')).toContainText('Replay ended');
   await expect(page.getByText('Revocation is only as fast as consumers check status', { exact: false })).toBeVisible();
   expect(problems).toEqual([]);
+  expect(resourceErrors).toEqual([]);
 });

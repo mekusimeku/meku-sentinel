@@ -86,12 +86,17 @@ function aiProvider(ctx: EngineContext, priority: 'interactive' | 'background'):
  * Fuse a fresher CoinGecko WebSocket observation of the SAME selected pool into the primary price (provider timestamped).
  * Only a pool that evidence collection accepted for price evidence (bundle.pools: eligible counterpart, traded in the last
  * hour) can be refreshed: an inactive or zero-reserve pool reported for its reserve only never receives a price this way.
+ * The stream only REFRESHES a primary price that REST collection already accepted (status OK, same pool, timestamped): a
+ * price that collection marked INVALID (integrity failure), ERROR or MISSING (e.g. every recent trade anomalous) is never
+ * replaced, so it stays REVIEW (release review CORRECTNESS-2). The observation is still recorded as a fact.
  */
 export async function applyStreamObservation(bundle: EvidenceBundle, obs: StreamObservation | null, now: number): Promise<void> {
   if (!obs) return;
   const ev = bundle.evidence;
   const selected = ev.pool.status === 'OK' ? ev.pool.value?.address ?? null : null;
   const pool = selected !== null && bundle.pools.some((p) => p.address === selected) ? selected : null;
+  const rest = ev.pricePrimary;
+  const restObserved = rest.status === 'OK' && rest.value !== null && rest.value.pool === pool && typeof rest.observedAt === 'string' ? Date.parse(rest.observedAt) : NaN;
   const fact = await finalizeFact({
     id: 'ev:market.price_stream', source: 'CG_WS', route: 'WS OnchainSimpleTokenPrice (G1)', chain: 'solana', mint: bundle.mint, pool: obs.pool,
     metric: 'market.price_usd_stream', value: { type: 'decimal', value: obs.price }, unit: 'USD_PER_TOKEN',
@@ -100,8 +105,7 @@ export async function applyStreamObservation(bundle: EvidenceBundle, obs: Stream
     limitations: ['Top-pool price as streamed by CoinGecko; t = provider last_updated_at (seconds resolution).'],
   });
   bundle.facts.push(fact);
-  const primaryObserved = ev.pricePrimary.observedAt ? Date.parse(ev.pricePrimary.observedAt) : 0;
-  if (pool && obs.pool === pool && obs.observedAtMs > primaryObserved && obs.observedAtMs <= now + 5_000) {
+  if (pool && obs.pool === pool && Number.isFinite(restObserved) && obs.observedAtMs > restObserved && obs.observedAtMs <= now + 5_000) {
     ev.pricePrimary = {
       status: 'OK',
       value: { priceUsd: obs.price, pool, tradeTx: null },
@@ -113,6 +117,47 @@ export async function applyStreamObservation(bundle: EvidenceBundle, obs: Stream
   }
 }
 
+interface Collected {
+  bundle: EvidenceBundle;
+  /** Collection start of this bundle (a re-check served from the per-tick cache inherits the cached bundle's time). */
+  evidenceAt: number;
+  ms: number;
+}
+
+/** 1. COLLECT: mandatory evidence (replay uses labeled synthetic fixtures and never calls providers). */
+async function collect(ctx: EngineContext, intent: NormalizedIntent, opts: AssessOptions, useCache: boolean): Promise<Collected> {
+  const start = ctx.clock.now();
+  let evidenceAt = start;
+  let bundle: EvidenceBundle;
+  if (ctx.environment === 'replay') {
+    if (!opts.replay) throw new ApiError('INVALID_REQUEST', 'replay assessments require a scenario');
+    bundle = await buildSyntheticBundle(intent.mint, opts.replay, start);
+  } else {
+    const cached = useCache ? opts.bundleCache?.get(intent.mint) : undefined;
+    if (cached && start - cached.at < 10_000) {
+      bundle = structuredClone(cached.bundle);
+      bundle.calls = [];
+      evidenceAt = cached.at;
+    } else {
+      bundle = await collectMandatoryEvidence(evidenceDeps(ctx, opts.priority), intent.mint, DEMO_CONSERVATIVE_V1);
+      opts.bundleCache?.set(intent.mint, { at: start, bundle: structuredClone(bundle) });
+    }
+    await applyStreamObservation(bundle, ctx.streamObservation(intent.mint), ctx.clock.now());
+  }
+  bundle.evidence.conditions = ctx.conditions();
+  return { bundle, evidenceAt, ms: ctx.clock.now() - start };
+}
+
+/** Deterministic evaluation of a bundle plus (downgrade-only) findings; findings may never upgrade the decision. */
+function evaluateWithFindings(intent: NormalizedIntent, evidence: PolicyEvidence, base: PolicyEvidence, now: number): PolicyResult {
+  const provisional = evaluatePolicy(intent, base, DEMO_CONSERVATIVE_V1, now);
+  const result = evaluatePolicy(intent, evidence, DEMO_CONSERVATIVE_V1, now);
+  return RANK[result.decision] < RANK[provisional.decision] ? provisional : result;
+}
+
+/** Signing attempts: revision conflicts, one evidence re-collection and kill-switch refusals each use one. */
+const SIGN_ATTEMPTS = 6;
+
 export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent, opts: AssessOptions): Promise<Assessment> {
   const t0 = ctx.clock.now();
   const policy = DEMO_CONSERVATIVE_V1;
@@ -121,24 +166,10 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
   const subjectKey = subjectKeyFor(opts.principal, intentHash);
   const priority = opts.priority;
 
-  // 1. COLLECT (mandatory evidence; replay uses labeled synthetic fixtures and never calls providers)
-  let bundle: EvidenceBundle;
-  if (ctx.environment === 'replay') {
-    if (!opts.replay) throw new ApiError('INVALID_REQUEST', 'replay assessments require a scenario');
-    bundle = await buildSyntheticBundle(intent.mint, opts.replay, t0);
-  } else {
-    const cached = opts.bundleCache?.get(intent.mint);
-    if (cached && t0 - cached.at < 10_000) {
-      bundle = structuredClone(cached.bundle);
-      bundle.calls = [];
-    } else {
-      bundle = await collectMandatoryEvidence(evidenceDeps(ctx, priority), intent.mint, policy);
-      opts.bundleCache?.set(intent.mint, { at: t0, bundle: structuredClone(bundle) });
-    }
-    await applyStreamObservation(bundle, ctx.streamObservation(intent.mint), ctx.clock.now());
-  }
-  bundle.evidence.conditions = ctx.conditions();
-  const tCollect = ctx.clock.now();
+  // 1. COLLECT
+  let col = await collect(ctx, intent, opts, true);
+  let collectMs = col.ms;
+  const bundle = col.bundle;
 
   // 2. PROVISIONAL deterministic evaluation (AI never decides)
   const provisional = evaluatePolicy(intent, bundle.evidence, policy, ctx.clock.now());
@@ -151,9 +182,9 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
     ? { specs: () => (ctx.settings.hasCoingeckoKey ? OPTIONAL_TOOLS : []), run: (tool, args) => runOptionalTool(evidenceDeps(ctx, priority), bundle, tool, args) }
     : { specs: () => [], run: async () => { throw new Error('tools disabled in replay'); } };
   const planned = await runPlanner(provider, tools, { intent, bundle, provisional, maxToolCalls: 6, maxRounds: 2, deadlineMs, clock: ctx.clock });
-  const facts: NormalizedFact[] = [...bundle.facts, ...planned.facts];
-  const calls: ProviderCallRecord[] = [...bundle.calls, ...planned.calls];
-  const evidence: PolicyEvidence = { ...bundle.evidence, findings: [...bundle.evidence.findings, ...planned.findings] };
+  let facts: NormalizedFact[] = [...bundle.facts, ...planned.facts];
+  let calls: ProviderCallRecord[] = [...bundle.calls, ...planned.calls];
+  let evidence: PolicyEvidence = { ...bundle.evidence, findings: [...bundle.evidence.findings, ...planned.findings] };
 
   // 4. EVALUATE with findings; enforce never-upgrade
   let result: PolicyResult = evaluatePolicy(intent, evidence, policy, ctx.clock.now());
@@ -165,18 +196,49 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
   const aiMs = ctx.clock.now() - aiStart;
 
   // 6. ISSUE: re-evaluate at signing time so evidence that aged during AI calls can never yield a stale ALLOW
-  const digest = await evidenceDigest(facts);
+  let digest = await evidenceDigest(facts);
   const key = await ctx.keys.signingKey(ctx.clock.now());
-  for (let attempt = 0; attempt < 4; attempt++) {
+  let recollected = false;
+  for (let attempt = 0; attempt < SIGN_ATTEMPTS; attempt++) {
+    // Global conditions (kill switch, provider access) are re-read for every signing attempt: the operator may have turned
+    // the kill switch on while this assessment awaited the model (release review CORRECTNESS-1). Store.commit re-checks it
+    // atomically with the write.
+    evidence = { ...evidence, conditions: ctx.conditions() };
+    // Evidence order (release review CORRECTNESS-3): when the subject's current decision was built from evidence newer
+    // than ours (e.g. a watch re-check committed while this assessment awaited the model), collect the mandatory evidence
+    // again (once) instead of superseding it with older data. Model findings stay (they can only make it stricter); model
+    // sentences stay only if the decision is unchanged.
+    const head = ctx.store.subjectHead(subjectKey);
+    if (head.evidenceAt !== null && col.evidenceAt < head.evidenceAt) {
+      if (recollected) break;
+      recollected = true;
+      col = await collect(ctx, intent, opts, false);
+      collectMs += col.ms;
+      facts = [...col.bundle.facts, ...planned.facts];
+      calls = [...calls, ...col.bundle.calls];
+      evidence = { ...col.bundle.evidence, findings: [...col.bundle.evidence.findings, ...planned.findings] };
+      const fresh = evaluateWithFindings(intent, evidence, col.bundle.evidence, ctx.clock.now());
+      const model = fresh.decision === result.decision ? trace.explanation.filter((x) => x.origin === 'MODEL') : [];
+      trace = {
+        ...trace,
+        explanation: [...serverSentences(fresh, facts), ...model],
+        note: `${trace.note} A decision built from newer evidence was committed for this intent while this assessment was in flight, so the mandatory evidence was collected again before signing${model.length === 0 && trace.explanation.some((x) => x.origin === 'MODEL') ? '; model sentences discarded (decision changed)' : ''}.`,
+      };
+      result = fresh;
+      digest = await evidenceDigest(facts);
+      continue;
+    }
     const signAt = ctx.clock.now();
     const atSign = evaluatePolicy(intent, evidence, policy, signAt);
     if (atSign.decision !== result.decision) {
+      const global = (r: PolicyResult) => r.reasons.some((x) => x.code === 'KILL_SWITCH_ACTIVE' || x.code === 'PROVIDER_ACCESS_ENDED');
+      const why = global(atSign) && !global(result) ? 'a global condition (kill switch or provider access) changed before signing' : 'evidence aged during explanation';
       result = RANK[atSign.decision] >= RANK[result.decision] ? atSign : result;
-      trace = { ...trace, explanation: serverSentences(result, facts), note: `${trace.note} Decision changed while evidence aged during explanation; model sentences discarded.` };
+      trace = { ...trace, explanation: serverSentences(result, facts), note: `${trace.note} Decision changed because ${why}; model sentences discarded.` };
     } else {
       result = atSign;
     }
-    const expectedRevision = ctx.store.subjectRevision(subjectKey);
+    const expectedRevision = head.revision;
     const receiptId = randomId('rcpt_', 16);
     const payload = buildReceiptPayload({
       receiptId, issuer: ctx.settings.issuer, audience: ctx.settings.audience, environment: ctx.environment,
@@ -213,7 +275,7 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
       receipt,
       subject: { revision: expectedRevision + 1, watchId: opts.watchId },
       providerCalls: calls,
-      timings: { totalMs: signAt - t0, collectMs: tCollect - t0, aiMs },
+      timings: { totalMs: signAt - t0, collectMs, aiMs },
       limitations: [
         'Hypothetical intent only: SENTINEL never executes trades, holds keys or moves funds.',
         'ALLOW means only that this configured policy passed at this instant; it is not investment advice, a guarantee of executable liquidity, or a spending permission.',
@@ -223,8 +285,10 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
         ...(ctx.environment === 'replay' ? ['REPLAY / CONTROLLED TEST: synthetic fixture evidence, separate keys and storage; never live market truth.'] : []),
       ],
     };
-    const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents }, signAt);
+    const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents, evidenceAt: col.evidenceAt }, signAt);
     if (committed.ok) return assessment;
+    // Lost CAS: re-read the head; STALE_EVIDENCE: re-collect (next iteration); KILL_SWITCH: the next iteration
+    // re-reads the conditions, so the decision becomes REVIEW (KILL_SWITCH_ACTIVE). Nothing was written in any case.
   }
   throw new ApiError('CONFLICT', 'concurrent revision conflict; retry');
 }

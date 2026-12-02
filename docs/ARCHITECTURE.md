@@ -24,6 +24,7 @@ keys, signs transactions or moves funds.
         ├── evidence: CoinGecko onchain REST (token+top_pools, trades, OHLCV, info)  ── budget gate + circuit breaker
         ├── evidence: Solana mainnet RPC (genesis, getAccountInfo base64 → own SPL/Token-2022 decoder, supply, largest accounts)
         ├── stream: CoinGecko WebSocket OnchainSimpleTokenPrice (header auth) → early re-check triggers + fresher primary price
+        │           (refreshes only an OK REST price of the same pool; never stands in for INVALID / ERROR / MISSING)
         ├── agent: Workers AI planner/explainer (bounded tools, validated output, never decides)
         ├── policy: pure deterministic demo-conservative-v1 (exact rationals)
         └── receipts: RFC 8785 JCS + Ed25519, atomic revision CAS, supersede/revoke, read-time expiry
@@ -40,9 +41,11 @@ PLAN/COLLECT → VALIDATE → CHALLENGE → EVALUATE → EXPLAIN → ISSUE → M
    downgrade-only findings. Unknown tools, bad arguments, unknown evidence ids and decision-like output are rejected and recorded.
 5. **Final policy** evaluation with findings; a never-upgrade guard keeps the result at least as conservative as the provisional one.
 6. **Explanation**: model prose must be number-free and cite valid evidence ids; every number shown comes from server-generated sentences.
-7. **Issue**: the policy is re-evaluated at signing time (evidence that aged during AI calls cannot produce a stale ALLOW), the receipt is
-   signed, and receipt + subject revision + supersede/revoke + assessment + outbox events commit in one SQLite transaction guarded by a
-   compare-and-swap on the subject revision.
+7. **Issue**: the global conditions (kill switch, provider access) are re-read and the policy is re-evaluated at signing time (evidence
+   that aged during AI calls cannot produce a stale ALLOW), the receipt is signed, and receipt + subject revision + supersede/revoke +
+   assessment + outbox events commit in one SQLite transaction guarded by a compare-and-swap on the subject revision, an evidence-time
+   check (a decision built from older evidence than the current one is refused and the evidence is collected again) and a kill-switch
+   check (no ALLOW is committed while it is on). Events go to every active watch of the subject.
 
 ## Autonomous monitoring
 Watches (≤60 min, default 15) live in the Durable Object. A single alarm drives: expiry (revokes the current receipt), re-checks every

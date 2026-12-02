@@ -127,12 +127,12 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     }
     return p;
   };
-  const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number): Promise<RpcCallResult | null> => {
+  const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number, routeVariant?: 'jsonParsed'): Promise<RpcCallResult | null> => {
     let last: RpcCallResult | null = null;
     for (const [i, url] of urls.entries()) {
       if (!(await prove(url))) continue;
       // Fail fast (no 429 retry, short attempt) only while a later endpoint can still be tried.
-      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: i < urls.length - 1 });
+      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: i < urls.length - 1, routeVariant });
       if (r.ok) return r;
       last = r;
     }
@@ -143,7 +143,7 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     const r = await withFailover('getTokenSupply', [mint, cfg], 3);
     if (r && r.ok) return { r, parsed: false };
     // getTokenSupply refused everywhere: cross-check with the RPC node's own jsonParsed mint parser instead.
-    const p = await withFailover('getAccountInfo', [mint, { encoding: 'jsonParsed', commitment: RPC_COMMITMENT }], 5);
+    const p = await withFailover('getAccountInfo', [mint, { encoding: 'jsonParsed', commitment: RPC_COMMITMENT }], 5, 'jsonParsed');
     return p && p.ok ? { r: p, parsed: true } : { r, parsed: false };
   };
   const [a, sp, l] = await Promise.all([

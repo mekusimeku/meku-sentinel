@@ -39,7 +39,8 @@ price impact or executable liquidity. Policy hash (SHA-256 of JCS): pinned in `t
 
 Token-2022 extensions (type numbers verified against `@solana/spl-token` 0.4.15 in `test/extension-catalog.test.ts`):
 ALLOW 3, 18-23. REVIEW 4, 10, 16, 24, 25, 28; 1 only with a nonzero fee; 26 (BLOCK while paused). BLOCK 9; 6 only
-when the default state is Frozen; 12 only when a delegate is set; 14 only when a hook program is set. A BLOCK rule
+when the default state is Frozen; 12 only when a delegate is set; 14 only when a hook program is set (no program but a
+hook authority is a latent power: REVIEW; ALLOW only when neither is set). A BLOCK rule
 whose detail cannot be decoded is REVIEW. Unknown types are REVIEW. Account-only types (2, 5, 7, 8, 11, 13, 15, 17,
 27), type 0, duplicates, or any extension on a classic SPL Token mint make the mint evidence INVALID.
 
@@ -51,7 +52,8 @@ whose detail cannot be decoded is REVIEW. Unknown types are REVIEW. Account-only
   out-of-range (u64, decimals 0..255, plausibility bounds), zero-supply or share-above-1 evidence is REVIEW.
 - **Hostile text never reaches output.** Messages are fixed server text plus exact numbers; token names, provider
   notes, decoder names and finding summaries are ignored.
-- **Receipt window.** ALLOW expires at `min(now + 30 s, each valid field's freshness deadline)`; a window that is
+- **Receipt window.** ALLOW expires at `min(now + 30 s, each valid field's freshness deadline)` (including the
+  CoinGecko holder data's `lastUpdated + holderConcentrationMaxAgeSec` when it fills the concentration slot); a window that is
   already closed becomes REVIEW `RECEIPT_WINDOW_CLOSED`. Non-ALLOW decisions expire at `now + 30 s`.
 - **Downgrade-only.** Adding findings or conditions can only keep or worsen a decision.
 - **Deterministic.** Reasons are totally ordered (`REASON_CODES` index, field, message, fact ids); inputs are not mutated.

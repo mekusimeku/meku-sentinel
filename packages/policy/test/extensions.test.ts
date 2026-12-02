@@ -91,9 +91,24 @@ describe('conditional extension rules', () => {
 
   it('TransferHook (14): BLOCK when a hook program is set', () => {
     expect(withExt(ext(14, { programId: SYNTH.hookProgram, authority: null })).decision).toBe('BLOCK');
-    expect(withExt(ext(14, { programId: null })).decision).toBe('ALLOW');
-    expect(withExt(ext(14, { programId: ZERO_KEY })).decision).toBe('ALLOW');
+    expect(withExt(ext(14, { programId: SYNTH.hookProgram, authority: SYNTH.authority })).decision).toBe('BLOCK');
+    expect(withExt(ext(14, { programId: null, authority: null })).decision).toBe('ALLOW');
+    expect(withExt(ext(14, { programId: ZERO_KEY, authority: ZERO_KEY })).decision).toBe('ALLOW');
     expect(withExt(ext(14, { programId: 42 })).decision).toBe('REVIEW');
+  });
+
+  // Release review CORRECTNESS-4: the hook authority can install a (sell-blocking) hook at any time, effective immediately.
+  it('TransferHook (14): no program but a live hook authority => REVIEW (latent), never ALLOW', () => {
+    for (const programId of [null, ZERO_KEY]) {
+      const r = withExt(ext(14, { programId, authority: SYNTH.authority }));
+      expect(r.decision).toBe('REVIEW');
+      expect(actionable(r)).toEqual(['REVIEW_EXTENSION']);
+      expect(r.reasons.find((x) => x.code === 'REVIEW_EXTENSION')?.message).toMatch(/hook authority can install one at any time/);
+    }
+    // The authority must be decoded to prove the extension inert: absent or malformed => REVIEW, never ALLOW.
+    expect(withExt(ext(14, { programId: null })).decision).toBe('REVIEW');
+    expect(withExt(ext(14, { programId: null, authority: 'not-a-key' })).decision).toBe('REVIEW');
+    expect(withExt(ext(14, { programId: null, authority: 7 })).decision).toBe('REVIEW');
   });
 
   it('PausableConfig (26): REVIEW, escalated to BLOCK while paused', () => {

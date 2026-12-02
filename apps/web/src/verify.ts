@@ -123,10 +123,13 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
   const p = r.payload;
   const short = (x: string): string => `${x.slice(0, 16)}…`;
 
-  // Keyset and live status are fetched in parallel; both fail closed.
+  // Keyset and live status are fetched in parallel; both fail closed. A receipt of another environment (or key namespace)
+  // is refused on that alone, so its status is never requested from this consumer's status route: that route cannot know
+  // the receipt and would answer 404, which the browser logs as a console error (release review HOSTED-13).
+  const otherEnvironment = p.environment !== cfg.environment || !p.kid.startsWith(`${cfg.environment}-`);
   const [ks, st] = await Promise.allSettled([
     getJson(cfg.fetch, cfg.keysetUrl).then((x) => readKeySet(x)),
-    getJson(cfg.fetch, cfg.statusUrl(p.receiptId)).then((x) => readReceiptStatus(x)),
+    otherEnvironment ? Promise.reject(new Error('not requested')) : getJson(cfg.fetch, cfg.statusUrl(p.receiptId)).then((x) => readReceiptStatus(x)),
   ]);
 
   add('alg', p.alg === 'Ed25519', `alg ${p.alg}`, 'ALG');
@@ -171,6 +174,8 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
     add('status', same && s.state === 'CURRENT', same ? `${s.state}${s.revokedReason ? ` (${s.revokedReason})` : ''} at ${s.checkedAt}` : 'Status document does not describe this receipt.', 'STATUS_NOT_CURRENT');
     add('rev', s.revision === p.revision && s.currentRevision === p.revision, `receipt revision ${p.revision}; current ${s.currentRevision}`, 'REVISION_MISMATCH');
     add('polcur', s.policyCurrent && s.policyHash === p.policyHash, s.policyCurrent ? 'Bound policy is current.' : 'Bound policy is no longer current.', 'POLICY_NO_LONGER_CURRENT');
+  } else if (otherEnvironment) {
+    add('status', false, `Not requested: a ${p.environment} receipt has no status on the ${cfg.environment} status route — refuse (fail closed).`, 'STATUS_UNAVAILABLE');
   } else add('status', false, 'Status endpoint unreachable or malformed — refuse (fail closed).', 'STATUS_UNAVAILABLE');
 
   add('decision', !cfg.requireAllow || p.decision === 'ALLOW', `decision ${p.decision}`, cfg.requireAllow ? 'NOT_ALLOW' : null);

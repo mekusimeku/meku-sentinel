@@ -29,8 +29,10 @@ export const RPC_FAILOVER_ATTEMPT_MS = 3_500;
 /**
  * Call-record label: the method template plus the endpoint HOST (never the scheme, path or query, so a keyed URL's
  * api-key never appears). Shows which configured endpoint answered each call when ordered failover is in play.
+ * `jsonParsed` labels the supply cross-check fallback (getAccountInfo with jsonParsed encoding), so it is never mistaken
+ * for the base64 mint-account read (release review HOSTED-4).
  */
-export function rpcRouteLabel(method: RpcMethod, rpcUrl: string): string {
+export function rpcRouteLabel(method: RpcMethod, rpcUrl: string, variant: 'jsonParsed' | null = null): string {
   let host = 'endpoint';
   try {
     const h = new URL(rpcUrl).hostname;
@@ -38,7 +40,7 @@ export function rpcRouteLabel(method: RpcMethod, rpcUrl: string): string {
   } catch {
     // keep the placeholder
   }
-  return `${RPC_ROUTES[method]} [${host}]`;
+  return `${RPC_ROUTES[method]}${variant ? `(${variant})` : ''} [${host}]`;
 }
 /** Route label for the supply cross-check fallback: the RPC node's own jsonParsed mint parser (independent of SENTINEL's decoder). */
 export const RPC_SUPPLY_FALLBACK_ROUTE = 'RPC getAccountInfo(jsonParsed) supply cross-check';
@@ -73,6 +75,7 @@ function httpFailureBase(f: HttpFailure): string {
       return f.detail;
     case 'BUDGET_DENIED':
     case 'CIRCUIT_OPEN':
+    case 'DISABLED':
       return f.detail;
     case 'CONFIG':
       return `refused: ${f.detail}`;
@@ -90,13 +93,13 @@ export async function rpcCall(
   id: number,
   maxBodyBytes: number,
   calls: ProviderCallRecord[],
-  opts: { failoverAvailable?: boolean } = {},
+  opts: { failoverAvailable?: boolean; routeVariant?: 'jsonParsed' } = {},
 ): Promise<RpcCallResult> {
   const r = await requestJson(
     env,
     {
       provider: 'SOLANA_RPC',
-      route: rpcRouteLabel(method, rpcUrl),
+      route: rpcRouteLabel(method, rpcUrl, opts.routeVariant ?? null),
       url: rpcUrl,
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },

@@ -3,7 +3,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AgentTrace, type Decision, type PolicyResult } from '@sentinel/contracts';
-import { explain, explainSystemPrompt, newTrace, serverSentences, type ExplainInput } from '@sentinel/agent';
+import { AGENT_LIMITS, buildExplainUser, explain, explainSystemPrompt, newTrace, serverSentences, type ExplainInput } from '@sentinel/agent';
 import { INTENT, T0, baseFacts, fakeProvider, makeResult, metric, traceKinds, validExplanation } from './fixtures';
 
 afterEach(() => {
@@ -94,11 +94,38 @@ describe('explain', () => {
     const t = await explain(fakeProvider([sentences(S('The exposure limit blocked this hypothetical intent.', ['ev:market.pool_reserve_usd']))]), await args('BLOCK'));
     expect(t.explanation.filter((s) => s.origin === 'MODEL')).toHaveLength(1);
   });
-  it('unknown or missing evidence ids => UNKNOWN_EVIDENCE_ID', async () => {
-    const out = sentences(S('The secondary price is missing.', ['ev:invented']), S('The primary price is present.', []), { text: 'No ids at all.', evidence_ids: 'ev:market.price_primary' }, S('Valid citation here.', ['ev:market.price_primary']));
+  it('unknown evidence ids => UNKNOWN_EVIDENCE_ID; a missing, non-list or over-long citation list => SCHEMA (release review HOSTED-12)', async () => {
+    const seven = ['ev:market.price_primary', 'ev:market.price_secondary', 'ev:market.pool_reserve_usd', 'ev:market.pool_selected', 'ev:chain.genesis', 'ev:chain.mint_account', 'ev:chain.mint_supply'];
+    const out = sentences(
+      S('The secondary price is missing.', ['ev:invented']),
+      S('The primary price is present.', []),
+      { text: 'No ids at all.', evidence_ids: 'ev:market.price_primary' },
+      S('Too many citations here.', seven),
+      S('Valid citation here.', ['ev:market.price_primary']),
+    );
     const t = await explain(fakeProvider([out]), await args());
-    expect(traceKinds(t)).toEqual(['UNKNOWN_EVIDENCE_ID', 'UNKNOWN_EVIDENCE_ID', 'UNKNOWN_EVIDENCE_ID']);
+    expect(t.rejected.map((r) => `${r.kind} ${r.detail}`)).toEqual([
+      'UNKNOWN_EVIDENCE_ID sentence 0: evidence id ev:invented is not in the evidence',
+      'SCHEMA sentence 1: cites 0 evidence ids; one to 6 are allowed',
+      'SCHEMA sentence 2: evidence_ids is not a list',
+      'SCHEMA sentence 3: cites 7 evidence ids; one to 6 are allowed',
+    ]);
     expect(t.explanation.filter((s) => s.origin === 'MODEL').map((s) => s.evidenceIds)).toEqual([['ev:market.price_primary']]);
+  });
+  it('the EXPLAIN prompt never lists more ids for one reason or metric than one sentence may cite', async () => {
+    const facts = await baseFacts();
+    const all = facts.map((f) => f.id);
+    const result = makeResult('REVIEW');
+    result.reasons.push({ code: 'REQUIRED_EVIDENCE_ERROR', severity: 'REVIEW', field: 'pool', message: 'Pool evidence failed.', factIds: [...all.slice(0, 7), all[0]!] });
+    const user = JSON.parse(buildExplainUser({ intent: INTENT, result, facts }));
+    const pool = user.reasons.find((r: { code: string }) => r.code === 'REQUIRED_EVIDENCE_ERROR');
+    expect(pool.evidence_ids).toEqual(all.slice(0, 6));
+    for (const x of [...user.reasons, ...user.metrics]) expect(x.evidence_ids.length).toBeLessThanOrEqual(AGENT_LIMITS.maxEvidenceIdsPerSentence);
+    expect(explainSystemPrompt('REVIEW')).toContain(`between one and ${AGENT_LIMITS.maxEvidenceIdsPerSentence} evidence ids`);
+    // a model sentence citing the whole (capped) list is accepted
+    const t = await explain(fakeProvider([sentences(S('Pool evidence was unavailable at this check.', pool.evidence_ids))]), await args('REVIEW', { result }));
+    expect(t.rejected).toEqual([]);
+    expect(t.explanation.filter((s) => s.origin === 'MODEL')).toHaveLength(1);
   });
   it('length > 240, links, markup, address-like tokens => SCHEMA; control characters are stripped', async () => {
     const out = sentences(

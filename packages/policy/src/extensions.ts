@@ -22,8 +22,13 @@ export interface ExtensionVerdict {
   code: ExtensionReasonCode | null;
   /** Deterministic server text; never echoes decoder-supplied strings. */
   message: string;
-  /** False only when the extension is present but provably inert (e.g. zero fee, no delegate, no hook program). */
+  /** False only when the extension is present but provably inert (e.g. zero fee, no delegate, no hook program and no hook authority). */
   active: boolean;
+  /**
+   * True when the targeted risk is not configured yet but a live authority can configure it at any time, effective
+   * immediately (TransferHook with no program but a hook authority). A latent BLOCK rule is REVIEW, never ALLOW.
+   */
+  latent: boolean;
 }
 
 const MAX_EXTENSIONS = 64;
@@ -85,7 +90,7 @@ export function validateExtensions(raw: unknown, program: TokenProgram): { ok: t
   return { ok: true, list };
 }
 
-type Activation = 'ACTIVE' | 'INACTIVE' | 'UNVERIFIED' | 'ESCALATED';
+type Activation = 'ACTIVE' | 'INACTIVE' | 'LATENT' | 'UNVERIFIED' | 'ESCALATED';
 
 function has(d: Readonly<Record<string, DetailValue>>, k: string): boolean {
   return Object.prototype.hasOwnProperty.call(d, k);
@@ -139,10 +144,15 @@ function activation(e: ValidatedExtension): { a: Activation; note: string } {
       return { a: 'UNVERIFIED', note: 'permanent delegate not decoded' };
     }
     case 14: {
+      // The hook authority can set or replace the hook program at any time (TransferHook Update instruction, effective
+      // immediately), so "no program" is inert only when no authority is set either.
       const k = optionalKey(d, 'programId');
       if (k === 'SET') return { a: 'ACTIVE', note: 'every transfer invokes an external hook program' };
-      if (k === 'NONE') return { a: 'INACTIVE', note: 'no transfer hook program is set' };
-      return { a: 'UNVERIFIED', note: 'transfer hook program not decoded' };
+      if (k !== 'NONE') return { a: 'UNVERIFIED', note: 'transfer hook program not decoded' };
+      const auth = optionalKey(d, 'authority');
+      if (auth === 'NONE') return { a: 'INACTIVE', note: 'no transfer hook program and no hook authority are set' };
+      if (auth === 'SET') return { a: 'LATENT', note: 'no transfer hook program is set, but the hook authority can install one at any time, effective immediately' };
+      return { a: 'UNVERIFIED', note: 'no transfer hook program is set, but the hook authority was not decoded' };
     }
     case 26: {
       if (d.paused === true) return { a: 'ESCALATED', note: 'the mint is currently paused' };
@@ -171,7 +181,7 @@ export function classifyExtension(e: ValidatedExtension, policy: PolicyConfig): 
   if (!known || rule === undefined) {
     const disposition = policy.unknownExtension;
     const why = known ? 'has no rule in this policy version' : 'is not in the extension catalog';
-    return { type: e.type, name: name ?? 'Unknown', known, disposition, code: codeFor(disposition, known, false), message: `${label} ${why}; policy treats it as ${disposition}.`, active: true };
+    return { type: e.type, name: name ?? 'Unknown', known, disposition, code: codeFor(disposition, known, false), message: `${label} ${why}; policy treats it as ${disposition}.`, active: true, latent: false };
   }
   const { a, note } = activation(e);
   let disposition: ExtensionDisposition;
@@ -189,9 +199,14 @@ export function classifyExtension(e: ValidatedExtension, policy: PolicyConfig): 
       disposition = rule === 'BLOCK' ? 'REVIEW' : rule;
       suffix = rule === 'BLOCK' ? `${note}; a BLOCK rule needs verified detail, so it is REVIEW` : `${note}; rule ${rule}`;
       break;
+    case 'LATENT':
+      // A power someone can switch on after the agent acquires: never ALLOW under a BLOCK or REVIEW rule.
+      disposition = rule === 'BLOCK' ? 'REVIEW' : rule;
+      suffix = rule === 'BLOCK' ? `${note}; a latent BLOCK rule is REVIEW` : `${note}; rule ${rule}`;
+      break;
     default:
       disposition = rule;
       suffix = `${note}; rule ${rule}`;
   }
-  return { type: e.type, name: name as string, known, disposition, code: codeFor(disposition, true, true), message: `${label}: ${suffix}.`, active: a !== 'INACTIVE' };
+  return { type: e.type, name: name as string, known, disposition, code: codeFor(disposition, true, true), message: `${label}: ${suffix}.`, active: a !== 'INACTIVE', latent: a === 'LATENT' };
 }

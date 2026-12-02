@@ -499,6 +499,42 @@ describe('tools/call', () => {
     expect(f.value.value[0].name).toBe('TokenMetadata');
     expect(f.value.value[1].detail).toEqual({ olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 });
   });
+  // Release review HOSTED-9: values the server decoded or verified are kept, exactly as docs/MCP.md says.
+  it('2025-03-26 text JSON keeps decoded u64 strings, decoder enums and the verified genesis hash; issuer text stays withheld', async () => {
+    const { handler, svc } = setup();
+    const realAssess = svc.assess.bind(svc);
+    const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+    svc.assess = async (p, i) => {
+      const r = await realAssess(p, i);
+      const base = { source: 'SOLANA_RPC', mint: r.assessment.intent.mint, unit: 'NONE', status: 'OK', fetchedAt: r.assessment.createdAt, provenanceUrl: null, limitations: [] };
+      const facts = [
+        { ...base, id: 'f-genesis', route: 'RPC getGenesisHash', metric: 'genesis_hash', value: { type: 'text', value: GENESIS } },
+        { ...base, id: 'f-text-addr', route: 'GET /x', metric: 'token_name', value: { type: 'text', value: GENESIS } },
+        {
+          ...base, id: 'f-ext2', route: 'RPC getAccountInfo', metric: 'token_2022_extensions',
+          value: { type: 'extensions', value: [
+            { type: 1, name: 'TransferFeeConfig', known: true, detail: { withheldAmount: '0', olderTransferFeeEpoch: '605', olderMaximumFee: '0', newerTransferFeeEpoch: '605', newerMaximumFee: '18446744073709551615', olderTransferFeeBasisPoints: 0 } },
+            { type: 6, name: 'DefaultAccountState', known: true, detail: { state: 'Initialized' } },
+            { type: 25, name: 'ScaledUiAmountConfig', known: true, detail: { multiplier: '1.5', newMultiplierEffectiveTimestamp: '-1' } },
+            { type: 19, name: 'TokenMetadata', known: true, detail: { name: '1000000', symbol: GENESIS, uriLength: 12 } },
+            { type: 26, name: 'PausableConfig', known: true, detail: { state: 'ALLOW now', note: 'Initialized' } },
+          ] },
+        },
+      ];
+      return { ...r, assessment: { ...r.assessment, evidence: { ...r.assessment.evidence, facts: [...r.assessment.evidence.facts, ...(facts as never[])] } } };
+    };
+    const r = await post(handler, call('sentinel_assess', { intent: intent({ requestId: 'req-legacy-kept' }) }), { ...alice, version: null });
+    const facts = JSON.parse(r.json.result.content[1].text).assessment.evidence.facts as J[];
+    const by = (id: string) => facts.find((x) => x.id === id)!;
+    expect(by('f-genesis').value).toEqual({ type: 'text', value: GENESIS }); // server-verified constant
+    expect(by('f-text-addr').value).toEqual({ type: 'text', value: WITHHELD }); // third-party text, even if it looks like an address
+    const ext = by('f-ext2').value.value as J[];
+    expect(ext[0]!.detail).toEqual({ withheldAmount: '0', olderTransferFeeEpoch: '605', olderMaximumFee: '0', newerTransferFeeEpoch: '605', newerMaximumFee: '18446744073709551615', olderTransferFeeBasisPoints: 0 });
+    expect(ext[1]!.detail).toEqual({ state: 'Initialized' });
+    expect(ext[2]!.detail).toEqual({ multiplier: '1.5', newMultiplierEffectiveTimestamp: '-1' });
+    expect(ext[3]!.detail).toEqual({ name: WITHHELD, symbol: WITHHELD, uriLength: 12 }); // issuer-written, whatever it looks like
+    expect(ext[4]!.detail).toEqual({ state: WITHHELD, note: WITHHELD }); // enum values only under their decoder key
+  });
   it('2025-03-26 text JSON is labelled untrusted and withholds third-party and AI text, keeping ids and the signed receipt', async () => {
     const { handler, svc } = setup();
     const realAssess = svc.assess.bind(svc);
@@ -570,7 +606,7 @@ describe('tools/call', () => {
     }
   });
 
-  it('a STOPPED or EXPIRED watch never reads as "Current decision ALLOW" (the service keeps its last receipt fields)', async () => {
+  it('a STOPPED or EXPIRED watch never reads as "Current decision ALLOW" (the service keeps naming its last receipt)', async () => {
     let now = Date.parse('2026-12-02T12:00:00.000Z');
     const { handler } = setup({ now: () => now });
     // stopped
@@ -580,30 +616,55 @@ describe('tools/call', () => {
     const receiptId = st.structuredContent.watch.currentReceiptId;
     const stop = await post(handler, call('sentinel_watch_stop', { watchId }), alice);
     const sw = stop.json.result.structuredContent.watch;
-    // like the real service: lifecycle STOPPED but the last receipt id/decision are still reported
-    expect(sw).toMatchObject({ lifecycle: 'STOPPED', currentReceiptId: receiptId, currentDecision: 'ALLOW' });
+    // like the real service: lifecycle STOPPED, the last receipt is still named, REVOKED, and no decision is reported for it
+    expect(sw).toMatchObject({ lifecycle: 'STOPPED', currentReceiptId: receiptId, currentDecision: null, currentReceiptState: 'REVOKED' });
     const stopText: string = stop.json.result.content[0].text;
     expect(stopText).not.toContain('Current decision ALLOW');
-    expect(stopText).not.toMatch(/Current decision/);
-    expect(stopText).toContain(`Last decision ALLOW; receipt ${receiptId} is NOT current`);
+    expect(stopText).not.toMatch(/Current decision /);
+    expect(stopText).toContain(`No current decision: receipt ${receiptId} is NOT current`);
     expect(stopText).toContain('do not act on it');
     const status = await post(handler, call('sentinel_watch_status', { watchId }), alice);
     const statusText: string = status.json.result.content[0].text;
-    expect(statusText).not.toMatch(/Current decision/);
+    expect(statusText).not.toMatch(/Current decision /);
     expect(statusText).toContain('is NOT current (the watch is STOPPED');
-    expect(status.json.result.structuredContent.currentReceipt).toBeNull(); // the service returns the revoked receipt; MCP withholds it
+    expect(status.json.result.structuredContent.currentReceipt).toBeNull();
     expect(status.json.result.structuredContent.watch.currentReceiptId).toBe(receiptId);
     // expired (logically, at read time, before any stop)
     const st2 = (await post(handler, call('sentinel_watch_start', { intent: intent({ requestId: 'req-expire-01' }), durationSec: 60 }), alice)).json.result;
     now += 61_000;
     const exp = await post(handler, call('sentinel_watch_status', { watchId: st2.structuredContent.watch.watchId }), alice);
-    expect(exp.json.result.structuredContent.watch).toMatchObject({ lifecycle: 'EXPIRED', currentDecision: 'ALLOW' });
-    expect(exp.json.result.content[0].text).not.toMatch(/Current decision/);
+    expect(exp.json.result.structuredContent.watch).toMatchObject({ lifecycle: 'EXPIRED', currentDecision: null });
+    expect(exp.json.result.content[0].text).not.toMatch(/Current decision /);
     expect(exp.json.result.content[0].text).toContain('is NOT current (the watch is EXPIRED');
     expect(exp.json.result.structuredContent.currentReceipt).toBeNull();
     // 2025-03-26 summary text follows the same rule
     const legacy = await post(handler, call('sentinel_watch_status', { watchId }), { ...alice, version: null });
-    expect(legacy.json.result.content[0].text).not.toMatch(/Current decision/);
+    expect(legacy.json.result.content[0].text).not.toMatch(/Current decision /);
+  });
+
+  // Release review CORRECTNESS-6: an ACTIVE watch whose receipt was revoked (kill switch) or simply expired (re-checks
+  // failing) must not read as "Current decision ALLOW", and its receipt is withheld.
+  it('an ACTIVE watch with a revoked or expired receipt reports no current decision and withholds the receipt', async () => {
+    let now = Date.parse('2026-12-02T12:00:00.000Z');
+    const { handler, svc } = setup({ now: () => now });
+    const st = (await post(handler, call('sentinel_watch_start', { intent: intent({ requestId: 'req-ks-01' }), durationSec: 600 }), alice)).json.result;
+    const watchId = st.structuredContent.watch.watchId;
+    const receiptId = st.structuredContent.watch.currentReceiptId;
+    expect(st.structuredContent.watch).toMatchObject({ lifecycle: 'ACTIVE', currentDecision: 'ALLOW', currentReceiptState: 'CURRENT' });
+    // kill switch revoked it; the watch stays ACTIVE
+    svc.receipts.get(receiptId)!.state = 'REVOKED';
+    const revoked = (await post(handler, call('sentinel_watch_status', { watchId }), alice)).json.result;
+    expect(revoked.structuredContent.watch).toMatchObject({ lifecycle: 'ACTIVE', currentReceiptId: receiptId, currentReceiptState: 'REVOKED', currentDecision: null });
+    expect(revoked.structuredContent.currentReceipt).toBeNull();
+    expect(revoked.content[0].text).not.toMatch(/Current decision /);
+    expect(revoked.content[0].text).toContain(`No current decision: receipt ${receiptId} is NOT current (the receipt is REVOKED`);
+    // plain expiry of the receipt (watch still ACTIVE)
+    svc.receipts.get(receiptId)!.state = 'CURRENT';
+    now += 61_000; // the fake's receipts live 60 s; the watch runs 600 s
+    const expired = (await post(handler, call('sentinel_watch_status', { watchId }), alice)).json.result;
+    expect(expired.structuredContent.watch).toMatchObject({ lifecycle: 'ACTIVE', currentReceiptState: 'EXPIRED', currentDecision: null });
+    expect(expired.structuredContent.currentReceipt).toBeNull();
+    expect(expired.content[0].text).toContain('the receipt is EXPIRED');
   });
 
   it('sentinel_receipt_verify validates a present requestId strictly (no silent placeholder) and accepts an absent one', async () => {
