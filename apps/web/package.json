@@ -1,0 +1,12 @@
+{
+  "name": "@sentinel/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MEKU SENTINEL judge-facing web UI (vanilla TypeScript, bundled by esbuild into dist/).",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run --config vitest.config.ts",
+    "test:ui": "node build.mjs && playwright test --config ../../tests/ui/playwright.config.ts"
+  }
+}

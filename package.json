@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261201.1",
+    "@playwright/test": "1.63.0",
     "@solana/spl-token": "0.4.15",
     "@types/node": "22.20.7",
     "esbuild": "0.28.2",

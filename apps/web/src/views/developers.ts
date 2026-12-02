@@ -1,0 +1,54 @@
+/** Screen 4 — Developers: REST, MCP and verification instructions (static template) plus live build info. */
+import type { AppCtx } from '../context';
+import type { El } from '../dom';
+import { fmtUtc } from '../format';
+import type { Health } from '../guards';
+import { copyButton, fromTemplate, kv, mono, tag, type Scope } from '../ui';
+
+const st = (s: string): El => tag(s, s === 'OK' || s === 'ok' ? 'ok' : 'REVIEW');
+
+export function developersView(ctx: AppCtx, scope: Scope): El {
+  const root = fromTemplate('t-dev');
+  root.className = 'view view-dev';
+  const codes: Array<{ el: El; raw: string }> = [];
+  // Fill placeholders and attach copy buttons to every code block.
+  const blocks = root.querySelectorAll('.code');
+  for (let i = 0; i < blocks.length; i++) {
+    const box = blocks[i]!;
+    const code = box.querySelector('code');
+    if (!code) continue;
+    const raw = code.textContent ?? '';
+    codes.push({ el: code, raw });
+    box.append(copyButton(() => code.textContent ?? '', 'command'));
+  }
+  const fill = (mint: string): void => {
+    for (const c of codes) c.el.textContent = c.raw.replaceAll('{{ORIGIN}}', ctx.origin).replaceAll('{{MINT}}', mint);
+  };
+  fill('<MINT>');
+  void ctx.api.demoMints().then((m) => m[0] && !scope.disposed && fill(m[0].mint), () => undefined);
+
+  const build = root.querySelector('#dev-build');
+  const render = (hl: Health | null): void => {
+    build?.replaceChildren(
+      hl
+        ? kv([
+            ['Build SHA', mono(hl.buildSha, 'break')],
+            ['Policy', `${hl.policy.id} v${hl.policy.version}`],
+            ['Policy hash', mono(hl.policy.hash, 'break')],
+            ['Service', st(hl.status)],
+            ['Live data', hl.liveEnabled ? 'enabled' : 'disabled'],
+            ['CoinGecko REST', st(hl.providers.coingeckoRest.state)],
+            ['CoinGecko WebSocket', st(hl.providers.coingeckoWs.state)],
+            ['Solana RPC', st(hl.providers.solanaRpc.state)],
+            ['AI', `${hl.ai.state}${hl.ai.model ? ` · ${hl.ai.model}` : ''}`],
+            ['Watches', `${hl.watches.active} active of ${hl.watches.max}`],
+            ['Provider access ends', fmtUtc(hl.accessEndsAt)],
+            ['Reported at', fmtUtc(hl.time)],
+          ])
+        : 'Health endpoint unavailable — build information unknown.',
+    );
+  };
+  render(ctx.health());
+  void ctx.refreshHealth().then(() => scope.disposed || render(ctx.health()));
+  return root;
+}
