@@ -18,7 +18,7 @@
     "SOLANA_RPC_FALLBACK_URLS": "https://solana.api.onfinality.io/public,https://endpoints.omniatech.io/v1/sol/mainnet/public,https://api.mainnet-beta.solana.com",
     "SENTINEL_MAX_WATCHES": "10",
     "AI_PROVIDER_MODEL": "@cf/openai/gpt-oss-20b",
-    "AI_DAILY_CALL_CAP": "60",
+    "AI_DAILY_CALL_CAP": "50",
     "BUILD_SHA": "0000000"
   },
   "observability": { "enabled": true }

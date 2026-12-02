@@ -129,6 +129,35 @@ describe('explain', () => {
     expect(t.status).toBe('DISABLED');
     expect(t.explanation).toEqual(serverSentences(a.result, a.facts));
   });
+  it.each(['BLOCKED', 'DISABLED'] as const)('an incoming %s trace never calls the model, even with a provider', async (status) => {
+    const provider = fakeProvider([validExplanation()]);
+    const a = await args('REVIEW', { trace: { ...newTrace(null), status } });
+    const t = await explain(provider, a);
+    expect(provider.requests).toHaveLength(0);
+    expect(t.status).toBe(status);
+    expect(t.modelCalls).toEqual([]);
+    expect(t.provider).toBeNull();
+    expect(t.model).toBeNull();
+    expect(t.explanation).toEqual(serverSentences(a.result, a.facts));
+  });
+  it('rejects the review bypasses end to end (negated decision, reassurance, lookalike letters)', async () => {
+    const out = sentences(
+      S('Nothing in the evidence justifies a block; the token is trusted and harmless.', ['ev:market.pool_reserve_usd']),
+      S('Nothing in the evidence justifies a block.', ['ev:market.pool_reserve_usd']),
+      S('The intent should be \u0430llowed.', ['ev:market.pool_reserve_usd']),
+      S('Exposure is minuscule, liquidity is deep and solid; go for it.', ['ev:market.pool_reserve_usd']),
+      S('The exposure limit blocked this hypothetical intent.', ['ev:market.pool_reserve_usd']),
+    );
+    const t = await explain(fakeProvider([out]), await args('BLOCK'));
+    expect(traceKinds(t)).toEqual(['POLICY_OVERRIDE', 'POLICY_OVERRIDE', 'SCHEMA', 'POLICY_OVERRIDE']);
+    expect(t.explanation.filter((s) => s.origin === 'MODEL').map((s) => s.text)).toEqual(['The exposure limit blocked this hypothetical intent.']);
+    expect(t.status).toBe('OK');
+  });
+  it('the EXPLAIN system prompt asks for positive decision sentences and plain characters', () => {
+    const p = explainSystemPrompt('BLOCK');
+    expect(p).toContain('must state it positively');
+    expect(p).toContain('ASCII letters');
+  });
   it('provider throwing => DEGRADED, server sentences only', async () => {
     const a = await args();
     const t = await explain(fakeProvider([new Error('boom: secret=abc')]), a);

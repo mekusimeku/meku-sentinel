@@ -160,12 +160,6 @@ export function makeResult(decision: Decision): PolicyResult {
 
 export const DECISION_RANK: Record<Decision, number> = { ALLOW: 0, REVIEW: 1, BLOCK: 2 };
 
-/** Tiny stub policy for invariant tests: findings can only downgrade (ALLOW -> REVIEW). */
-export function stubPolicy(provisional: PolicyResult, findings: ChallengeFinding[]): Decision {
-  if (findings.length > 0 && provisional.decision === 'ALLOW') return 'REVIEW';
-  return provisional.decision;
-}
-
 export type Scripted = string | object | Error | ((req: ModelRequest) => Promise<ModelCompletion>);
 
 /** Fake ModelProvider: returns scripted outputs in order; records every request (tests only). */

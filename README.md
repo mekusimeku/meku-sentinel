@@ -63,8 +63,8 @@ node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.js
   rejects any upgrade.
 - **EXPLAIN.** The model writes at most 6 plain-English sentences, each citing evidence ids. Sentences that contain digits, advice
   words, unknown ids or another decision word are rejected. Every number shown is written by the server, never by the model.
-- **Bounded.** One shared deadline, one bounded repair attempt for a malformed plan, and a daily cap of 60 model requests
-  (worst case ≈ 7,300 Neurons). The trace records every model call, tool, rejection, timing and model id, and the UI and API
+- **Bounded.** A 20 s interactive budget from the start of the assessment, with 5 s of extra time for EXPLAIN, one bounded repair attempt for a malformed plan, and a daily cap of 50 model requests
+  (≤ 9,350 Neurons even in the pessimistic worst case). The trace records every model call, tool, rejection, timing and model id, and the UI and API
   show it.
 - **Honest degradation.** If the model times out, is over budget or returns invalid output, the deterministic decision stands, the
   trace says so, and only server sentences are shown.

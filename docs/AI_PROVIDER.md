@@ -15,6 +15,51 @@ not as service levels.
   ever produced by `serverSentences()` from `PolicyResult`.
 - Prompts are never stored or logged; the `AgentTrace` keeps only validated prose, tool calls with outcomes,
   rejection kinds with server-written details, per-call `ok/ms/tokens/error-code`.
+- Hostile text in the PLAN prompt (token name/symbol, pool and DEX names, text and enum evidence values,
+  extension names, tool summaries) appears only in JSON fields whose names end in `_untrusted`
+  (`token_metadata_untrusted`, `name_untrusted`, `dex_untrusted`, `evidence[].value_untrusted`,
+  `summary_untrusted`). Decimals, integers, booleans, addresses and timestamps are format-checked and sent as
+  `evidence[].value`; a value that fails its format check is sent as `null`.
+
+## Model prose rules (`checkProse`, `packages/agent/src/text.ts`)
+
+Every model sentence (EXPLAIN) and every planner question or uncertainty (PLAN) is checked; a failing item is
+dropped and recorded in `rejected`, and the server sentences always remain.
+
+1. The text is NFKC-normalized (full-width and styled letters become ASCII; U+2010/U+2011 hyphens become `-`)
+   and must then contain only ASCII letters, space, basic punctuation (`, . ; : ! ? ' " ( ) / -`), the
+   typographic apostrophe and the en/em dash. Lookalike letters from other scripts, accented letters and
+   symbols are refused (`SCHEMA`). Each rule below runs on two readings: invisible characters as spaces (the
+   stored text) and invisible characters removed, so a zero-width character cannot split a word.
+2. No numbers (`NUMERIC_CLAIM`): no digit of any script (checked before and after normalization, so Roman
+   numeral letters such as U+216B count), no currency or percent sign, no number words (zero to twenty, tens,
+   hundred, thousand, million, billion, dozen, one, single, once, twice, half, double, triple, third, quarter,
+   `...fold`, percent, basis points and similar) and no Roman numerals such as `XIV`.
+3. No links, markup, ids with `_`/`#` or address-like tokens (`SCHEMA`).
+4. No advice, assurance or reassurance (`POLICY_OVERRIDE`): safe, guaranteed, risk-free, buy, sell, recommend,
+   approve, endorse, trusted, trustworthy, legit, reputable, reliable, secure, protected, harmless, benign, fine,
+   sound, solid, healthy, robust, deep, ample, negligible, minuscule, confident, proceed, continue, go ahead,
+   go for it, low risk, no concern and similar.
+5. Decision words (`POLICY_OVERRIDE`): planning prose may name no decision; an explanation may name only the
+   actual decision (ALLOW: allow, permit, unblock...; REVIEW: review, escalate...; BLOCK: block, deny, reject,
+   forbid, prohibit, refuse, disallow, veto...). Negated decision words (unblocked, non-blocking, unreviewed,
+   unapproved) are always refused, and a sentence that names the actual decision must not contain a negation
+   (no, not, never, nothing, none, without, cannot, `n't`, unnecessary, unwarranted, ...). This is deliberately
+   conservative. Replayed against the 56 explanation sentences captured from the live runs on 2026-12-02 (raw
+   outputs kept outside the repository), 5 are now dropped under every decision: three that named their decision
+   next to a negation about missing evidence ("could not be retrieved, leading to a review"), one unsupported
+   claim ("confirmed as healthy") and one using "confident". The EXPLAIN prompt now asks the model to state the
+   decision positively and describe missing evidence in a separate sentence. All 55 planner questions and
+   uncertainties from the same captures still pass.
+
+Word lists cannot be complete; the decision never depends on model prose, and the character allowlist is the
+structural part of the defence. Model sentences are marked `origin: 'MODEL'` in the trace.
+
+The model's raw JSON is parsed with linear-time string operations only (`parseModelJson`, `json.ts`): an
+optional surrounding code fence is stripped with `startsWith`/`endsWith`, then the outermost `{...}` is taken.
+The earlier fence regex backtracked heavily (about 24 s of CPU for a fence followed by 4,000 newlines,
+synchronously and beyond any timeout); unit tests pin 4,000- and 30,000-character adversarial replies to
+under 50 ms.
 
 ## Runtime binding and request shape
 
@@ -24,7 +69,7 @@ and aborts on timeout. The request is built per model family (`buildWorkersAiInp
 | Family | Models | `response_format` | Extras |
 | --- | --- | --- | --- |
 | legacy JSON mode | `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/mistralai/mistral-small-3.1-24b-instruct`, unknown models | `{ type: 'json_schema', json_schema: <JSON Schema> }` | none |
-| chat-completions style | `@cf/openai/gpt-oss-120b` (default), `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b` | `{ type: 'json_schema', json_schema: { name: 'sentinel_output', schema, strict: true } }` | gpt-oss: `reasoning_effort: 'low'`, +1200 max_tokens allowance for hidden reasoning; qwen3.8: `chat_template_kwargs.enable_thinking: false` |
+| chat-completions style | `@cf/openai/gpt-oss-20b` (default), `@cf/openai/gpt-oss-120b`, `@cf/qwen/qwen3.8-27b` | `{ type: 'json_schema', json_schema: { name: 'sentinel_output', schema, strict: true } }` | gpt-oss: `reasoning_effort: 'low'`, +1200 max_tokens allowance for hidden reasoning; qwen3.8: `chat_template_kwargs.enable_thinking: false` |
 
 All requests: `messages: [{role:'system'}, {role:'user'}]`, `temperature: 0`, `max_tokens` (PLAN 700, EXPLAIN 700,
 plus the reasoning allowance). The family split comes from `@cloudflare/workers-types` 5.20261201.1 (legacy
@@ -124,28 +169,65 @@ is now gpt-oss-20b, with two changes:
   malformed one is also recorded in `trace.rejected`. A timeout or provider error is never retried. Unit tests pin all four paths.
 
 The model id remains configuration (`AI_PROVIDER_MODEL`), and every profile is still supported. Worst-case cost with 20b is about 121 Neurons
-per request, so the worker cap of 60 requests per day is at most ~7,300 Neurons, within the docs-stated 10,000 per day free allocation.
+per request at the measured token ratio and about 187 at a pessimistic 2 characters per token. The worker cap is therefore 50
+requests per day (clamped to at most 53), which keeps even the pessimistic case under the docs-stated 10,000 Neurons per day.
 
 ## Time budget (`AGENT_LIMITS`)
 
-One absolute deadline (`AgentInput.deadlineMs`, Clock ms) is shared by PLAN, tools and EXPLAIN; the worker's
-interactive budget is 20 s. PLAN call cap 9 s; EXPLAIN call cap 9 s; tool call cap 6 s; 8 s are reserved for
-EXPLAIN while planning; a model call is not started with < 3 s left; the optional second PLAN round only starts
-if >= 7 s remain after the EXPLAIN reserve (so with gpt-oss and a 20 s deadline, round two is usually skipped,
-and taken for longer background budgets). A value below one day is accepted defensively as a duration.
+One absolute deadline (`AgentInput.deadlineMs` / `explain`'s `deadlineMs`, Clock ms) is shared by PLAN, tools and
+EXPLAIN inside the agent package. The worker (apps/worker/src/engine.ts) measures its interactive budget from the start of the
+assessment, so evidence collection counts against it. It passes `t0 + 20 s` to PLAN and tools, and `t0 + 25 s` to EXPLAIN, a
+deliberate 5 s grace so that slow evidence collection or a slow PLAN still leaves EXPLAIN a window. PLAN call cap 9 s; EXPLAIN call cap 9 s; tool call cap 6 s; 8 s
+are reserved for EXPLAIN while planning; a model call is not started with < 3 s left; the optional second PLAN
+round only starts if >= 7 s remain after the EXPLAIN reserve (so with gpt-oss and a 20 s deadline, round two is
+usually skipped). `deadlineMs` is always an absolute Clock time: it is never reinterpreted as a duration (the
+earlier "below one day means duration" fallback could double a real absolute budget under a small replay or fake
+clock and was removed). Non-finite, zero or negative values mean no time left. The agent_fault matrix runs the
+timeout cases with the injected clock in lockstep with fake timers, passes the same deadline to PLAN and EXPLAIN,
+and has a mode where a slow PLAN call leaves the tool (3.5 s) and EXPLAIN (8 s) timeouts bound by the shared
+deadline rather than their caps.
 
-## Usage cap (`AI_DAILY_REQUEST_CAP = 30` requests/day)
+## Usage cap (worker `AI_DAILY_CALL_CAP`, default 50 requests/day, clamped to ≤ 53; `AI_DAILY_REQUEST_CAP = 50` mirrors it)
 
+- Enforcement: the worker wraps the provider with `withAiBudget(provider, budgetGate, priority)`, which reserves
+  one `WORKERS_AI` unit per model request before calling the model; a denial throws `BUDGET_DENIED` and the
+  assessment continues deterministically with AI status `BUDGET_EXHAUSTED` (server sentences only). No paid
+  overage is ever requested by the agent. The cap value lives in the worker (`apps/worker/src/env.ts`,
+  `wrangler.jsonc`); the agent constant is documentation and a default only.
+- **Shared**: the cap is one counter per deployment, shared by every user and every session. AI runs only for
+  interactive assessments: the worker passes no provider for background watch re-checks, so re-checks never
+  spend it (their trace says `DISABLED`). Usage is visible in `GET /api/v1/health` (`budget.aiDailyUnitsUsed` /
+  `budget.aiDailyUnitsCap`).
+- **Requests per assessment**: typically 2 (PLAN, EXPLAIN); at most 5 (two PLAN rounds, each with one repair
+  attempt, plus EXPLAIN; round two is usually skipped under the 20 s deadline). 50 requests/day therefore cover
+  roughly 10 to 25 AI-assisted assessments per day for the whole deployment. After that, every assessment that
+  day shows `BUDGET_EXHAUSTED` (judges may see this if the demo is used heavily).
+- **Neurons** (gpt-oss-20b, fitted ~0.0182 per input token and ~0.0272 per output token from the measurements
+  above). Prompt bounds: PLAN user JSON <= 12,000 characters (+ 2,150 system prompt + ~720 schema = ~14,900),
+  EXPLAIN user JSON <= 10,000 characters (+ ~1,400 system prompt + up to ~3,100 schema); output <= 1,900 tokens
+  (700 + 1,200 reasoning allowance).
+  - Measured typical: 22-39 Neurons per request -> ~1,100-2,000 Neurons/day at the cap of 50.
+  - Worst case at the measured ~3.6 characters per token (~4,100 input tokens, schema counted): ~121-127 Neurons
+    per request -> ~6,100-6,400 Neurons/day at the cap of 50.
+  - Pessimistic worst case at 2 characters per token (a prompt dominated by base58 addresses; schema and system
+    prompt counted): ~7,450 input tokens -> ~187 Neurons per request -> ~9,350 Neurons/day at the cap of 50 and at most
+    9,911 at the clamp of 53, both under the docs-stated 10,000 per day free allocation. The lead lowered the cap from 60 to 50
+    for this reason (2026-12-02).
 - Free allocation: the Workers AI pricing docs (searched 2026-12-02) state **10,000 Neurons per day** on Free and
   Paid plans. This was **not read from the account API**, so it is **UNVERIFIED** for this account.
-- Bounds: PLAN user JSON <= 12,000 chars, EXPLAIN user JSON <= 10,000 chars (evidence lines dropped and counted),
-  so a worst-case gpt-oss request (largest prompt, all 1,900 output tokens used) is ~3,800 input tokens -> ~250
-  Neurons. 30 requests/day -> at most ~7,500 Neurons/day even in that worst case; measured typical (~80 Neurons per
-  request) -> ~2,400/day (~24% of the docs-stated allocation).
-- Enforcement: the worker wraps the provider with `withAiBudget(provider, budgetGate, priority)`, which reserves
-  one `WORKERS_AI` unit per request before calling the model; a denial throws `BUDGET_DENIED` and the assessment
-  continues deterministically with AI status `BUDGET_EXHAUSTED` (server sentences only). No paid overage is ever
-  requested by the agent.
+
+## Optional challenge selection (model-chosen) and the "no optional check" signal
+
+Which optional read-only checks run is chosen by the model, and hostile token metadata reaches the PLAN prompt
+(as `_untrusted` data), so an injection could talk the model into an empty plan. The server therefore records
+it explicitly: whenever no optional check finished with outcome `OK` (AI disabled or blocked, model failure or
+timeout, an empty plan, every selected call rejected, budget-skipped or failed), `runPlanner` appends
+`NO_OPTIONAL_CHECK_NOTE` ("No optional read-only check completed: the decision rests on the mandatory evidence
+only.") to `AgentTrace.note`, which the UI shows and REST/MCP return. A server-chosen minimum challenge was
+considered and not added: the decision-relevant cross-check is already mandatory (the second-pool price feeds
+`priceDivergence`, and its absence is `PRICE_CROSS_CHECK_UNAVAILABLE` -> REVIEW), so a forced optional call would
+add a CoinGecko request to every assessment (shared REST budget, also when the AI is off) for little decision
+value, and the agent package is deliberately catalog-agnostic. Optional findings can only downgrade.
 
 ## Failure modes -> AI status (never changes the decision)
 
@@ -153,6 +235,8 @@ and taken for longer background budgets). A value below one day is accepted defe
 | --- | --- | --- |
 | no provider / AI disabled / `maxRounds` 0 | `DISABLED` | no optional tools, server sentences only |
 | runtime AI not configured (worker decides) | `BLOCKED` (`inactiveTrace('BLOCKED')`) | same |
+| incoming trace already `BLOCKED` or `DISABLED` | unchanged | `explain()` never calls the model, even if a provider is passed (no model call, no AI budget) |
+| no optional check finished OK (any cause) | unchanged | `NO_OPTIONAL_CHECK_NOTE` appended to `note` |
 | provider error | `DEGRADED` | same for the failed phase |
 | deadline hit (model or tool) | `TIMEOUT` | whatever completed is kept |
 | AI budget denied, or tool gateway budget denial | `BUDGET_EXHAUSTED` | further rounds stop |
