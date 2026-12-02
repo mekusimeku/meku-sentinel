@@ -12,3 +12,17 @@ CoinGecko × Superteam "Long Tail" hackathon and contained in this repository (f
   are used under their respective licenses.
 - CoinGecko / GeckoTerminal and Solana names refer to third-party services used as data sources; no affiliation or endorsement
   is implied. Market data is attributed as required by the CoinGecko attribution guide and is not redistributed in bulk.
+
+## CoinGecko-derived data retention
+
+- SENTINEL requests CoinGecko onchain data only to decide a single assessment. The values it keeps are the normalized evidence facts
+  of that assessment (each with its source route, timestamps and digest), shown only to the guest session that requested it.
+  The public demo catalog shows one token address chosen from CoinGecko trending pools; that choice is cached for 15 minutes.
+  It does not build a market-data history, offer a data feed or export, or redistribute CoinGecko data in bulk.
+- Retention: assessments with their evidence facts, receipts, idempotency records and watch events are deleted automatically
+  7 days after they were created or ended; the last CoinGecko WebSocket price per watched token (kept for diagnostics only) is
+  deleted after 1 day. The purge runs from the Durable Object alarm (`apps/worker/src/retention.ts`; docs/API.md "Data retention").
+- Signed receipts contain no CoinGecko values: only digests (`evidenceDigest`, `intentHash`, `policyHash`) and the decision.
+- The 7-day period is this project's own choice for a short-lived hackathon demo (long enough to review a judged run). It has not
+  been confirmed by CoinGecko or by the hackathon organizers; if CoinGecko's API terms for the plan in use require a shorter period or
+  forbid storing derived values, that requirement wins and the period must be shortened.

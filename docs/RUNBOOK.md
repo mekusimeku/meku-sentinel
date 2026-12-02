@@ -22,16 +22,53 @@ Secrets (set by the owner; never by the build agent, never in git):
 | Secret | Required | Notes |
 |---|---|---|
 | `COINGECKO_API_KEY` | for live market data | Cloudflare dashboard → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → Add → type Secret. Or `npx wrangler secret put COINGECKO_API_KEY`. |
-| `SENTINEL_ADMIN_TOKEN` | optional | ≥24 random chars; enables `POST /api/v1/admin/kill-switch`. |
-| `SENTINEL_SIGNING_KEY` | optional | private Ed25519 JWK for the live issuer; if unset the Durable Object generates and stores its own key. |
+| `SENTINEL_ADMIN_TOKEN` | optional | 24..512 printable ASCII characters, no spaces (0x21-0x7E); e.g. `openssl rand -base64 32` or `openssl rand -hex 32`. Enables `POST /api/v1/admin/kill-switch`. Any other value (shorter, spaces, non-ASCII) leaves admin disabled (403). |
+| `SENTINEL_SIGNING_KEY` | optional | private Ed25519 JWK (`{"kty":"OKP","crv":"Ed25519","d":…,"x":…}`) for the live issuer; see "Signing keys and rotation". If unset the Durable Object generates and stores its own key. |
+
+## Signing keys and rotation
+- The live signing key lives in the live Durable Object's private storage. The rotation check runs on the first signing or keyset
+  read after each Durable Object start (setting or changing a secret redeploys the Worker, which restarts the object).
+- **Rotate to a provisioned key**: set `SENTINEL_SIGNING_KEY` to a new private JWK. If it differs from the stored active key (including
+  a key the Durable Object generated itself, as on the hosted deployment today), SENTINEL rotates: the previous key becomes `retiring`
+  in `/.well-known/sentinel-keys.json` with its `notAfter` cut to 1 h after the rotation (receipts it signed live ≤ 30 s, keysets are
+  cached ≤ 60 s), its private half is deleted, and the new key signs from then on. Its kid is `live-<yyyymmdd>-<8 chars of
+  SHA-256(x)>` unless the JWK carries an unused kid in that format. Re-deploying with the same secret changes nothing.
+- **Removing the secret** does not switch keys: the stored copy of the last provisioned key keeps signing until another secret is set.
+- **Key validity**: every key is valid for 90 days from first use. A Durable-Object-generated key is replaced automatically 7 days
+  before its `notAfter` (same overlap rules). A provisioned key is never replaced automatically: past its `notAfter` SENTINEL stops
+  signing (assessments fail closed) until a new secret is provisioned, so rotate it before then.
+- **Compromised key**: provision a new `SENTINEL_SIGNING_KEY` (rotation above). The old key's validity ends 1 h later; until then
+  receipts still need a CURRENT status, and the status binds the exact signed payload (`payloadHash`), so a stolen key cannot
+  make a receipt for an intent SENTINEL did not decide. There is no admin route to mark a key `revoked`; a provisioned key that
+  the keyset lists as `revoked` is refused (no signing).
+- The replay key is always Durable-Object-generated and rotates on the same schedule.
 
 ## Verify after deploy
-`GET /api/v1/health` → `buildSha` equals the deployed commit; providers OK; `GET /.well-known/sentinel-keys.json`; run the Developers
+`GET /api/v1/health` → `buildSha` equals the deployed commit; providers OK; `GET /api/v1/ready` → 200 (503 means the kill switch is on
+or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason); `GET /.well-known/sentinel-keys.json`; run the Developers
 screen self-check; record results in docs/EVIDENCE_LEDGER.md.
+
+## Abuse limits (hosted guest demo)
+- Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
+- Live watches: 2 per session, 3 per client, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches: 2 per session,
+  4 per client, 40 in total, in their own Durable Object, so live watches can never take the Lab's capacity.
+- Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
+  per-minute cap; the last 20 % of each daily cap is kept for clients that have used almost none that day.
+- Residual: an attacker with many networks (more than ten /48s or /24s) can still use up the hourly session cap or the daily caps.
+  If that happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
+- Client addresses are never stored: only a keyed hash of the /64 or /32 bucket (HMAC under a random pepper in Durable Object storage,
+  replaced every UTC day).
+
+## Data retention (automatic)
+The Durable Object alarm runs a purge at most hourly (`apps/worker/src/retention.ts`): assessments (with their CoinGecko- and
+RPC-derived evidence), receipts, idempotency records, finished watches and their events are deleted 7 days after creation / expiry
+/ end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client hash 24 h after expiry; rate-limit
+and share counters when their window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
+there is no manual purge route.
 
 ## Kill switch / disable
 - Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.
-- With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes current watch receipts.
+- With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes current watch receipts. `GET /api/v1/ready` then answers 503.
 
 ## Rollback
 Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).

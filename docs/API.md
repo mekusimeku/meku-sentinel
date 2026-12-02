@@ -3,17 +3,37 @@
 Base URL: the deployment origin (e.g. `https://meku-sentinel.mekusi-team.workers.dev`). JSON only (`Content-Type: application/json`),
 request bodies <= 8 KiB, unknown fields rejected. Auth: `Authorization: Bearer <sessionToken>` (never in query strings).
 Errors: `{"error":{"code","message","requestId","retryable"}}` with 400/401/403/404/405/409/413/415/429(+Retry-After)/503. No stack traces.
+The SSE routes use the same envelope for their errors. A 405 carries an `Allow` header listing the path's methods.
 Every response carries `x-request-id`, `cache-control: no-store` for dynamic data, and security headers (CSP, nosniff, frame-ancestors 'none').
+Methods: every REST `GET` route also answers `HEAD` (same status and headers, no body), except the SSE event streams. `OPTIONS` on
+any REST path answers `204` with `Allow` and no CORS headers: the API is same-origin only, so cross-origin preflights fail by design.
+`/mcp` keeps its own transport rules (POST only; anything else is 405 with `Allow: POST`).
 
 ## Sessions (bounded guest demo principal)
-`POST /api/v1/sessions` body `{}` -> 201 `{ sessionToken, expiresAt, limits: { assessmentsPerHour, maxActiveWatches, maxWatchSec } }`
-Opaque random token, stored only as SHA-256; TTL 60 min; per-IP (hashed) creation rate limit. No signup, no PII.
+`POST /api/v1/sessions` with no body or body exactly `{}` (any field -> 400; a non-JSON body -> 415; chunked bodies are read too)
+-> 201 `{ sessionToken, expiresAt, limits: { assessmentsPerHour, maxActiveWatches, maxWatchSec, sessionTtlSec,
+maxActiveWatchesPerClient, aiDailyUnitsPerClient, coingeckoDailyCallsPerClient } }`.
+Opaque random token, stored only as SHA-256; TTL 60 min. No signup and no account data.
+Creation limits per hour (fixed windows, all-or-nothing, 429 with `Retry-After` = seconds to the next window): 12 per client
+(one IPv6 /64, or one IPv4 address), 60 per client network (one IPv6 /48, or one IPv4 /24), 600 in total.
+Client addresses: the Worker passes `cf-connecting-ip` to the Durable Object, which keeps only a keyed hash of the client bucket
+(HMAC-SHA-256 under a random pepper that is replaced every UTC day; the raw address is never stored or logged). That hash is kept
+with the session for at most 24 h after the session expires, and in rate-limit counters only until their window has ended.
+A "client" in the limits below is that bucket, across all of its sessions.
 
 ## Health
-`GET /api/v1/health` -> `{ service, status: 'ok'|'degraded', buildSha, environment: 'live', time, liveEnabled, accessEndsAt,
+`GET /api/v1/health` -> `{ service, status: 'ok'|'degraded', buildSha, environment: 'live', time, liveEnabled, killSwitch, accessEndsAt,
   policy: { id, version, hash }, ai: { state, provider, model, lastSuccessAt }, providers: { coingeckoRest, coingeckoWs, solanaRpc } each { state: 'UNKNOWN'|'OK'|'DEGRADED'|'DOWN'|'DISABLED', lastSuccessAt },
-  budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap }, watches: { active, max } }`
-Coarse timestamps only; no keys, internal paths or raw provider errors. `GET /api/v1/ready` -> 200/503 readiness.
+  budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap, wsDailyMessages }, watches: { active, max } }`
+Coarse timestamps only; no keys, internal paths or raw provider errors.
+`GET /api/v1/ready` -> 200 `{ ready: true, status, reasons: [] }` when the live service accepts assessments and may call providers
+(`SENTINEL_LIVE_ENABLED=true` and the kill switch off); otherwise 503 `{ ready: false, status, reasons: ['KILL_SWITCH' | 'LIVE_DISABLED'] }`
+with `Retry-After`. Degraded or disabled providers do not make it unready (they yield REVIEW, a valid answer); `status` reports them.
+`GET /api/v1/stream/status` (no auth) -> `{ stream: { state, connectedAt, lastMessageAt, lastObservationAt, messagesReceived, observations,
+subscriptions, reconnectAttempts, nextReconnectAt, lastError, handshake: { connectionEstablished, welcome, subscriptionConfirmed,
+tokensAcknowledged }, observedMessageKinds } }` (CoinGecko WebSocket diagnostics; `lastError` is server-generated text). `state` is the
+same value as health `providers.coingeckoWs.state` and every live `WatchState.stream`: `DISABLED` whenever the stream may not run
+(no key, live disabled, kill switch, access ended, operator switch).
 
 ## Policy and demo catalog
 `GET /api/v1/policies/demo-conservative-v1` -> `{ config: PolicyConfig, hash }`
@@ -28,22 +48,40 @@ same requestId + same normalized intent -> 200 with the stored assessment (`idem
 
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
-Limits: per session 2 active, global 10 active. Rechecks: every 30 s (dedup per mint), CoinGecko WebSocket price updates trigger an
-earlier recheck (debounced per mint), and expiry is enforced logically at read time.
+Limits (429 `QUOTA_EXCEEDED`): per session 2 active, per client 3 active (all of its sessions), global 10 active. Rechecks: every 30 s
+(dedup per mint), CoinGecko WebSocket price updates trigger an earlier recheck (debounced per mint), and expiry is enforced logically at read time.
+Budget shares: provider and AI calls made for a client (its assessments, watch starts and its watches' rechecks) may use at most 20 % of
+the daily Workers AI cap and of the daily CoinGecko REST cap, and at most half of the CoinGecko REST per-minute cap. The last 20 % of
+each daily cap is kept for clients that have used less than 4 AI units / 15 CoinGecko calls that day. A spent share degrades honestly:
+the calls are recorded as `BUDGET_DENIED`, the AI trace says `BUDGET_EXHAUSTED`, and the deterministic decision is REVIEW (never ALLOW)
+when required evidence could not be collected. Other clients are unaffected.
 `GET /api/v1/watches/:watchId` (auth, owner) -> `{ watch, currentReceipt: SignedReceipt | null, events: WatchEvent[] (last 25) }`
 `DELETE /api/v1/watches/:watchId` (auth, owner) -> 200 `{ watch }`; stops monitoring, revokes the current receipt, idempotent.
 `GET /api/v1/watches/:watchId/events` (auth, owner) -> `text/event-stream`. Each event: `id: <seq>`, `event: <WatchEventType>`, `data: <WatchEvent JSON>`.
-Resume with `Last-Event-ID` header (or `?after=<seq>`). Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
+Resume with the `Last-Event-ID` header or `?after=<seq>` (events with a greater seq follow; when both are sent the header wins).
+Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
 retained window the server sends `event: reset` and the client must re-fetch `GET /watches/:id`. Disconnecting does not stop the watch.
+Unknown, foreign or malformed watch ids -> 404 with the REST error envelope and `cache-control: no-store`. No `HEAD`.
 Browsers use `fetch()` streaming (so the Authorization header is sent), not `EventSource`.
 
 ## Receipts
 `GET /api/v1/receipts/:receiptId/status` -> `ReceiptStatus` (no-store). The receiptId (128-bit random) is the capability; unknown ids -> 404.
 `state` is CURRENT only if not revoked, not superseded, not expired at `checkedAt`. `policyCurrent` false => consumers refuse with POLICY_NO_LONGER_CURRENT.
-`GET /.well-known/sentinel-keys.json` -> live `KeySet` (public keys only). Replay keys: `GET /replay/.well-known/sentinel-keys.json`.
+`payloadHash` (additive) = lowercase hex SHA-256 of the UTF-8 RFC 8785 JCS of the signed payload SENTINEL stored for this receipt id. It
+binds the status to the exact payload (intentHash, evidenceDigest, audience, ...): consumers (`@sentinel/client`, the in-browser
+verifier, MCP `sentinel_receipt_verify`) refuse with STATUS_NOT_CURRENT when it differs from the receipt they hold, so a receipt
+re-signed under a genuine receipt id (e.g. with a stolen key, for another intent) never verifies. Every status this Worker serves carries it.
+Receipts and their status are deleted with the other assessment data after 7 days (see Data retention); an unknown id is 404, which
+consumers treat as STATUS_UNAVAILABLE (refuse).
+`GET /.well-known/sentinel-keys.json` -> live `KeySet` (public keys only; `cache-control: public, max-age=60`). Replay keys:
+`GET /replay/.well-known/sentinel-keys.json`. A rotated-out key stays listed as `retiring` (valid for a 1 h overlap); see docs/RUNBOOK.md.
+`GET /.well-known/sentinel-verifier.json` -> `{ issuer, audience, policyHash, keysetPath, maxTtlSec }`: the live verification
+configuration consumers pin (`maxTtlSec` 60 is the verifier's TTL ceiling; SENTINEL itself issues receipts of at most 30 s).
 
 ## Replay / Challenge Lab (environment = replay; separate Durable Object, storage, signing key, issuer path, UI banner)
 `POST /api/v1/replay/watches` (auth) body `{ scenario: 'baseline-pass' }` -> 201 `{ watch, assessment }` built from synthetic fixtures (REPLAY_FIXTURE facts).
+Capacity: the Challenge Lab has its own watch capacity (separate Durable Object), which live watches can never consume: 40 active in
+total, 4 per client, 2 per session, 900 s each, 60 starts per session per hour. Replay spends no provider or AI budget.
 `POST /api/v1/replay/watches/:id/inject` (auth, owner) body `{ change: 'LOWER_RESERVE' | 'REMOVE_PRICE' | 'STALE_PRICE' | 'DIVERGE_PRICE' | 'RESTORE' }`
 -> 200 `{ watch, assessment, previousReceiptStatus }` (old receipt is superseded/revoked; new revision issued).
 `GET /api/v1/replay/watches/:id`, `DELETE /api/v1/replay/watches/:id`, `GET /api/v1/replay/receipts/:id/status` mirror the live routes.
@@ -51,7 +89,25 @@ Replay receipts have `environment: "replay"`, issuer `<origin>/replay`, kid pref
 
 ## Admin
 `POST /api/v1/admin/kill-switch` body `{ enabled: boolean }` with `Authorization: Bearer <SENTINEL_ADMIN_TOKEN>` (server secret; if unset, admin is disabled).
+The admin token may be any 24..512 printable ASCII characters without spaces (0x21-0x7E, e.g. `openssl rand -base64 32` or `openssl rand -hex 32`);
+both sides are compared as SHA-256 digests in constant time. A secret outside that charset disables admin (403), like an unset one.
 Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revokes current watch receipts.
+
+## Deploy staging relay (operator tooling, not an application API)
+`PUT /__stage/<sha256 hex>` (body: one chunk of the build) -> 204 only when the hash is on an unexpired list that an authenticated
+Cloudflare API call wrote beforehand and the body hashes to the path; otherwise 404 (400 when the body does not match, 413 above 64 KiB). It stores
+content-addressed chunks of `dist/worker.js` for the hash-verified deploy path (docs/RUNBOOK.md). It cannot change the running Worker.
+
+## Data retention
+Stored only in the Durable Objects' private SQLite storage, and deleted automatically by the Durable Object alarm (purge at most
+hourly, so deletion happens within 1 h of the limit):
+- assessments (including their CoinGecko- and RPC-derived evidence facts), receipts and their status, idempotency records, finished
+  watches and their events: 7 days after creation / expiry / end;
+- CoinGecko WebSocket last-price rows (diagnostics only): 1 day;
+- guest sessions and their keyed client hash: 24 h after the session expired;
+- rate-limit and per-client share counters: when their window has ended.
+Global budget counters, circuit breakers, provider health, signing keys (public halves, plus the private half of the active key) and
+configuration hold no personal or provider data and are kept.
 
 ## MCP (Streamable HTTP)
 `POST /mcp` JSON-RPC 2.0. Supports `initialize` (protocol versions 2025-03-26, 2025-06-18, 2025-11-25; negotiated), `notifications/initialized`,
