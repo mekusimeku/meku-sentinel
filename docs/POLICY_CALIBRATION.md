@@ -34,7 +34,7 @@ every attempt including retries.
   `administrativeCapabilityContext`; context never yields ALLOW (property-tested).
 - Policy hash after C2+C4+C5: `aab0d56b342fa29e24e4a54b3788f42352cf777d4fd9b29020795c2088058bc3`.
 
-## Kernel hardening from the independent policy review (reviewed SHA 8051832, applied 2026-12-02 ~14:20 UTC)
+## Kernel hardening from the independent policy review (reviewed SHA 8051832, applied 2026-12-02 ~14:10 UTC)
 The reviewer's verdict was PASS WITH FIXES, with no critical or high findings. Every finding came from a probe that returned
 ALLOW, or overstated coverage, before the fix. Each one is now pinned in `packages/policy/test/review-hardening.test.ts`,
 which has 30 tests.
