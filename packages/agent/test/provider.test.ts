@@ -145,3 +145,73 @@ describe('withAiBudget', () => {
     expect(reports).toEqual([['WORKERS_AI', 'TIMEOUT', null]]);
   });
 });
+
+describe('workersAiProvider hedging (tail latency; real timers, short delays)', () => {
+  const ok = (tag: string) => ({ choices: [{ message: { content: JSON.stringify({ tag }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  /** A binding whose n-th call resolves after delays[n] ms (or never, for -1) and records aborts. */
+  function binding(delays: number[], fail: boolean[] = []) {
+    const calls: Array<{ aborted: boolean }> = [];
+    const ai = {
+      run: (_m: string, _i: unknown, o?: { signal?: AbortSignal }) => {
+        const n = calls.length;
+        const rec = { aborted: false };
+        calls.push(rec);
+        o?.signal?.addEventListener('abort', () => { rec.aborted = true; });
+        const d = delays[n] ?? -1;
+        return new Promise((resolve, reject) => {
+          if (d < 0) return;
+          setTimeout(() => (fail[n] ? reject(new Error('boom')) : resolve(ok(`leg${n}`))), d);
+        });
+      },
+    };
+    return { ai, calls };
+  }
+  const req = { ...REQ, timeoutMs: 400 };
+
+  it('a fast first leg never hedges and never reserves', async () => {
+    const { ai, calls } = binding([10]);
+    const reserve = vi.fn(async () => true);
+    const out = await workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 100, reserve }).complete(req);
+    expect(JSON.parse(out.text).tag).toBe('leg0');
+    expect(calls).toHaveLength(1);
+    expect(reserve).not.toHaveBeenCalled();
+  });
+  it('a slow first leg gets one hedge; the faster hedge wins and the slow leg is aborted', async () => {
+    const { ai, calls } = binding([-1, 20]);
+    const reserve = vi.fn(async () => true);
+    const out = await workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 50, reserve }).complete(req);
+    expect(JSON.parse(out.text).tag).toBe('leg1');
+    expect(calls).toHaveLength(2);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(calls[0]!.aborted).toBe(true);
+  });
+  it('no hedge without a budget unit: the first leg runs alone and can still time out', async () => {
+    const { ai, calls } = binding([-1, 5]);
+    const reserve = vi.fn(async () => false);
+    await expect(workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 50, reserve }).complete(req)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(calls).toHaveLength(1);
+  });
+  it('a first leg that fails before the hedge delay fails the call (provider errors are not turned into retries)', async () => {
+    const { ai, calls } = binding([5, 5], [true, false]);
+    const reserve = vi.fn(async () => true);
+    await expect(workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 100, reserve }).complete(req)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(calls).toHaveLength(1);
+    expect(reserve).not.toHaveBeenCalled();
+  });
+  it('a leg failing while the other still runs does not end the call', async () => {
+    const { ai } = binding([120, 60], [false, true]);
+    const out = await workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 30, reserve: async () => true }).complete(req);
+    expect(JSON.parse(out.text).tag).toBe('leg0');
+  });
+  it('both legs slow: one TIMEOUT for the call and every leg aborted', async () => {
+    const { ai, calls } = binding([-1, -1]);
+    await expect(workersAiProvider(ai, '@cf/openai/gpt-oss-20b', { afterMs: 50, reserve: async () => true }).complete(req)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => c.aborted)).toBe(true);
+  });
+  it('without hedge options the provider behaves as before (single request)', async () => {
+    const { ai, calls } = binding([-1, 5]);
+    await expect(workersAiProvider(ai, '@cf/openai/gpt-oss-20b').complete(req)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(calls).toHaveLength(1);
+  });
+});

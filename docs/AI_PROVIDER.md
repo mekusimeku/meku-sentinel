@@ -188,6 +188,19 @@ After the switch, hosted PLAN calls at 678e28b timed out again: 8.5–8.9 s, 3 o
   - Both PLAN and EXPLAIN now make one bounded repair attempt after an empty, malformed or schema-invalid output, when time allows.
     A length-capped runaway returns no content, so it counts as an empty output. Timeouts and provider errors are never retried.
 
+### Queued binding calls and hedged requests (hosted, 2026-12-02 15:55 UTC)
+With PLAN skipped and the token caps in place, one EXPLAIN in three still reached the 9 s cap on hosted (BONK, 15:55:42 UTC), even
+though an 800-token completion finishes in about 6.3 s at the measured rate. That points to queueing on the binding path, not long
+generation. The worker therefore hedges:
+- A Workers AI call that has not answered after `AI_HEDGE_AFTER_MS` = 4 s (normal answers take 2.2–3.6 s) gets exactly one
+  duplicate request.
+- The first usable answer wins and the other request is aborted.
+- The duplicate's budget unit is reserved first. Without a unit there is no hedge.
+- A first request that fails before the hedge delay fails the call, so provider errors never become retries.
+- Unit tests cover all of these paths (`packages/agent/test/provider.test.ts`).
+
+Hedges count against the daily cap like any other request, so the Neuron bound above still holds.
+
 ## Time budget (`AGENT_LIMITS`)
 
 One absolute deadline (`AgentInput.deadlineMs` / `explain`'s `deadlineMs`, Clock ms) is shared by PLAN, tools and

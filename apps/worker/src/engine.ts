@@ -14,6 +14,8 @@ import type { PendingEvent, Store } from './store';
 
 export const RANK: Record<Decision, number> = { ALLOW: 0, REVIEW: 1, BLOCK: 2 };
 export const INTERACTIVE_BUDGET_MS = 20_000;
+/** Hedge delay for Workers AI calls (hosted 2026-12-02: normal answers 2.2-3.6 s; a minority queued past 9 s). */
+export const AI_HEDGE_AFTER_MS = 4_000;
 /** Overall evidence-collection budget per collection / optional tool run (EvidenceDeps.limits.collectionBudgetMs). */
 export const EVIDENCE_BUDGET_MS: Record<'interactive' | 'background', number> = { interactive: 10_000, background: 20_000 };
 
@@ -74,7 +76,10 @@ function aiProvider(ctx: EngineContext, priority: 'interactive' | 'background'):
   // Workers AI usage inside its free daily allocation. The trace reports DISABLED for those runs (never claimed as AI).
   if (priority !== 'interactive') return null;
   if (!ctx.settings.hasAi || !ctx.env.AI || !ctx.aiEnabled() || ctx.environment !== 'live') return null;
-  return withAiBudget(workersAiProvider(ctx.env.AI, ctx.settings.aiModel), ctx.budget, priority);
+  // Hedged requests: a binding call that has not answered after AI_HEDGE_AFTER_MS (normal: 2-4 s, measured) gets one
+  // duplicate, whose budget unit is reserved first; no unit, no hedge. Every request still counts against the daily cap.
+  const hedge = { afterMs: AI_HEDGE_AFTER_MS, reserve: async () => (await ctx.budget.reserve('WORKERS_AI', 1, priority)).ok };
+  return withAiBudget(workersAiProvider(ctx.env.AI, ctx.settings.aiModel, hedge), ctx.budget, priority);
 }
 
 /**

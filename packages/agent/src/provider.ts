@@ -140,22 +140,100 @@ export function normalizeWorkersAiOutput(raw: unknown): ModelCompletion {
   return { text, ...usage };
 }
 
-export function workersAiProvider(ai: WorkersAiBinding, model: string): ModelProvider {
+/** Optional hedging for tail latency (observed live: a minority of binding calls queue well past the normal 2-4 s). */
+export interface HedgeOptions {
+  /** Start one duplicate request if the first has not answered after this many ms. */
+  afterMs: number;
+  /** Must reserve the duplicate's budget unit; a false/denied answer means no hedge (the first call continues alone). */
+  reserve: () => Promise<boolean>;
+}
+
+/**
+ * Workers AI provider. With `hedge`, a call that has not answered after `hedge.afterMs` gets exactly one duplicate
+ * request (its budget unit reserved first); the first usable answer wins and the other request is aborted. A leg that
+ * fails while the other is still running does not end the call. The per-call timeout covers both legs.
+ */
+export function workersAiProvider(ai: WorkersAiBinding, model: string, hedge?: HedgeOptions): ModelProvider {
   return {
     provider: AI_PROVIDER_ID,
     model,
     async complete(req: ModelRequest): Promise<ModelCompletion> {
       const input = buildWorkersAiInput(model, req);
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      let raw: unknown;
+      const controllers: AbortController[] = [];
+      const leg = (): Promise<ModelCompletion> => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        if (controller) controllers.push(controller);
+        return Promise.resolve()
+          .then(() => ai.run(model, input, controller ? { signal: controller.signal } : undefined))
+          .then(normalizeWorkersAiOutput);
+      };
+      const abortAll = () => {
+        for (const c of controllers) {
+          try {
+            c.abort();
+          } catch {
+            /* aborting is best effort */
+          }
+        }
+      };
+      const race = new Promise<ModelCompletion>((resolve, reject) => {
+        let pending = 0;
+        let settled = false;
+        let firstError: unknown = null;
+        let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+        let reserving = false; // the hedge's budget reservation is in flight
+        const fail = () => {
+          if (settled) return;
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          reject(firstError ?? new ModelCallError('PROVIDER_ERROR'));
+        };
+        const start = () => {
+          pending++;
+          leg().then(
+            (v) => {
+              if (settled) return;
+              settled = true;
+              if (hedgeTimer) clearTimeout(hedgeTimer);
+              resolve(v);
+            },
+            (e: unknown) => {
+              pending--;
+              if (firstError === null) firstError = e;
+              // Fail once no leg is running and no hedge is about to start. A first leg that fails before the hedge
+              // delay fails the call (a provider error is never turned into a retry); a failing leg never ends the
+              // call while the other leg is still running.
+              if (pending === 0 && !reserving) fail();
+            },
+          );
+        };
+        start();
+        if (hedge !== undefined && hedge.afterMs > 0) {
+          hedgeTimer = setTimeout(() => {
+            hedgeTimer = null;
+            if (settled || pending === 0) return;
+            reserving = true;
+            hedge
+              .reserve()
+              .catch(() => false)
+              .then((ok) => {
+                reserving = false;
+                if (settled) return;
+                if (ok) start();
+                else if (pending === 0) fail();
+              });
+          }, Math.floor(hedge.afterMs));
+        }
+      });
       try {
-        const call = Promise.resolve().then(() => ai.run(model, input, controller ? { signal: controller.signal } : undefined));
-        raw = await raceTimeout(call, req.timeoutMs, () => controller?.abort());
+        return await raceTimeout(race, req.timeoutMs, abortAll);
       } catch (e) {
         if (e instanceof Error && e.name === 'DeadlineExceeded') throw new ModelCallError('TIMEOUT');
+        if (e instanceof ModelCallError) throw e;
         throw new ModelCallError('PROVIDER_ERROR');
+      } finally {
+        abortAll();
       }
-      return normalizeWorkersAiOutput(raw);
     },
   };
 }
