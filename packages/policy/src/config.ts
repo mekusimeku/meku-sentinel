@@ -2,7 +2,8 @@
  * Published, versioned SENTINEL policy configurations and the Token-2022 extension catalog.
  * Pure data: no network, no clock, no storage.
  */
-import { POLICY_ID, parseDecimal, type ExtensionDisposition, type PolicyConfig } from '@sentinel/contracts';
+import {
+  isSolanaAddress, POLICY_ID, parseDecimal, type ExtensionDisposition, type PolicyConfig } from '@sentinel/contracts';
 
 /**
  * Token-2022 `ExtensionType` discriminator -> canonical name.
@@ -119,6 +120,14 @@ export const DEMO_CONSERVATIVE_V1: PolicyConfig = deepFreeze({
   freezeAuthority: 'REVIEW',
   extensionRules: EXTENSION_RULES_V1,
   unknownExtension: 'REVIEW',
+  // Calibration C2 (docs/POLICY_CALIBRATION.md): CoinGecko top-20 holder distribution may satisfy the concentration requirement.
+  holderConcentrationMaxAgeSec: 86_400,
+  // Pools must pair the mint with one of these assets: wrapped SOL, USDC, USDT (anti reserve-inflation).
+  eligibleCounterpartMints: [
+    'So11111111111111111111111111111111111111112',
+    'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f',
+  ],
 } satisfies PolicyConfig);
 
 const POLICIES: ReadonlyMap<string, PolicyConfig> = new Map([[DEMO_CONSERVATIVE_V1.id, DEMO_CONSERVATIVE_V1]]);
@@ -165,6 +174,11 @@ export function validatePolicyConfig(p: unknown): string[] {
   if (c.mintAuthority !== 'ALLOW' && c.mintAuthority !== 'REVIEW') errs.push('mintAuthority');
   if (c.freezeAuthority !== 'ALLOW' && c.freezeAuthority !== 'REVIEW') errs.push('freezeAuthority');
   if (c.unknownExtension !== 'REVIEW' && c.unknownExtension !== 'BLOCK') errs.push('unknownExtension');
+  if (c.holderConcentrationMaxAgeSec !== undefined && !isIntIn(c.holderConcentrationMaxAgeSec, 0, 7 * 86_400)) errs.push('holderConcentrationMaxAgeSec');
+  if (c.eligibleCounterpartMints !== undefined) {
+    const l = c.eligibleCounterpartMints;
+    if (!Array.isArray(l) || l.length > 16 || !l.every((m) => isSolanaAddress(m)) || new Set(l).size !== l.length) errs.push('eligibleCounterpartMints');
+  }
   const rules = c.extensionRules;
   if (typeof rules !== 'object' || rules === null || Array.isArray(rules)) {
     errs.push('extensionRules');

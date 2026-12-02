@@ -1,0 +1,75 @@
+// Unit tests (synthetic evidence) for lead-integration calibrations: C2 holder concentration and eligible counterparts.
+import { describe, expect, it } from 'vitest';
+import type { EvidenceField, HolderConcentrationInput, PolicyEvidence } from '@sentinel/contracts';
+import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
+import { buildIntent, buildValidEvidence, syntheticAddress } from '../../../tests/matrix/fixtures';
+
+const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
+const iso = (ms: number) => new Date(ms).toISOString();
+const holders = (pct: string, ageSec = 600, over: Partial<EvidenceField<HolderConcentrationInput>> = {}): EvidenceField<HolderConcentrationInput> => ({
+  status: 'OK', value: { top20SharePct: pct, holdersCount: '4321', lastUpdated: iso(NOW - ageSec * 1000) }, factIds: ['ev:market.holders_top20_pct'],
+  observedAt: iso(NOW - ageSec * 1000), fetchedAt: iso(NOW - 2000), ...over,
+});
+const noChainTop = (e: PolicyEvidence): PolicyEvidence => ({ ...e, topAccounts: { status: 'ERROR', value: null, factIds: ['ev:chain.top_accounts'], observedAt: null, fetchedAt: iso(NOW - 2000), note: 'RPC 429' } });
+const codes = (e: PolicyEvidence, n = '250') => evaluatePolicy(buildIntent(n), e, DEMO_CONSERVATIVE_V1, NOW);
+
+describe('C2: CoinGecko holders as alternative concentration source', () => {
+  it('baseline sanity: fully valid fixture is ALLOW with 7/7 coverage', () => {
+    const r = codes(buildValidEvidence(NOW));
+    expect(r.decision).toBe('ALLOW');
+    expect(r.coverage).toEqual({ valid: 7, required: 7 });
+  });
+  it('chain top accounts refused (429) and no holder data => REVIEW (abstain), as before', () => {
+    const r = codes(noChainTop(buildValidEvidence(NOW)));
+    expect(r.decision).toBe('REVIEW');
+    expect(r.reasons.map((x) => x.code)).toContain('REQUIRED_EVIDENCE_ERROR');
+  });
+  it('chain refused but fresh holder data below max => concentration satisfied; INFO surfaced; coverage 7/7', () => {
+    const r = codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('47.75') });
+    expect(r.decision).toBe('ALLOW');
+    expect(r.coverage).toEqual({ valid: 7, required: 7 });
+    const info = r.reasons.find((x) => x.code === 'CONCENTRATION_FROM_HOLDERS');
+    expect(info?.severity).toBe('INFO');
+    const m = r.metrics.find((x) => x.name === 'topAccountShare');
+    expect(m?.value).toBe('0.4775');
+    expect(m?.label).toMatch(/holders/i);
+  });
+  it('holder share above 0.75 => REVIEW TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM; exactly 75 passes', () => {
+    expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('75.0001') }).reasons.map((x) => x.code)).toContain('TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM');
+    expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('75') }).decision).toBe('ALLOW');
+  });
+  it('when both sources exist, the stricter (larger) share decides', () => {
+    const r = codes({ ...buildValidEvidence(NOW), holderConcentration: holders('80') });
+    expect(r.decision).toBe('REVIEW');
+    expect(r.reasons.some((x) => x.code === 'TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM' && x.field === 'holderConcentration')).toBe(true);
+  });
+  it('stale (>24 h), future-dated, inconsistent, malformed or out-of-range holder data is ignored => abstain', () => {
+    const bad: Array<EvidenceField<HolderConcentrationInput>> = [
+      holders('40', 86_401),
+      holders('40', -60),
+      holders('40', 600, { observedAt: iso(NOW - 1000) }),
+      holders('NaN'), holders('-1'), holders('100.0001'), holders('1e9'),
+      holders('40', 600, { status: 'MISSING', value: null }),
+      holders('40', 600, { factIds: [] }),
+    ];
+    for (const h of bad) expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: h }).decision, JSON.stringify(h)).toBe('REVIEW');
+  });
+});
+
+describe('eligible counterpart assets', () => {
+  it('a pool whose counterpart is not WSOL/USDC/USDT is INVALID evidence => REVIEW, never BLOCK/ALLOW from its reserve', () => {
+    const e = buildValidEvidence(NOW);
+    const pool = { ...e.pool, value: { ...e.pool.value!, counterpartMint: syntheticAddress(77), reserveUsd: '9957381942.9412' } };
+    const r = codes({ ...e, pool });
+    expect(r.decision).toBe('REVIEW');
+    expect(r.reasons.some((x) => x.code === 'REQUIRED_EVIDENCE_INVALID' && x.field === 'pool')).toBe(true);
+    const tiny = codes({ ...e, pool: { ...pool, value: { ...pool.value, reserveUsd: '10' } } });
+    expect(tiny.decision).toBe('REVIEW');
+    expect(tiny.reasons.map((x) => x.code)).not.toContain('RESERVE_BELOW_MINIMUM');
+  });
+  it('the published list is exactly WSOL, USDC, USDT', () => {
+    expect(DEMO_CONSERVATIVE_V1.eligibleCounterpartMints).toEqual([
+      'So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f',
+    ]);
+  });
+});

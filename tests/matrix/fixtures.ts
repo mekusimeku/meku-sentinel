@@ -34,7 +34,7 @@ export const SYNTH = {
   mint: syntheticAddress(11),
   poolA: syntheticAddress(21),
   poolB: syntheticAddress(22),
-  quoteMint: syntheticAddress(31),
+  quoteMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // real USDC mint: an eligible counterpart under demo-conservative-v1
   authority: syntheticAddress(41),
   delegate: syntheticAddress(51),
   hookProgram: syntheticAddress(61),

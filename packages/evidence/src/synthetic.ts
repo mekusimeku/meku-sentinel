@@ -28,7 +28,7 @@ import type { EvidenceBundle, PoolCandidate, SyntheticParams } from './types';
 export const SYNTHETIC_REPLAY_MINT = '3ysT4Z8wDuXrNRWgdSrj4QhxKvPVprPmiUHkE35gbu3u';
 export const SYNTHETIC_POOL_PRIMARY = 'GvWSJKsJ9wuX3LXE6E1PRiFkHzsQMyhS8Yh91zivDZPx'; // sha256(".../pool/1")
 export const SYNTHETIC_POOL_SECONDARY = 'HPKDoxfwczDSJCcqwQtjX8GJyYTmReni5oNKVWnzc21J'; // sha256(".../pool/2")
-export const SYNTHETIC_QUOTE_MINT = '5C8iH8CCfZ4JrWfxPVTovZD1BcoNdisb4un8wbvaqtce'; // sha256(".../quote/v1")
+export const SYNTHETIC_QUOTE_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'; // real USDC mint as the (eligible) counterpart of the synthetic replay token; prices are synthetic
 /** A Token-2022 extension discriminator that no released program version defines (used for UNKNOWN_EXTENSION). */
 export const SYNTHETIC_UNKNOWN_EXTENSION_TYPE = 64000;
 export const SYNTHETIC_SLOT = '300000000';

@@ -50,7 +50,7 @@ const BLOCK_CODES: ReadonlySet<ReasonCode> = new Set([
   'RESERVE_BELOW_MINIMUM',
   'EXPOSURE_ABOVE_MAXIMUM',
 ]);
-const INFO_CODES: ReadonlySet<ReasonCode> = new Set(['RETURN_5M_UNAVAILABLE', 'SINGLE_PROVIDER_FAMILY']);
+const INFO_CODES: ReadonlySet<ReasonCode> = new Set(['RETURN_5M_UNAVAILABLE', 'SINGLE_PROVIDER_FAMILY', 'CONCENTRATION_FROM_HOLDERS']);
 const CODE_INDEX: ReadonlyMap<ReasonCode, number> = new Map(REASON_CODES.map((c, i) => [c, i] as const));
 
 export function severityOf(code: ReasonCode): ReasonSeverity {
@@ -466,6 +466,24 @@ function sanitizeToolName(t: unknown): string {
   return typeof t === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(t) ? t : 'unknown_tool';
 }
 
+/** Validated CoinGecko holder concentration (calibration C2) or null when unusable. Optional evidence: never adds reasons itself. */
+function holderEvidence(field: unknown, p: PolicyConfig, nowMs: number, skewMs: number): { share: Rational; factIds: string[] } | null {
+  if (!isPlainObject(field) || field.status !== 'OK' || !isPlainObject(field.value)) return null;
+  const ids = Array.isArray(field.factIds) && field.factIds.length > 0 && field.factIds.length <= MAX_FACT_IDS && field.factIds.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 200) ? [...new Set(field.factIds as string[])] : null;
+  if (ids === null) return null;
+  const v = field.value;
+  const obs = typeof field.observedAt === 'string' ? parseRfc3339(field.observedAt) : null;
+  const upd = typeof v.lastUpdated === 'string' ? parseRfc3339(v.lastUpdated) : null;
+  if (obs === null || upd === null || obs !== upd || obs - nowMs > skewMs) return null;
+  const maxAge = (p.holderConcentrationMaxAgeSec ?? 86_400) * 1000;
+  if (nowMs - obs > maxAge) return null;
+  if (typeof v.top20SharePct !== 'string' || v.top20SharePct.length > 60) return null;
+  let pct: Rational;
+  try { pct = parseProviderDecimal(v.top20SharePct); } catch { return null; }
+  if (pct.isNegative() || pct.gt(Rational.of(100n))) return null;
+  return { share: pct.div(Rational.of(100n)), factIds: ids };
+}
+
 function requiredCount(p: unknown): number {
   if (!isPlainObject(p)) return 7;
   return 5 + (p.requireTopAccounts === false ? 0 : 1) + (p.requirePriceCrossCheck === false ? 0 : 1);
@@ -526,7 +544,9 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   const network = ev.intake('network', e.network, true);
   const mintF = ev.intake('mintAccount', e.mintAccount, true);
   const supplyF = ev.intake('supplyCheck', e.supplyCheck, true);
-  const topF = ev.intake('topAccounts', e.topAccounts, p.requireTopAccounts);
+  // C2: CoinGecko top-20 holder distribution is an alternative concentration source (validated, fresh, never in the future).
+  const holder = holderEvidence(e.holderConcentration, p, nowMs, c.skewMs);
+  const topF = ev.intake('topAccounts', e.topAccounts, p.requireTopAccounts && holder === null);
   const poolF = ev.intake('pool', e.pool, true);
   const p1F = ev.intake('pricePrimary', e.pricePrimary, true);
   const p2F = ev.intake('priceSecondary', e.priceSecondary, p.requirePriceCrossCheck);
@@ -666,6 +686,16 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     }
   }
 
+  if (holder !== null) {
+    if (!topF.parsed) {
+      R.add('CONCENTRATION_FROM_HOLDERS', 'holderConcentration', 'Chain top-20 token accounts were unavailable; concentration uses CoinGecko top-20 holders data (beta; includes CEX, treasury and pool wallets).', holder.factIds);
+      ev.metric(measured('topAccountShare', '(holders.top_10 + holders.11_20) / 100 (CoinGecko holders data)', 'Supply share held by the top 20 holders (CoinGecko holders data, beta; not token accounts)', holder.share, c.maxShare, holder.factIds));
+    }
+    if (holder.share.gt(c.maxShare)) {
+      R.add('TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM', 'holderConcentration', `The top 20 holders (CoinGecko holders data) hold ${show(holder.share)} of supply, above the maximum ${show(c.maxShare)}.`, holder.factIds);
+    }
+  }
+
   // -- pool reserve and exposure ---------------------------------------------------------------------------------
   if (poolF.usable) {
     const v = poolF.raw;
@@ -673,6 +703,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     let problem: string | null = null;
     if (!isPlainObject(v)) problem = 'pool value is malformed';
     else if (!isSolanaAddress(v.address) || !isSolanaAddress(v.counterpartMint)) problem = 'pool or counterpart address is not a Solana address';
+    else if (Array.isArray(p.eligibleCounterpartMints) && p.eligibleCounterpartMints.length > 0 && !p.eligibleCounterpartMints.includes(v.counterpartMint as string)) problem = 'pool counterpart is not an eligible counterpart asset under this policy (reported USD reserve could be inflated)';
     else if (v.orientation !== 'BASE' && v.orientation !== 'QUOTE') problem = 'pool orientation is malformed';
     else if (typeof v.candidates !== 'number' || !Number.isSafeInteger(v.candidates) || v.candidates < 0) problem = 'pool candidate count is malformed';
     else {
@@ -853,7 +884,9 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   }
 
   const requiredFields = [network, mintF, supplyF, topF, poolF, p1F, p2F].filter((f) => f.required);
-  const coverage = { valid: requiredFields.filter((f) => f.valid).length, required: requiredFields.length };
+  // When holder data satisfies the concentration requirement, it occupies the concentration slot in coverage.
+  const holderSlot = holder !== null && p.requireTopAccounts ? 1 : 0;
+  const coverage = { valid: requiredFields.filter((f) => f.valid).length + holderSlot, required: requiredFields.length + holderSlot };
   const metrics = METRIC_ORDER.map((n) => ev.metrics.get(n) ?? unavailable(n, M[n].formula, M[n].label, thresholdFor(n, p)));
 
   return { decision, reasons: R.sorted(), coverage, metrics, evaluatedAt, expiresAt: toRfc3339(expiresAtMs) };

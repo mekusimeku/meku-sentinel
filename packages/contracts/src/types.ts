@@ -206,6 +206,7 @@ export const REASON_CODES = [
   // INFO
   'RETURN_5M_UNAVAILABLE',
   'SINGLE_PROVIDER_FAMILY',
+  'CONCENTRATION_FROM_HOLDERS',
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 

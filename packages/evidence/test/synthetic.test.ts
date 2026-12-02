@@ -27,7 +27,8 @@ describe('synthetic constants', () => {
     expect(SYNTHETIC_REPLAY_MINT).toBe(await derived('meku-sentinel/replay-fixture/mint/v1'));
     expect(SYNTHETIC_POOL_PRIMARY).toBe(await derived('meku-sentinel/replay-fixture/pool/1'));
     expect(SYNTHETIC_POOL_SECONDARY).toBe(await derived('meku-sentinel/replay-fixture/pool/2'));
-    expect(SYNTHETIC_QUOTE_MINT).toBe(await derived('meku-sentinel/replay-fixture/quote/v1'));
+    // lead integration: the replay counterpart is the real USDC mint so the synthetic pool is eligible under demo-conservative-v1
+    expect(SYNTHETIC_QUOTE_MINT).toBe('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
     for (const a of [SYNTHETIC_REPLAY_MINT, SYNTHETIC_POOL_PRIMARY, SYNTHETIC_POOL_SECONDARY, SYNTHETIC_QUOTE_MINT]) expect(isSolanaAddress(a)).toBe(true);
     expect(EXTENSION_TYPE_NAMES[SYNTHETIC_UNKNOWN_EXTENSION_TYPE]).toBeUndefined();
   });

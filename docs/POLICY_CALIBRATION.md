@@ -17,3 +17,14 @@ C2 source facts (DOCS https://docs.coingecko.com/reference/token-info-contract-a
 `11_20`, `21_40`, `rest`. SENTINEL's holder share = (`top_10` + `11_20`) / 100, labeled "top-20 holders (CoinGecko holders data, beta;
 includes CEX/treasury wallets)". Errors doc: every request counts toward the per-minute limit, including 4xx/5xx — SENTINEL's budget counts
 every attempt including retries.
+
+## Applied at lead integration (2026-12-02 ~13:07 UTC)
+- C2 implemented: `holderConcentrationMaxAgeSec: 86400`; holder data satisfies the concentration slot only when valid, fresh,
+  not future-dated and 0–100 %; INFO reason `CONCENTRATION_FROM_HOLDERS` when used; both sources present → larger share decides.
+- C4 (new): `eligibleCounterpartMints` = WSOL, USDC, USDT. Live sample (evidence lane, 12:31–12:33 UTC): CoinGecko's top USDC pools
+  by reported reserve were RIVER/USDC ($7.69B), MONERO/USDC ($8.08B), GRAM/USDC ($9.96B) — USD reserve of a pool against an
+  obscure counterpart can be inflated through that counterpart's own price. Evidence ignores such pools; policy treats one that
+  slips through as INVALID (REVIEW), so it can drive neither BLOCK nor ALLOW.
+- Policy hash after calibration: `858117cb9c8491e9ab76d834a9a39c523fd94501ee0145d3c18c2490095476e8` (was `baabac46…343c`).
+- Matrix re-run on the calibrated policy: policy 600/600, numeric 50/50, provider_fault 50/50 (fixture counterpart = real USDC mint,
+  consistent with the oracle's "all other required facts valid").
