@@ -21,6 +21,21 @@ Never paste the key into chat, code, screenshots or commit messages.
 6. Optional: add Secret `SENTINEL_ADMIN_TOKEN` = a long random string (≥ 24 characters) you keep privately; it enables the kill-switch API.
 7. Tell the agent "Cloudflare secret added" — it verifies via `/api/v1/health` (`coingeckoRest: OK`) without ever seeing the key.
 
+## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
+Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 ~14:45 UTC:
+PublicNode answered `getGenesisHash` but returned 429/403 for `getAccountInfo`, `getTokenSupply` and `getTokenLargestAccounts`;
+OnFinality and Omnia returned 429 and the Solana Foundation endpoint returned 403. SENTINEL then correctly fails closed (REVIEW),
+but most chain evidence is missing. A free keyed endpoint fixes this.
+1. Create a free Solana mainnet RPC key with a provider of your choice (for example Helius: dashboard.helius.dev → sign up →
+   copy the mainnet RPC URL, which looks like `https://mainnet.helius-rpc.com/?api-key=…`).
+2. Cloudflare → **meku-sentinel** → **Settings** → **Variables and Secrets** → **+ Add** → Type **Secret** ·
+   Name `SOLANA_RPC_URL` · Value: the full HTTPS URL → **Deploy**.
+   Accepted shapes: `https://host/path` or `https://host/?api-key=<8–128 letters, digits, dashes>`. Any other shape is ignored and the
+   public endpoints stay in use.
+3. Tell the agent "RPC secret added". The agent checks it through a hosted assessment's call records, which show only the endpoint
+   **host** (for example `RPC getAccountInfo [mainnet.helius-rpc.com]`), never the URL or the key. Every endpoint still has to prove
+   Solana mainnet (genesis hash) before any mint data is read from it.
+
 ## C. GitHub repository and access
 1. Safari → **github.com/new** (signed in as an owner of `mekusimeku`).
 2. Owner `mekusimeku` · Repository name `meku-sentinel` · **Private** · leave README, .gitignore and license **unchecked** (empty repo) → **Create repository**.
