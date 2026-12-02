@@ -14,6 +14,8 @@ import type { PendingEvent, Store } from './store';
 
 export const RANK: Record<Decision, number> = { ALLOW: 0, REVIEW: 1, BLOCK: 2 };
 export const INTERACTIVE_BUDGET_MS = 20_000;
+/** Overall evidence-collection budget per collection / optional tool run (EvidenceDeps.limits.collectionBudgetMs). */
+export const EVIDENCE_BUDGET_MS: Record<'interactive' | 'background', number> = { interactive: 10_000, background: 20_000 };
 
 export interface StreamObservation { mint: string; price: string; pool: string | null; observedAtMs: number; receivedAtMs: number; reserveUsd: string | null }
 
@@ -60,6 +62,9 @@ function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'
     priority,
     coingecko: { baseUrl: ctx.settings.coingeckoBase, apiKey: ctx.env.COINGECKO_API_KEY ?? null },
     solana: { rpcUrl: ctx.settings.solanaRpcUrl, fallbackRpcUrls: ctx.settings.solanaRpcFallbacks },
+    // Bounds the worst case (per request: 3 x timeout + backoff; token lookup then trades/OHLCV); calls not started
+    // in time become ERROR fields, never favourable evidence.
+    limits: { collectionBudgetMs: EVIDENCE_BUDGET_MS[priority] },
   };
 }
 
@@ -72,11 +77,16 @@ function aiProvider(ctx: EngineContext, priority: 'interactive' | 'background'):
   return withAiBudget(workersAiProvider(ctx.env.AI, ctx.settings.aiModel), ctx.budget, priority);
 }
 
-/** Fuse a fresher CoinGecko WebSocket observation of the SAME selected pool into the primary price (provider timestamped). */
-async function applyStreamObservation(bundle: EvidenceBundle, obs: StreamObservation | null, now: number): Promise<void> {
+/**
+ * Fuse a fresher CoinGecko WebSocket observation of the SAME selected pool into the primary price (provider timestamped).
+ * Only a pool that evidence collection accepted for price evidence (bundle.pools: eligible counterpart, traded in the last
+ * hour) can be refreshed: an inactive or zero-reserve pool reported for its reserve only never receives a price this way.
+ */
+export async function applyStreamObservation(bundle: EvidenceBundle, obs: StreamObservation | null, now: number): Promise<void> {
   if (!obs) return;
   const ev = bundle.evidence;
-  const pool = ev.pool.status === 'OK' ? ev.pool.value?.address ?? null : null;
+  const selected = ev.pool.status === 'OK' ? ev.pool.value?.address ?? null : null;
+  const pool = selected !== null && bundle.pools.some((p) => p.address === selected) ? selected : null;
   const fact = await finalizeFact({
     id: 'ev:market.price_stream', source: 'CG_WS', route: 'WS OnchainSimpleTokenPrice (G1)', chain: 'solana', mint: bundle.mint, pool: obs.pool,
     metric: 'market.price_usd_stream', value: { type: 'decimal', value: obs.price }, unit: 'USD_PER_TOKEN',

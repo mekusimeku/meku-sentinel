@@ -27,7 +27,13 @@ export interface EvidenceDeps {
   coingecko: { baseUrl: string; apiKey: string | null }; // key sent only as x-cg-pro-api-key header
   /** rpcUrl first, then fallbackRpcUrls in order; the first endpoint whose genesis proves mainnet is pinned for the collection. */
   solana: { rpcUrl: string; fallbackRpcUrls?: string[] };
-  limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number };
+  /**
+   * collectionBudgetMs (additive, optional): overall budget on the injected clock for ONE collectMandatoryEvidence or
+   * runOptionalTool call, counted from its start (capped at MAX_COLLECTION_BUDGET_MS). Requests not started before it ends
+   * become ERROR ('not started: evidence collection deadline reached') with no budget reservation and no call record;
+   * attempt timeouts are clamped to the time left and no retry is scheduled past it. Unset => no overall deadline.
+   */
+  limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number; collectionBudgetMs?: number };
   runtime?: EvidenceRuntime;
 }
 

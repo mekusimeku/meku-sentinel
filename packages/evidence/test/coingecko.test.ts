@@ -236,16 +236,54 @@ describe('OHLCV parsing and 5-minute return selection (fixture)', () => {
 
   it('tNow = newest candle; t5m = newest candle with t <= tNow-300 (exact boundary)', () => {
     const r = selectReturn5m(candles([[T - 300, '1.0'], [T, '1.1'], [T - 240, '1.05'], [T - 360, '0.9']]), POOL_A, 60);
-    expect(r).toEqual({ ok: true, value: { closeNow: '1.1', close5m: '1', tNow: new Date(T * 1000).toISOString(), t5m: new Date((T - 300) * 1000).toISOString(), pool: POOL_A } });
+    expect(r).toEqual({
+      ok: true,
+      value: { input: { closeNow: '1.1', close5m: '1', tNow: new Date(T * 1000).toISOString(), t5m: new Date((T - 300) * 1000).toISOString(), pool: POOL_A }, sourceT5mSec: T - 300, carriedForward: false },
+    });
   });
 
-  it('tolerance window edges: tNow-300-tol is included, older is MISSING, newer than tNow-300 never used', () => {
-    expect(selectReturn5m(candles([[T, '1'], [T - 360, '2']]), POOL_A, 60)).toMatchObject({ ok: true, value: { close5m: '2' } });
-    expect(selectReturn5m(candles([[T, '1'], [T - 420, '2']]), POOL_A, 60)).toMatchObject({ ok: false, status: 'MISSING' });
-    expect(selectReturn5m(candles([[T, '1'], [T - 240, '2']]), POOL_A, 600)).toMatchObject({ ok: false, status: 'MISSING' });
-    expect(selectReturn5m(candles([[T, '1'], [T - 420, '2']]), POOL_A, 120)).toMatchObject({ ok: true });
+  it('tolerance window: a candle in [tNow-300-tol, tNow-300] keeps its own time; newer than tNow-300 is never used', () => {
+    expect(selectReturn5m(candles([[T, '1'], [T - 360, '2']]), POOL_A, 60)).toMatchObject({ ok: true, value: { input: { close5m: '2', t5m: new Date((T - 360) * 1000).toISOString() }, carriedForward: false } });
+    expect(selectReturn5m(candles([[T, '1'], [T - 420, '2']]), POOL_A, 120)).toMatchObject({ ok: true, value: { input: { t5m: new Date((T - 420) * 1000).toISOString() }, carriedForward: false } });
+    // only candles newer than tNow-300: no price at the comparison point exists in the list
+    expect(selectReturn5m(candles([[T, '1'], [T - 240, '2']]), POOL_A, 600)).toMatchObject({ ok: false, status: 'MISSING', note: expect.stringContaining('no trade before') });
     expect(selectReturn5m(candles([[T, '1']]), POOL_A, 60)).toMatchObject({ ok: false, status: 'MISSING' });
-    expect(selectReturn5m([], POOL_A, 60)).toMatchObject({ ok: false, status: 'MISSING' });
+    expect(selectReturn5m([], POOL_A, 60)).toMatchObject({ ok: false, status: 'MISSING', note: 'no minute candles returned' });
+  });
+
+  it('sparse candles: an older traded minute is carried forward to tNow-300 (no trade in between), never MISSING', () => {
+    // candle t is the open of a traded minute; minutes without trades are absent unless the provider fills them
+    const r = selectReturn5m(candles([[T, '1'], [T - 420, '2']]), POOL_A, 60);
+    expect(r).toEqual({
+      ok: true,
+      value: { input: { closeNow: '1', close5m: '2', tNow: new Date(T * 1000).toISOString(), t5m: new Date((T - 300) * 1000).toISOString(), pool: POOL_A }, sourceT5mSec: T - 420, carriedForward: true },
+    });
+  });
+
+  it('sparse candles with the live spacings from the review samples all yield a return (policy timing rule holds)', () => {
+    // offsets (s) relative to the newest candle, as observed live: JUP (policy-live), JUP (cg), USDC/GRAM (token=quote)
+    const spacings: Array<{ offsets: number[]; source: number }> = [
+      { offsets: [0, -120, -180, -1560, -1620, -1680, -2400, -2460, -2520, -3000], source: -1560 },
+      { offsets: [0, -60, -120, -180, -660, -720, -780, -840, -900, -960], source: -660 },
+      { offsets: [0, -60, -4140, -4200, -4260, -4320, -4380, -4440, -4500, -4560], source: -4140 },
+    ];
+    for (const { offsets, source } of spacings) {
+      const rows = offsets.map((o, i) => [T + o, String(10 + i)] as [number, string]);
+      const r = selectReturn5m(candles(rows), POOL_A, 180);
+      expect(r.ok, offsets.join(',')).toBe(true);
+      if (!r.ok) continue;
+      expect(r.value.sourceT5mSec).toBe(T + source);
+      expect(r.value.carriedForward).toBe(true);
+      expect(r.value.input.close5m).toBe(String(10 + offsets.indexOf(source)));
+      // evidence and policy agree: |tNow - t5m - 300 s| <= return5mToleranceSec
+      const gap = (Date.parse(r.value.input.tNow) - Date.parse(r.value.input.t5m)) / 1000;
+      expect(Math.abs(gap - 300)).toBeLessThanOrEqual(180);
+    }
+  });
+
+  it('a truncated list that does not reach back to tNow-300 is MISSING (never extrapolated)', () => {
+    const r = selectReturn5m(candles([[T, '1'], [T - 60, '1'], [T - 120, '1']]), POOL_A, 60, 3);
+    expect(r).toMatchObject({ ok: false, status: 'MISSING', note: expect.stringContaining('list truncated') });
   });
 
   it('a zero close cannot anchor a return', () => {
@@ -260,6 +298,19 @@ describe('OHLCV parsing and 5-minute return selection (fixture)', () => {
     expect(normalizeOhlcvCandles(bad, MINT, poolA)).toMatchObject({ ok: false, note: expect.stringContaining('wrong_mint') });
     const noMeta = parseJsonExact('{"data":{"attributes":{"ohlcv_list":[]}}}');
     expect(normalizeOhlcvCandles(noMeta, MINT, poolA).ok).toBe(false);
+  });
+
+  it('timestamps beyond 9999-12-31T23:59:59Z are INVALID (would not render as RFC 3339)', () => {
+    const w = baseWorld();
+    const base = ohlcvText(w, POOL_A, 'minute');
+    const mk = (list: string) => parseJsonExact(base.replace(/"ohlcv_list":\[.*\]\}\},"meta"/, `"ohlcv_list":${list}}},"meta"`));
+    expect(normalizeOhlcvCandles(mk('[[253402300799,1,1,1,1,1]]'), MINT, poolA)).toMatchObject({ ok: true });
+    for (const t of ['253402300800', '999999999999']) {
+      expect(normalizeOhlcvCandles(mk(`[[${t},1,1,1,1,1]]`), MINT, poolA), t).toEqual({ ok: false, status: 'INVALID', note: 'ohlcv timestamp out of range' });
+    }
+    const ok = normalizeOhlcvCandles(mk('[[253402300799,1,1,1,1,1],[253402300499,1,1,1,1,1]]'), MINT, poolA);
+    const sel = ok.ok ? selectReturn5m(ok.value, POOL_A, 60) : null;
+    expect(sel?.ok && sel.value.input.tNow).toBe('9999-12-31T23:59:59.000Z');
   });
 
   it('rejects duplicate timestamps, float timestamps, string numbers and short rows', () => {

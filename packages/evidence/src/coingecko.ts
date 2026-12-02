@@ -31,6 +31,8 @@ export const ID_PREFIX = `${COINGECKO_NETWORK_ID}_`;
 export const TRADES_PER_PAGE = 50;
 export const OHLCV_MINUTE_LIMIT = 10;
 export const RETURN_WINDOW_SEC = 300;
+/** Largest unix second that renders as a 4-digit-year RFC 3339 timestamp (9999-12-31T23:59:59Z). */
+export const MAX_RFC3339_UNIX_SEC = 253_402_300_799;
 
 export type Normalized<T> = { ok: true; value: T } | { ok: false; status: 'INVALID' | 'MISSING'; note: string };
 
@@ -152,6 +154,8 @@ export interface TokenSnapshot {
   pools: PoolCandidate[];
   /** Best mint-matching pool whose provider reserve is exactly 0, used only when no pool is eligible. */
   zeroReservePool: PoolCandidate | null;
+  /** Every mint-matching pool whose provider reserve is exactly 0, sorted by address (selection applies counterpart rules). */
+  zeroReservePools: PoolCandidate[];
   /** Pool entries ignored: not involving the mint, degenerate, or with a missing/invalid reserve. */
   ignoredPools: number;
 }
@@ -236,6 +240,7 @@ export function normalizeTokenResponse(json: unknown, mint: string): Normalized<
       decimals,
       pools: eligible.map((e) => e.c),
       zeroReservePool: eligible.length === 0 ? (zero[0]?.c ?? null) : null,
+      zeroReservePools: zero.map((e) => e.c),
       ignoredPools: ignored,
     },
   };
@@ -318,6 +323,8 @@ export function normalizeOhlcvCandles(json: unknown, mint: string, pool: PoolCan
     const t0 = row[0];
     if (!(t0 instanceof JsonNumber) || !/^[1-9][0-9]{0,11}$/.test(t0.source)) return invalid('ohlcv timestamp malformed');
     const t = Number(t0.source);
+    // Beyond 9999-12-31T23:59:59Z a timestamp renders as an extended-year string ('+010000-...'), which is not RFC 3339.
+    if (t > MAX_RFC3339_UNIX_SEC) return invalid('ohlcv timestamp out of range');
     if (seen.has(t)) return invalid('duplicate ohlcv timestamp');
     seen.add(t);
     const [o, h, l, c, v] = [exactNumber(row[1]), exactNumber(row[2]), exactNumber(row[3]), exactNumber(row[4]), exactNumber(row[5])];
@@ -328,21 +335,49 @@ export function normalizeOhlcvCandles(json: unknown, mint: string, pool: PoolCan
   return { ok: true, value: out };
 }
 
+export interface Return5mSelection {
+  input: Return5mInput;
+  /** Open time (unix s) of the candle whose close is close5m. */
+  sourceT5mSec: number;
+  /** close5m was carried forward from an older traded minute to tNow-300 (no candle, so no trade, in between). */
+  carriedForward: boolean;
+}
+
 /**
- * 5-minute return input from minute candles: tNow = newest candle, t5m = newest candle with
- * tNow-300-tol <= t <= tNow-300. Candles only exist for minutes with trades; no candle in window => MISSING.
+ * 5-minute return input from minute candles (newest first; the newest `limit` candles of the pool, so a contiguous suffix
+ * of its candle history).
+ *  - tNow = newest candle; the comparison point is tNow-300.
+ *  - close5m = close of the newest candle with t <= tNow-300; a newer candle is never used. Minute candles exist only for
+ *    minutes with trades (unless the provider fills empty intervals with the previous close), so that close IS the pool
+ *    price at tNow-300.
+ *  - If that candle lies in [tNow-300-tol, tNow-300], t5m is its open time. If it is older (sparse candles: no trade in
+ *    between), the price is carried forward, exactly like a provider-filled empty interval: t5m = tNow-300 and
+ *    `sourceT5mSec` keeps the candle's own time. Either way |tNow - t5m - 300| <= tol, the policy's timing rule.
+ *  - No candle at or before tNow-300 => MISSING (list truncated, or no trade before the comparison point).
  */
-export function selectReturn5m(candles: Candle[], pool: string, toleranceSec: number): Normalized<Return5mInput> {
+export function selectReturn5m(candles: Candle[], pool: string, toleranceSec: number, limit: number = OHLCV_MINUTE_LIMIT): Normalized<Return5mSelection> {
   const now = candles[0];
   if (!now) return { ok: false, status: 'MISSING', note: 'no minute candles returned' };
-  const hi = now.t - RETURN_WINDOW_SEC;
-  const lo = hi - Math.max(0, Math.floor(toleranceSec));
-  const then = candles.find((c) => c.t <= hi && c.t >= lo);
-  if (!then) return { ok: false, status: 'MISSING', note: 'no minute candle inside the 5-minute comparison window' };
+  const target = now.t - RETURN_WINDOW_SEC;
+  const tol = Number.isFinite(toleranceSec) ? Math.max(0, Math.floor(toleranceSec)) : 0;
+  const then = candles.find((c) => c.t <= target);
+  if (!then) {
+    const note =
+      candles.length >= limit
+        ? `the ${candles.length} newest minute candles do not reach back to the 5-minute comparison point (list truncated)`
+        : 'no minute candle at or before the 5-minute comparison point (no trade before it)';
+    return { ok: false, status: 'MISSING', note };
+  }
   if (!now.close.isPositive() || !then.close.isPositive()) return invalid('candle close is not positive');
+  const carriedForward = then.t < target - tol;
+  const t5m = carriedForward ? target : then.t;
   return {
     ok: true,
-    value: { closeNow: now.closeText, close5m: then.closeText, tNow: toRfc3339(now.t * 1000), t5m: toRfc3339(then.t * 1000), pool },
+    value: {
+      input: { closeNow: now.closeText, close5m: then.closeText, tNow: toRfc3339(now.t * 1000), t5m: toRfc3339(t5m * 1000), pool },
+      sourceT5mSec: then.t,
+      carriedForward,
+    },
   };
 }
 

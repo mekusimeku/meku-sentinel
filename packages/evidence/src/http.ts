@@ -9,6 +9,9 @@
  *  - the CoinGecko key header may only be sent to pro-api.coingecko.com;
  *  - at most 2 retries (full-jitter backoff, Retry-After honoured up to 4 s, never retried when the
  *    server asks for longer); no retry on 4xx other than 408/429, nor on INVALID / TOO_LARGE;
+ *  - optional overall deadline (injected clock): a request is not started once less than MIN_ATTEMPT_MS remain
+ *    (outcome DEADLINE, no budget reservation, no network call), each attempt's timeout is clamped to the time left
+ *    and no retry is scheduled past the deadline;
  *  - every attempt produces a ProviderCallRecord with a route TEMPLATE (never a URL, query or key)
  *    and every outcome is reported to the budget gate.
  */
@@ -23,6 +26,8 @@ export const DEFAULT_RPC_MAX_BODY_BYTES = 256 * 1024;
 export const MAX_RETRIES = 2;
 export const RETRY_BASE_MS = 250;
 export const RETRY_CAP_MS = 4000;
+/** An attempt is not started (and no retry is scheduled) with less than this left before the collection deadline. */
+export const MIN_ATTEMPT_MS = 250;
 
 export type HttpProvider = 'COINGECKO_REST' | 'SOLANA_RPC';
 export type CallOutcome = ProviderCallRecord['outcome'];
@@ -38,6 +43,8 @@ export interface HttpEnv {
   maxRetries: number;
   sleep: (ms: number) => Promise<void>;
   random: () => number;
+  /** Absolute deadline (injected clock, ms) for the whole collection/tool run; null => none. */
+  deadlineAtMs?: number | null;
 }
 
 export interface HttpRequest {
@@ -63,11 +70,14 @@ export interface HttpSuccess {
 }
 export interface HttpFailure {
   ok: false;
-  outcome: FailureOutcome | 'CONFIG';
+  /** DEADLINE: not started because the collection deadline had (nearly) passed; no attempt, no record. */
+  outcome: FailureOutcome | 'CONFIG' | 'DEADLINE';
   httpStatus: number | null;
   detail: string; // server-generated, never provider text
   fetchedAtMs: number | null;
   attempts: number;
+  /** A retryable failure that was not retried because the collection deadline would have passed. */
+  deadlineStopped?: true;
 }
 export type HttpResult = HttpSuccess | HttpFailure;
 
@@ -170,13 +180,13 @@ async function readBounded(res: Response, maxBytes: number): Promise<Uint8Array 
   return out;
 }
 
-async function attempt(env: HttpEnv, req: HttpRequest): Promise<AttemptResult> {
+async function attempt(env: HttpEnv, req: HttpRequest, timeoutMs: number): Promise<AttemptResult> {
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     ctrl.abort();
-  }, env.timeoutMs);
+  }, timeoutMs);
   try {
     let res: Response;
     try {
@@ -242,8 +252,16 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     }
   }
   const maxRetries = clampRetries(env.maxRetries);
+  const deadline = typeof env.deadlineAtMs === 'number' && Number.isFinite(env.deadlineAtMs) ? env.deadlineAtMs : null;
   let attempts = 0;
+  let lastFailure: HttpFailure | null = null;
   for (let i = 0; ; i++) {
+    const remaining = deadline === null ? Infinity : deadline - env.clock.now();
+    if (remaining < MIN_ATTEMPT_MS) {
+      // Retries are not scheduled past the deadline (below); a clock that overshot a backoff sleep still ends here.
+      if (lastFailure !== null) return { ...lastFailure, detail: `${lastFailure.detail}; no retry: evidence collection deadline`, deadlineStopped: true };
+      return { ok: false, outcome: 'DEADLINE', httpStatus: null, detail: 'not started: evidence collection deadline reached', fetchedAtMs: null, attempts };
+    }
     let gate: { ok: true } | { ok: false; reason: string };
     try {
       gate = await env.budget.reserve(req.provider, 1, env.priority);
@@ -258,15 +276,18 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
       return { ok: false, outcome, httpStatus: null, detail: `budget denied (${gate.reason})`, fetchedAtMs: null, attempts };
     }
     attempts++;
-    const r = await attempt(env, req);
+    const left = deadline === null ? env.timeoutMs : deadline - env.clock.now(); // re-read: the budget gate may be slow
+    const r = await attempt(env, req, Math.max(1, Math.min(env.timeoutMs, left)));
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
     await safeReport(env, req.provider, r.outcome, r.httpStatus);
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
+    lastFailure = failure;
     if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus) || (req.noRetryOn429 === true && r.httpStatus === 429)) return failure;
     const delay = backoffDelay(i, r.retryAfterMs, env.random);
     if (delay === null) return { ...failure, detail: `${r.detail}; Retry-After beyond ${RETRY_CAP_MS} ms` };
+    if (deadline !== null && env.clock.now() + delay + MIN_ATTEMPT_MS > deadline) return { ...failure, detail: `${r.detail}; no retry: evidence collection deadline`, deadlineStopped: true };
     await env.sleep(delay);
   }
 }
