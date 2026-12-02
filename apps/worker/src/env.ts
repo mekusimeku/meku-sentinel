@@ -15,6 +15,7 @@ export interface Env {
   COINGECKO_WS_URL?: string;
   COINGECKO_WS_ENABLED?: string; // 'false' disables the WebSocket stream only (operator switch); default enabled
   SOLANA_RPC_URL?: string;
+  SOLANA_RPC_FALLBACK_URLS?: string; // comma-separated, tried in order after SOLANA_RPC_URL
   SOLANA_RPC_RPM_CAP?: string;
   SENTINEL_MAX_WATCHES?: string;
   AI_PROVIDER_MODEL?: string;
@@ -42,6 +43,7 @@ export interface Settings {
   coingeckoBase: string;
   coingeckoWsUrl: string;
   solanaRpcUrl: string;
+  solanaRpcFallbacks: string[];
   aiModel: string;
   hasCoingeckoKey: boolean;
   hasAi: boolean;
@@ -52,6 +54,8 @@ const int = (v: string | undefined, d: number, min: number, max: number) => {
   const n = v && /^\d{1,9}$/.test(v) ? Number(v) : d;
   return Math.min(max, Math.max(min, n));
 };
+
+const RPC_URL_RE = /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?$/;
 
 export const DEFAULT_ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
 
@@ -74,7 +78,10 @@ export function settings(env: Env, environment: Environment): Settings {
     maxWatchesPerSession: 2,
     coingeckoBase: 'https://pro-api.coingecko.com/api/v3',
     coingeckoWsUrl: env.COINGECKO_WS_URL && /^https:\/\/stream\.coingecko\.com\/[A-Za-z0-9/_-]*$/.test(env.COINGECKO_WS_URL) ? env.COINGECKO_WS_URL : 'https://stream.coingecko.com/v1',
-    solanaRpcUrl: env.SOLANA_RPC_URL && /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?$/.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://api.mainnet-beta.solana.com',
+    // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe
+    // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.
+    solanaRpcUrl: env.SOLANA_RPC_URL && RPC_URL_RE.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://solana-rpc.publicnode.com',
+    solanaRpcFallbacks: (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://api.mainnet-beta.solana.com').split(',').map((u) => u.trim()).filter((u) => RPC_URL_RE.test(u)).slice(0, 3),
     aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
     hasAi: !!env.AI && typeof env.AI.run === 'function',

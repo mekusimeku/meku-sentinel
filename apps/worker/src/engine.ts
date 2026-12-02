@@ -59,7 +59,7 @@ function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'
     budget: ctx.budget,
     priority,
     coingecko: { baseUrl: ctx.settings.coingeckoBase, apiKey: ctx.env.COINGECKO_API_KEY ?? null },
-    solana: { rpcUrl: ctx.settings.solanaRpcUrl },
+    solana: { rpcUrl: ctx.settings.solanaRpcUrl, fallbackRpcUrls: ctx.settings.solanaRpcFallbacks },
   };
 }
 

@@ -1,0 +1,59 @@
+// Fixture tests: ordered Solana RPC failover with genesis pinning (no network).
+import { describe, expect, it } from 'vitest';
+import { fixedClock, SOLANA_MAINNET_GENESIS_HASH, type BudgetGate } from '@sentinel/contracts';
+import { collectMandatoryEvidence } from '@sentinel/evidence';
+import { TEST_POLICY } from './fixtures/policy';
+import { encodeSplMint, MINT } from './fixtures/world';
+
+const budget: BudgetGate = { reserve: async () => ({ ok: true }), report: () => {} };
+const DEVNET = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>) {
+  const seen: string[] = [];
+  const f = async (url: string, init?: RequestInit) => {
+    const host = new URL(url).hostname;
+    if (host === 'pro-api.coingecko.com') return new Response('{"status":{"error_code":401}}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const body = JSON.parse(String(init?.body)) as { method: string; id: number };
+    seen.push(`${host} ${body.method}`);
+    const b = behaviour[host];
+    if (b === 'forbidden') return new Response('forbidden', { status: 403 });
+    const result = (() => {
+      switch (body.method) {
+        case 'getGenesisHash': return b === 'devnet' ? DEVNET : SOLANA_MAINNET_GENESIS_HASH;
+        case 'getAccountInfo': return { context: { slot: 1 }, value: { data: [Buffer.from(encodeSplMint({ mintAuthority: null, supply: 1000n, decimals: 6, freezeAuthority: null })).toString('base64'), 'base64'], executable: false, lamports: 1, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 82 } };
+        case 'getTokenSupply': return { context: { slot: 1 }, value: { amount: '1000', decimals: 6, uiAmountString: '0.001' } };
+        default: return { context: { slot: 1 }, value: [] };
+      }
+    })();
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  return { f, seen };
+}
+const deps = (f: (u: string, i?: RequestInit) => Promise<Response>, urls: string[]) => ({
+  fetch: f as never, clock: fixedClock(Date.UTC(2026, 11, 2, 12)), budget, priority: 'interactive' as const,
+  coingecko: { baseUrl: 'https://pro-api.coingecko.com/api/v3', apiKey: 'not-real-key' }, solana: { rpcUrl: urls[0]!, fallbackRpcUrls: urls.slice(1) },
+  runtime: { sleep: async () => {}, random: () => 0 },
+});
+
+describe('Solana RPC ordered failover (fixture)', () => {
+  it('primary 403 -> fallback proves mainnet -> all mint reads pinned to the fallback', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'forbidden', 'b.example': 'mainnet' });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(b.evidence.network.status).toBe('OK');
+    expect(b.evidence.mintAccount.status).toBe('OK');
+    expect(seen.filter((x) => x.startsWith('a.example')).every((x) => x.endsWith('getGenesisHash'))).toBe(true);
+    expect(seen.filter((x) => x.startsWith('b.example')).map((x) => x.split(' ')[1]).sort()).toEqual(['getAccountInfo', 'getGenesisHash', 'getTokenLargestAccounts', 'getTokenSupply']);
+  });
+  it('an endpoint that is not mainnet is never used for mint data', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'devnet', 'b.example': 'mainnet' });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(seen.some((x) => x === 'a.example getAccountInfo')).toBe(false);
+    expect(b.evidence.mintAccount.status).toBe('OK');
+  });
+  it('no endpoint proves mainnet -> chain fields ERROR, nothing read', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'forbidden', 'b.example': 'devnet' });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(b.evidence.mintAccount.status).toBe('ERROR');
+    expect(b.evidence.network.status).not.toBe('OK');
+    expect(seen.some((x) => x.endsWith('getAccountInfo'))).toBe(false);
+  });
+});

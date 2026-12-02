@@ -90,20 +90,38 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     const refused = { ok: false as const, status: 'ERROR' as const, note: 'refused: Solana RPC URL must be an https URL without credentials', fetchedAtMs: null };
     return { genesis: refused, account: refused, supply: refused, largest: refused };
   }
-  const url = ctx.rpcUrl;
   const cfg = { commitment: RPC_COMMITMENT };
-  const [g, a, s, l] = await Promise.all([
-    rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls),
-    rpcCall(ctx.env, url, 'getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2, ctx.rpcMaxBody, calls),
-    rpcCall(ctx.env, url, 'getTokenSupply', [mint, cfg], 3, ctx.rpcMaxBody, calls),
-    rpcCall(ctx.env, url, 'getTokenLargestAccounts', [mint, cfg], 4, ctx.rpcMaxBody, calls),
+  const urls = ctx.rpcUrls.length ? ctx.rpcUrls : [ctx.rpcUrl];
+  if (urls.length === 1) {
+    const url = urls[0]!;
+    const [g, a, s, l] = await Promise.all([
+      rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls),
+      rpcCall(ctx.env, url, 'getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2, ctx.rpcMaxBody, calls),
+      rpcCall(ctx.env, url, 'getTokenSupply', [mint, cfg], 3, ctx.rpcMaxBody, calls),
+      rpcCall(ctx.env, url, 'getTokenLargestAccounts', [mint, cfg], 4, ctx.rpcMaxBody, calls),
+    ]);
+    return { genesis: fromRpc(g, normalizeGenesis), account: fromRpc(a, normalizeAccountInfo), supply: fromRpc(s, normalizeTokenSupply), largest: fromRpc(l, normalizeLargestAccounts) };
+  }
+  // Ordered failover: pin the FIRST endpoint whose getGenesisHash proves mainnet, then read everything from it.
+  // An endpoint that cannot prove mainnet is never used for mint data (no silent devnet/unknown-network fallback).
+  let pinned: string | null = null;
+  let genesis: Outcome<{ genesisHash: string; matchesMainnet: boolean }> | null = null;
+  for (const url of urls) {
+    const g = fromRpc(await rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls), normalizeGenesis);
+    genesis = g;
+    if (g.ok && g.value.matchesMainnet) { pinned = url; break; }
+  }
+  if (pinned === null) {
+    const refused = { ok: false as const, status: 'ERROR' as const, note: 'not collected: no configured RPC endpoint proved Solana mainnet', fetchedAtMs: null };
+    return { genesis: genesis!, account: refused, supply: refused, largest: refused };
+  }
+  const [a, s, l] = await Promise.all([
+    rpcCall(ctx.env, pinned, 'getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2, ctx.rpcMaxBody, calls),
+    rpcCall(ctx.env, pinned, 'getTokenSupply', [mint, cfg], 3, ctx.rpcMaxBody, calls),
+    rpcCall(ctx.env, pinned, 'getTokenLargestAccounts', [mint, cfg], 4, ctx.rpcMaxBody, calls),
   ]);
-  return {
-    genesis: fromRpc(g, normalizeGenesis),
-    account: fromRpc(a, normalizeAccountInfo),
-    supply: fromRpc(s, normalizeTokenSupply),
-    largest: fromRpc(l, normalizeLargestAccounts),
-  };
+  const g = genesis!;
+  return { genesis: g, account: fromRpc(a, normalizeAccountInfo), supply: fromRpc(s, normalizeTokenSupply), largest: fromRpc(l, normalizeLargestAccounts) };
 }
 
 async function tradesFor(ctx: EvidenceContext, mint: string, pool: PoolCandidate | null, calls: ProviderCallRecord[], absentNote: string): Promise<Outcome<TradeObservation | null>> {

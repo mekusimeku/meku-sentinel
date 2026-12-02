@@ -87,7 +87,8 @@ export class SqlBudget implements BudgetGate {
     const failures = (row?.consecutive_failures ?? 0) + 1;
     let openFor = 0;
     let reason: string | null = null;
-    if (httpStatus === 401 || httpStatus === 403) { openFor = 10 * MINUTE; reason = 'AUTH'; } // invalid/expired credential: hard stop, no key fallback
+    // invalid/expired CoinGecko credential: hard stop, no key fallback. (RPC 403s are endpoint refusals handled by ordered failover.)
+    if ((httpStatus === 401 || httpStatus === 403) && provider === 'COINGECKO_REST') { openFor = 10 * MINUTE; reason = 'AUTH'; }
     else if (httpStatus === 429) { openFor = MINUTE; reason = 'RATE_LIMITED'; }
     else if (failures >= 3) { openFor = 30_000; reason = 'SUSTAINED_FAILURE'; }
     this.db.run(

@@ -21,6 +21,7 @@ export interface EvidenceContext {
   cgBase: string | null; // null => refused configuration
   apiKey: string | null;
   rpcUrl: string | null; // null => refused configuration
+  rpcUrls: string[]; // validated ordered endpoints (primary first); empty => refused configuration
   cgMaxBody: number;
   rpcMaxBody: number;
   iso(ms?: number | null): string;
@@ -41,6 +42,11 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
   const host = rpcHost(deps.solana.rpcUrl);
   const allowed = new Set<string>([COINGECKO_PRO_HOST]);
   if (host !== null) allowed.add(host);
+  const rpcUrls: string[] = host === null ? [] : [deps.solana.rpcUrl];
+  for (const u of (deps.solana.fallbackRpcUrls ?? []).slice(0, 3)) {
+    const h = rpcHost(u);
+    if (h !== null && !rpcUrls.includes(u)) { rpcUrls.push(u); allowed.add(h); }
+  }
   const timeoutMs = deps.limits?.timeoutMs !== undefined && deps.limits.timeoutMs > 0 ? Math.min(deps.limits.timeoutMs, 60_000) : DEFAULT_TIMEOUT_MS;
   const cap = deps.limits?.maxBodyBytes;
   const env: HttpEnv = {
@@ -59,7 +65,8 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
     env,
     cgBase,
     apiKey,
-    rpcUrl: host === null ? null : deps.solana.rpcUrl,
+    rpcUrl: rpcUrls[0] ?? null,
+    rpcUrls,
     cgMaxBody: cap !== undefined && cap > 0 ? cap : DEFAULT_CG_MAX_BODY_BYTES,
     rpcMaxBody: cap !== undefined && cap > 0 ? cap : DEFAULT_RPC_MAX_BODY_BYTES,
     iso: (ms) => toRfc3339(ms ?? deps.clock.now()),

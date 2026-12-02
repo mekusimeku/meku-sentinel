@@ -25,7 +25,8 @@ export interface EvidenceDeps {
   budget: BudgetGate;
   priority: BudgetPriority;
   coingecko: { baseUrl: string; apiKey: string | null }; // key sent only as x-cg-pro-api-key header
-  solana: { rpcUrl: string };
+  /** rpcUrl first, then fallbackRpcUrls in order; the first endpoint whose genesis proves mainnet is pinned for the collection. */
+  solana: { rpcUrl: string; fallbackRpcUrls?: string[] };
   limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number };
   runtime?: EvidenceRuntime;
 }
