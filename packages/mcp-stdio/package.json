@@ -2,7 +2,7 @@
   "name": "@sentinel/mcp-stdio",
   "version": "0.1.0",
   "private": true,
-  "description": "MEKU SENTINEL stdio MCP server (official @modelcontextprotocol/server SDK) bridging local agents to the hosted SENTINEL REST API. Read-only decision firewall: no trading, no signing, no wallets.",
+  "description": "MEKU SENTINEL stdio MCP server (official @modelcontextprotocol/server SDK) bridging local agents to the hosted SENTINEL REST API. Hypothetical intents only: no trading, no signing, no wallets.",
   "type": "module",
   "bin": { "meku-sentinel-mcp": "./dist/server.mjs" },
   "exports": { ".": "./src/server.ts" },

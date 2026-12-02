@@ -185,7 +185,7 @@ pnpm --filter @sentinel/mcp-stdio build          # -> packages/mcp-stdio/dist/se
 node packages/mcp-stdio/dist/server.mjs            # stdio; diagnostics on stderr, never the token
 ```
 
-The source is a single self-contained file, so Node's TypeScript type stripping can also run it directly
+The source is a single self-contained file, so Node's TypeScript type stripping (Node >= 22.18) can also run it directly
 (`node packages/mcp-stdio/src/server.ts`), which the integration test does. It type-checks under the root
 `tsconfig.json` (no separate tsconfig).
 
