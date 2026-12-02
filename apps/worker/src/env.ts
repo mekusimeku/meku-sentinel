@@ -1,0 +1,79 @@
+import type { Environment } from '@sentinel/contracts';
+
+export interface Env {
+  SENTINEL_CORE: DurableObjectNamespace;
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
+  // plain vars (wrangler vars / deploy metadata)
+  BUILD_SHA?: string;
+  SENTINEL_PUBLIC_ORIGIN?: string; // e.g. https://meku-sentinel.mekusi-team.workers.dev
+  SENTINEL_AUDIENCE?: string;
+  SENTINEL_LIVE_ENABLED?: string; // 'true' to allow live provider calls
+  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339, CoinGecko Analyst access end
+  COINGECKO_REST_DAILY_CAP?: string;
+  COINGECKO_REST_RPM_CAP?: string;
+  COINGECKO_WS_URL?: string;
+  SOLANA_RPC_URL?: string;
+  SOLANA_RPC_RPM_CAP?: string;
+  SENTINEL_MAX_WATCHES?: string;
+  AI_PROVIDER_MODEL?: string;
+  AI_DAILY_CALL_CAP?: string;
+  // secrets (never logged, never returned)
+  COINGECKO_API_KEY?: string;
+  SENTINEL_SIGNING_KEY?: string; // optional private JWK JSON for the live issuer
+  SENTINEL_ADMIN_TOKEN?: string;
+}
+
+export interface Settings {
+  environment: Environment;
+  origin: string;
+  issuer: string;
+  audience: string;
+  buildSha: string;
+  liveEnabled: boolean;
+  accessEndsAtMs: number;
+  restDailyCap: number;
+  restRpmCap: number;
+  rpcRpmCap: number;
+  aiDailyCap: number;
+  maxWatches: number;
+  maxWatchesPerSession: number;
+  coingeckoBase: string;
+  coingeckoWsUrl: string;
+  solanaRpcUrl: string;
+  aiModel: string;
+  hasCoingeckoKey: boolean;
+  hasAi: boolean;
+}
+
+const int = (v: string | undefined, d: number, min: number, max: number) => {
+  const n = v && /^\d{1,9}$/.test(v) ? Number(v) : d;
+  return Math.min(max, Math.max(min, n));
+};
+
+export const DEFAULT_ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
+
+export function settings(env: Env, environment: Environment): Settings {
+  const origin = (env.SENTINEL_PUBLIC_ORIGIN && /^https:\/\/[a-z0-9.-]+$/.test(env.SENTINEL_PUBLIC_ORIGIN) ? env.SENTINEL_PUBLIC_ORIGIN : DEFAULT_ORIGIN);
+  const ends = env.SENTINEL_ACCESS_ENDS_AT ? Date.parse(env.SENTINEL_ACCESS_ENDS_AT) : Date.parse('2026-12-31T23:59:59Z');
+  return {
+    environment,
+    origin,
+    issuer: environment === 'live' ? origin : `${origin}/replay`,
+    audience: env.SENTINEL_AUDIENCE && /^[a-z0-9:._-]{1,64}$/.test(env.SENTINEL_AUDIENCE) ? env.SENTINEL_AUDIENCE : 'sentinel-consumer-v1',
+    buildSha: env.BUILD_SHA && /^[0-9a-f]{7,40}$/.test(env.BUILD_SHA) ? env.BUILD_SHA : 'unknown',
+    liveEnabled: env.SENTINEL_LIVE_ENABLED === 'true',
+    accessEndsAtMs: Number.isFinite(ends) ? ends : Date.parse('2026-12-31T23:59:59Z'),
+    restDailyCap: int(env.COINGECKO_REST_DAILY_CAP, 5000, 0, 20000),
+    restRpmCap: int(env.COINGECKO_REST_RPM_CAP, 60, 0, 400),
+    rpcRpmCap: int(env.SOLANA_RPC_RPM_CAP, 120, 0, 600),
+    aiDailyCap: int(env.AI_DAILY_CALL_CAP, 300, 0, 2000),
+    maxWatches: int(env.SENTINEL_MAX_WATCHES, 10, 0, 25),
+    maxWatchesPerSession: 2,
+    coingeckoBase: 'https://pro-api.coingecko.com/api/v3',
+    coingeckoWsUrl: env.COINGECKO_WS_URL && /^https:\/\/stream\.coingecko\.com\/[A-Za-z0-9/_-]*$/.test(env.COINGECKO_WS_URL) ? env.COINGECKO_WS_URL : 'https://stream.coingecko.com/v1',
+    solanaRpcUrl: env.SOLANA_RPC_URL && /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?$/.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://api.mainnet-beta.solana.com',
+    aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
+    hasAi: !!env.AI && typeof env.AI.run === 'function',
+  };
+}

@@ -1,0 +1,44 @@
+# Provider notes — verified facts and how they were verified
+
+All timestamps UTC. "LIVE" = observed against the real provider with the project's key; "DOCS" = read from the official
+documentation page named (fetched via Cloudflare Browser Rendering on the project owner's Cloudflare account because the
+build container's network policy does not allow docs.coingecko.com).
+
+## CoinGecko REST (Analyst plan)
+- LIVE 2026-12-02T12:08:21Z `GET /api/v3/ping` -> 200. `GET /api/v3/key`: plan reported as "Other", 500 requests/minute,
+  500,000 monthly call credits.
+- LIVE: `GET /onchain/networks` lists `solana` ("Solana") — the network id used by SENTINEL (not `sol`).
+- LIVE: `GET /onchain/networks/solana/tokens/{mint}?include=top_pools` returns token attributes and `included[]` pools with
+  `reserve_in_usd`, `base_token_price_usd`, `quote_token_price_usd`, `price_change_percentage`, `transactions`, and
+  `relationships.base_token/quote_token/dex` ids of the form `solana_<address>`.
+- LIVE: `GET /onchain/networks/solana/pools/{pool}/trades` returns up to 300 trades (~285 KB for busy pools) with
+  `block_timestamp`, `from_token_address`, `to_token_address`, `price_from_in_usd`, `price_to_in_usd`, `is_anomalous`.
+- LIVE: `GET /onchain/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1&limit=N&currency=usd&token=base` returns
+  `ohlcv_list` rows `[unix_seconds, o, h, l, c, v]` as JSON numbers (parsed by SENTINEL from source text, never via float),
+  newest first; minutes without trades are absent.
+- LIVE: `GET /onchain/networks/solana/tokens/{mint}/info` reports `mint_authority`/`freeze_authority` as strings such as `"no"`,
+  and a holder distribution with its own `last_updated`.
+- LIVE calibration sample 2026-12-02T12:10:17Z (7 tokens: JUP + 3 from `trending_pools` + 3 from `new_pools`, first page,
+  no outcome-based selection): newest-trade age at fetch time 4.4 s – 166.7 s for active tokens (JUP 79 s then 166.7 s on a
+  repeat fetch, i.e. the REST trades response is cached by the provider), and 52,512 s for an inactive pool. Consequence:
+  with the proposed 60 s market max age, REST-only assessments of active tokens are frequently REVIEW (PRICE_STALE).
+  SENTINEL keeps 60 s for policy v1 and reports staleness honestly; watches additionally use WebSocket observations.
+- Provider decimals arrive with up to ~90 significant digits (e.g. `total_reserve_in_usd`); SENTINEL parses them exactly.
+
+## CoinGecko WebSocket (beta) — DOCS https://docs.coingecko.com/websocket/index.md and /websocket/onchainsimpletokenprice.md (read 2026-12-02)
+- Endpoint `wss://stream.coingecko.com/v1`; key as query `x_cg_pro_api_key` **or** header `x-cg-pro-api-key` (SENTINEL uses the header only).
+- Analyst plan: 10 concurrent connections, 100 subscriptions per channel per socket, 0.1 credit per response returned.
+- Server pings every 10 s; connection closed if no pong within 20 s. Reconnect with exponential backoff on planned disconnects.
+- Beta; excluded from the CoinGecko API SLA.
+- Handshake: `{"code":3000,"message":"Connection established","uuid":...}` then `{"type":"welcome","sid":...}`.
+- Subscribe: `{"command":"subscribe","identifier":"{\"channel\":\"OnchainSimpleTokenPrice\"}"}` -> `{"type":"confirm_subscription",...}`;
+  then `{"command":"message","identifier":...,"data":"{\"network_id:token_addresses\":[\"solana:<mint>\"],\"action\":\"set_tokens\"}"}`
+  -> `{"code":2000,"message":"Subscription successful for ..."}`. `unset_tokens` / `unsubscribe` to stop.
+- G1 payload: `c` channel type, `n` network, `ta` token address, `p` USD price (top pool), `pp` 24h %, `m` market cap,
+  `v` 24h volume, `r` reserve of most liquid pool, `tr` total reserve, `pa` top pool address, `t` last_updated_at UNIX seconds.
+  Fields may be null; keys in any order. Updates as fast as ~1 s for active tokens.
+
+## Solana
+- Program ids and Token-2022 extension discriminators are cross-checked in tests against the official `@solana/spl-token` package.
+- Mainnet genesis hash `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d` is required; no devnet fallback.
+- The build container cannot reach Solana RPC; live chain evidence is produced only by the hosted Worker.
