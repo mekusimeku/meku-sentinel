@@ -96,7 +96,8 @@ class Reasons {
 // ---------------------------------------------------------------------------------------------------------------
 // Numeric helpers (exact)
 
-const MAX_DECIMAL_LEN = 64;
+/** Provider decimal length cap (contracts default). Live CoinGecko onchain values reach ~100 chars; magnitude is bounded by PLAUSIBILITY. */
+const MAX_DECIMAL_LEN = 400;
 const APPROX_SCALE = 12;
 const MAX_EXACT_SCALE = 24;
 const FIVE_MIN_MS = 300_000;
@@ -120,7 +121,21 @@ function secondsOf(ms: number): Rational {
   return Rational.of(BigInt(ms), 1000n);
 }
 
-function nonNegProviderDecimal(v: unknown): Rational | null {
+/**
+ * Plausibility bounds. Provider decimals may carry exponents up to 400, so a syntactically valid value can still be
+ * absurd (e.g. a 1e400 USD reserve that would make any exposure look negligible). Values outside these bounds are
+ * INVALID evidence, never inputs to a decision. They are sanity limits, not risk thresholds.
+ */
+export const PLAUSIBILITY = Object.freeze({
+  maxReserveUsd: '10000000000000', // 1e13 USD: above the total value of all crypto assets
+  maxPriceUsd: '1000000000', // 1e9 USD per whole token
+  minPriceUsd: '0.000000000000000000000001', // 1e-24 USD per whole token
+});
+const MAX_RESERVE = parseDecimal(PLAUSIBILITY.maxReserveUsd);
+const MAX_PRICE = parseDecimal(PLAUSIBILITY.maxPriceUsd);
+const MIN_PRICE = parseDecimal(PLAUSIBILITY.minPriceUsd);
+
+function providerDecimal(v: unknown): Rational | null {
   if (typeof v !== 'string') return null;
   try {
     const r = parseProviderDecimal(v, { maxLength: MAX_DECIMAL_LEN });
@@ -130,9 +145,16 @@ function nonNegProviderDecimal(v: unknown): Rational | null {
   }
 }
 
-function positiveProviderDecimal(v: unknown): Rational | null {
-  const r = nonNegProviderDecimal(v);
-  return r !== null && r.isPositive() ? r : null;
+/** A provider-reported USD reserve: finite, non-negative and within plausibility bounds. */
+function reserveDecimal(v: unknown): Rational | null {
+  const r = providerDecimal(v);
+  return r !== null && r.lte(MAX_RESERVE) ? r : null;
+}
+
+/** A provider-reported USD price per whole token: finite, positive and within plausibility bounds. */
+function priceDecimal(v: unknown): Rational | null {
+  const r = providerDecimal(v);
+  return r !== null && r.gte(MIN_PRICE) && r.lte(MAX_PRICE) ? r : null;
 }
 
 function u64(v: unknown): bigint | null {
@@ -398,8 +420,8 @@ interface PriceParsed {
 
 function parsePrice(raw: unknown): PriceParsed | string {
   if (!isPlainObject(raw)) return 'price value is not an object';
-  const price = positiveProviderDecimal(raw.priceUsd);
-  if (price === null) return 'price is not a finite positive decimal';
+  const price = priceDecimal(raw.priceUsd);
+  if (price === null) return 'price is not a finite positive decimal within plausibility bounds';
   if (!isSolanaAddress(raw.pool)) return 'price pool is not a Solana address';
   if (raw.tradeTx !== null && raw.tradeTx !== undefined && typeof raw.tradeTx !== 'string') return 'trade reference is malformed';
   return { price, pool: raw.pool };
@@ -658,10 +680,10 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     else if (v.orientation !== 'BASE' && v.orientation !== 'QUOTE') problem = 'pool orientation is malformed';
     else if (typeof v.candidates !== 'number' || !Number.isSafeInteger(v.candidates) || v.candidates < 0) problem = 'pool candidate count is malformed';
     else {
-      reserve = nonNegProviderDecimal(v.reserveUsd);
-      if (reserve === null) problem = 'reserve is not a finite non-negative decimal';
+      reserve = reserveDecimal(v.reserveUsd);
+      if (reserve === null) problem = 'reserve is not a finite non-negative decimal within plausibility bounds';
     }
-    if (problem !== null || reserve === null) ev.invalid(poolF, problem ?? 'reserve is not a finite non-negative decimal');
+    if (problem !== null || reserve === null) ev.invalid(poolF, problem ?? 'reserve is not a finite non-negative decimal within plausibility bounds');
     else {
       poolF.parsed = true;
       if (reserve.lt(c.minReserve)) {
@@ -739,11 +761,11 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     let ret: Rational | null = null;
     if (!isPlainObject(v)) problem = 'return value is malformed';
     else {
-      const closeNow = positiveProviderDecimal(v.closeNow);
-      const close5m = positiveProviderDecimal(v.close5m);
+      const closeNow = priceDecimal(v.closeNow);
+      const close5m = priceDecimal(v.close5m);
       const tNow = parseRfc3339(v.tNow);
       const t5m = parseRfc3339(v.t5m);
-      if (closeNow === null || close5m === null) problem = 'a close is not a finite positive decimal';
+      if (closeNow === null || close5m === null) problem = 'a close is not a finite positive decimal within plausibility bounds';
       else if (tNow === null || t5m === null) problem = 'a candle timestamp is not RFC 3339';
       else if (tNow - nowMs > c.skewMs || t5m - nowMs > c.skewMs) {
         R.add('TIMESTAMP_IN_FUTURE', 'return5m', `Evidence return5m carries a timestamp more than ${p.maxClockSkewSec} s in the future; the field is treated as invalid.`, retF.factIds);
