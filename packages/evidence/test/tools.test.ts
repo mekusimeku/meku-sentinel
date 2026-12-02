@@ -46,6 +46,8 @@ describe('runOptionalTool argument validation (unit)', () => {
       expect(err, tool).toBeInstanceOf(EvidenceToolError);
       expect((err as EvidenceToolError).code, `${tool} ${JSON.stringify(args)}`).toBe(code);
     }
+    const inherited = await runOptionalTool(deps, bundle, 'ohlcv_context_1h', Object.create({ pool: POOL_A }) as Record<string, string>).catch((e: unknown) => e);
+    expect((inherited as EvidenceToolError).code).toBe('BAD_ARGS');
     const nonString = await runOptionalTool(deps, bundle, 'ohlcv_context_1h', { pool: 5 as unknown as string }).catch((e: unknown) => e);
     expect((nonString as EvidenceToolError).code).toBe('BAD_ARGS');
     expect(f.log).toEqual([]);

@@ -190,6 +190,16 @@ describe('normalizeTradesResponse (fixture)', () => {
     expect(normalizeTradesResponse(j2, MINT, poolA).ok).toBe(false);
   });
 
+  it('decimals whose canonical form exceeds 120 characters fail closed (price INVALID, reserve ignored)', () => {
+    const w = baseWorld();
+    const j = tradesJson(w, POOL_A) as { data: Array<{ attributes: Record<string, unknown> }> };
+    (j.data[0] as { attributes: Record<string, unknown> }).attributes.price_from_in_usd = `1e-130`;
+    expect(normalizeTradesResponse(j, MINT, poolA)).toMatchObject({ ok: false, status: 'INVALID' });
+    const t = normalizeTokenResponse(tokenJson(baseWorld({ pools: [{ address: POOL_A, base: MINT, quote: QUOTE, reserve: `1${'0'.repeat(130)}` }] })), MINT);
+    expect(t.ok && t.value.pools).toEqual([]);
+    expect(t.ok && t.value.ignoredPools).toBe(1);
+  });
+
   it('wrong chain trade ids, malformed timestamps, non-positive or malformed prices are INVALID', () => {
     const w = baseWorld();
     const chain = JSON.parse(JSON.stringify(tradesJson(w, POOL_A)).split('"solana_').join('"eth_'));

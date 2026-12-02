@@ -92,18 +92,33 @@ function relId(rel: unknown, key: string): unknown {
   return r.data.id;
 }
 
+/**
+ * Canonical decimals handed downstream are bounded to MAX_DECIMAL_CHARS so that consumers using the strict
+ * contracts parser (`parseDecimal`, default max length 120) can always read them. Longer values are treated as
+ * unparseable (fail closed) rather than silently rounded.
+ */
+export const MAX_DECIMAL_CHARS = 120;
+
+function canonicalOrNull(r: Rational): string | null {
+  const s = r.toString();
+  return s.includes('/') || s.length > MAX_DECIMAL_CHARS ? null : s;
+}
+
+/** Parses a provider decimal string; null when malformed, negative (unless allowed) or too long once canonical. */
 function decimalOrNull(v: unknown, allowNegative = false): Rational | null {
   if (typeof v !== 'string') return null;
   try {
-    return parseProviderDecimal(v, { allowNegative });
+    const r = parseProviderDecimal(v, { allowNegative });
+    return canonicalOrNull(r) === null ? null : r;
   } catch {
     return null;
   }
 }
 
+/** Canonical text of a value already accepted by decimalOrNull/exactNumber. */
 function canonical(r: Rational): string {
-  const s = r.toString();
-  if (s.includes('/')) throw new RangeError('non-terminating decimal');
+  const s = canonicalOrNull(r);
+  if (s === null) throw new RangeError('decimal not representable');
   return s;
 }
 
@@ -280,7 +295,8 @@ export interface Candle {
 function exactNumber(v: unknown): Rational | null {
   if (!(v instanceof JsonNumber)) return null;
   try {
-    return parseProviderDecimal(v.source);
+    const r = parseProviderDecimal(v.source);
+    return canonicalOrNull(r) === null ? null : r;
   } catch {
     return null;
   }

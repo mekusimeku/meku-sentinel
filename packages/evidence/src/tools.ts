@@ -81,7 +81,7 @@ function validateArgs(spec: ToolSpec, bundle: EvidenceBundle, args: Record<strin
   const keys = Object.keys(args);
   const allowed = Object.keys(spec.args);
   for (const k of keys) if (!allowed.includes(k)) throw new EvidenceToolError('BAD_ARGS', `unexpected argument for ${spec.name}`);
-  for (const k of allowed) if (!(k in args)) throw new EvidenceToolError('BAD_ARGS', `missing argument for ${spec.name}`);
+  for (const k of allowed) if (!Object.hasOwn(args, k)) throw new EvidenceToolError('BAD_ARGS', `missing argument for ${spec.name}`);
   let pool: PoolCandidate | null = null;
   let rank = 0;
   for (const [k, def] of Object.entries(spec.args)) {
