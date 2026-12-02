@@ -58,7 +58,7 @@ export type StreamState =
   | { kind: 'CONNECTING'; attempt: number }
   | { kind: 'OPEN' }
   | { kind: 'WAITING'; retryAt: number; reason: string }
-  | { kind: 'CLOSED'; reason: string };
+  | { kind: 'CLOSED'; reason: string; refused?: number };
 
 export interface StreamOptions {
   open(lastEventId: string | null, signal: AbortSignal): Promise<Response>;
@@ -94,7 +94,7 @@ export async function consumeEventStream(o: StreamOptions): Promise<void> {
       failures++;
       continue;
     }
-    if ([401, 403, 404, 410].includes(res.status)) return o.onState({ kind: 'CLOSED', reason: `server refused the stream (HTTP ${res.status})` });
+    if ([401, 403, 404, 410].includes(res.status)) return o.onState({ kind: 'CLOSED', reason: `server refused the stream (HTTP ${res.status})`, refused: res.status });
     if (!res.ok || !res.body || !/^text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
       await res.body?.cancel().catch(() => undefined);
       const ra = res.headers.get('retry-after');

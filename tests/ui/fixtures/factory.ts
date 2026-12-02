@@ -13,7 +13,7 @@ import {
 
 export const FIXTURE_LABEL = 'SYNTHETIC TEST FIXTURE';
 export const ISSUER = 'https://sentinel.example';
-export const AUDIENCE = 'sentinel-demo-consumers';
+export const AUDIENCE = 'sentinel-consumer-v1'; // the deployment's audience (apps/worker wrangler SENTINEL_AUDIENCE), pinned by the browser consumer
 export const HOSTILE_NAME = '<script>window.__pwned=1</script><img src=x onerror="window.__pwned=2">';
 
 async function addr(label: string): Promise<string> {
@@ -113,13 +113,13 @@ function fact(w: World, mint: string, f: Partial<NormalizedFact> & Pick<Normaliz
   };
 }
 
-export interface AssessmentOpts { decision: Decision; env?: Environment; mint?: string; usd?: string; revision?: number; reasons?: Reason[]; hostile?: boolean; aiStatus?: AgentTrace['status'] }
+export interface AssessmentOpts { decision: Decision; env?: Environment; mint?: string; usd?: string; revision?: number; reasons?: Reason[]; hostile?: boolean; aiStatus?: AgentTrace['status']; issuedAt?: number }
 
 export async function makeAssessment(w: World, o: AssessmentOpts): Promise<Assessment> {
   const env = o.env ?? 'live';
   const mint = o.mint ?? w.mints[0]!;
   const intent = intentFor(mint, o.usd);
-  const receipt = await receiptFor(w, { decision: o.decision, env, revision: o.revision, intent });
+  const receipt = await receiptFor(w, { decision: o.decision, env, revision: o.revision, intent, issuedAt: o.issuedAt });
   const src = env === 'replay' ? 'REPLAY_FIXTURE' : null;
   const gt = `https://www.geckoterminal.com/solana/pools/${w.pool}`;
   const facts: NormalizedFact[] = [

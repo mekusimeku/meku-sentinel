@@ -1,0 +1,15 @@
+/* Loaded with its screen by src/lazy.ts (Subresource Integrity); variables come from app.css. */
+.replay-banner { position: sticky; top: 0; z-index: 20; background: var(--ink); color: #fff; padding: 10px var(--pad); margin: calc(-1 * clamp(32px, 6vw, 64px)) calc(-1 * var(--pad)) 32px; border-bottom: 6px solid; border-image: repeating-linear-gradient(-45deg, var(--or) 0 10px, var(--ink) 10px 20px) 6; font-size: .92rem; }
+.replay-banner strong { letter-spacing: .12em; margin-right: 6px; }
+.inject-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.inject { display: grid; gap: 4px; text-align: left; padding: 14px; background: #fff; color: var(--ink); border: 1px solid var(--ink); font: inherit; cursor: pointer; }
+.inject:hover { box-shadow: inset 5px 0 var(--or); }
+.lab-out { margin-top: 28px; }
+.reports { margin: 28px 0; }
+.transition { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: center; border: 2px solid var(--ink); padding: 18px; }
+.tr-col { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.tr-dec { font-size: 2rem; font-weight: 900; }
+.tr-old .tr-dec { text-decoration: line-through var(--or) 4px; }
+.tr-rev { font-size: .9rem; font-weight: 600; color: var(--ink3); }
+.tr-arrow { font-size: 2rem; font-weight: 900; color: var(--or); }
+@media (max-width: 640px) { .transition { grid-template-columns: minmax(0, 1fr); } .tr-arrow { rotate: 90deg; justify-self: start; } }

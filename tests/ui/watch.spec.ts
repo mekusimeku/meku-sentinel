@@ -61,6 +61,8 @@ test('streams events with fetch(), resumes with Last-Event-ID, distinguishes NO_
   await page.getByRole('button', { name: 'Stop watch' }).click();
   await page.getByRole('button', { name: 'Confirm: stop and revoke' }).click();
   await expect(page.locator('.kv-grid')).toContainText('STOPPED');
+  // A stopped watch never keeps presenting a decision as current.
+  await expect(page.locator('.kv-row').filter({ hasText: 'Current decision' })).toContainText('none current (STOPPED)');
   expect(stops).toBe(1);
   expect(log.filter((r) => r.method === 'DELETE')).toHaveLength(1);
   expect(problems).toEqual([]);
@@ -131,4 +133,120 @@ test('a reset event re-fetches the watch and resumes from the new head sequence'
   await expect(page.locator('.ev-WATCH_STARTED')).toHaveCount(0);
   await expect.poll(() => opens.length).toBe(2);
   expect(opens).toEqual(['3', '40']);
+});
+
+test('the watch grid stops presenting ALLOW once its receipt has expired by server time (P4)', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW', issuedAt: Date.now() - 600_000 });
+  const watch = watchFor(w, a); // currentReceiptExpiresAt = the expired receipt's expiresAt
+  await mockApi(page, w, {
+    [`GET /api/v1/watches/${watch.watchId}`]: () => ({ body: { watch, currentReceipt: a.receipt, events: [] } }),
+    [`GET /api/v1/watches/${watch.watchId}/events`]: () => ({ headers: { 'content-type': 'text/event-stream' }, text: ': keepalive\n\n', delayMs: 200 }),
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now(), { state: 'EXPIRED' }) }),
+  });
+  await page.goto(`${server.url}/#/watch/${watch.watchId}`);
+  const row = page.locator('.kv-row').filter({ hasText: 'Current decision' });
+  await expect(row).toContainText('none current (receipt expired)');
+  await expect(row.locator('.dec')).toHaveCount(0);
+  await expect(page.locator('.consumer')).toContainText('receipt EXPIRED — no longer applies');
+});
+
+test('starting a watch is refused when the server answers for another intent', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  const other = await makeAssessment(w, { decision: 'ALLOW', mint: w.mints[1] });
+  await mockApi(page, w, {
+    'POST /api/v1/assessments': () => ({ status: 201, body: { assessment: a } }),
+    'POST /api/v1/watches': () => ({ status: 201, body: { watch: watchFor(w, other), assessment: other } }),
+  });
+  await page.goto(server.url);
+  await page.getByRole('button', { name: 'Run assessment' }).click();
+  await expect(page.locator('.decision-word')).toHaveText('ALLOW');
+  await page.getByRole('button', { name: 'Watch this intent' }).click();
+  await expect(page.locator('.watch-action [role="alert"]')).toContainText('INTENT_MISMATCH');
+  await expect(page).not.toHaveURL(/#\/watch\//);
+});
+
+test('the watch consumer verifies against the intent this tab submitted, also after a reload; a foreign watch refuses', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  const watch = watchFor(w, a);
+  let served = watch;
+  await mockApi(page, w, {
+    'POST /api/v1/assessments': () => ({ status: 201, body: { assessment: a } }),
+    'POST /api/v1/watches': () => ({ status: 201, body: { watch, assessment: a } }),
+    [`GET /api/v1/watches/${watch.watchId}`]: () => ({ body: { watch: served, currentReceipt: a.receipt, events: [] } }),
+    [`GET /api/v1/watches/${watch.watchId}/events`]: () => ({ headers: { 'content-type': 'text/event-stream' }, text: ': keepalive\n\n', delayMs: 200 }),
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now()) }),
+  });
+  await page.goto(server.url);
+  await page.getByRole('button', { name: 'Run assessment' }).click();
+  await page.getByRole('button', { name: 'Watch this intent' }).click();
+  await expect(page).toHaveURL(new RegExp(`#/watch/${watch.watchId}$`));
+  await page.reload();
+  await page.getByRole('button', { name: 'Verify signature + status' }).click();
+  const report = page.locator('.consumer .report');
+  await expect(report.locator('.report-verdict')).toContainText('PROCEED');
+  await expect(report.locator('.check').filter({ hasText: 'Intent hash matches the action' })).toContainText('PASS');
+
+  // The server later claims the watch is for another mint: the page refuses to show it.
+  served = { ...watch, intent: { ...watch.intent, mint: w.mints[1]! } };
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('INTENT_MISMATCH');
+
+  // A watch this tab never started has no submitted intent: the consumer refuses.
+  served = watch;
+  await page.evaluate('sessionStorage.removeItem("sentinel.watchIntents.v1")');
+  await page.reload();
+  await expect(page.locator('.consumer')).toContainText('Not started from this tab');
+  await page.getByRole('button', { name: 'Verify signature + status' }).click();
+  await expect(report.locator('.refusals')).toContainText('INTENT_MISMATCH');
+  await expect(report.locator('.report-verdict')).toContainText('REFUSE');
+});
+
+test('a reset never reconnects with the stale id, and a refused stream is not restarted by a later reload (P7)', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  let watch = watchFor(w, a, { lastEventSeq: 3 });
+  const id = watch.watchId;
+  const opens: Array<string | undefined> = [];
+  let gets = 0;
+  await mockApi(page, w, {
+    [`GET /api/v1/watches/${id}`]: () => {
+      gets++;
+      if (gets > 1) watch = { ...watch, lastEventSeq: 40 };
+      // The re-fetch after the reset is slow: longer than the 1 s reconnect delay.
+      return { body: { watch, currentReceipt: a.receipt, events: gets > 1 ? [event(w, id, 40, 'NO_CHANGE', { decision: 'ALLOW' })] : [event(w, id, 3, 'WATCH_STARTED')] }, delayMs: gets === 2 ? 2500 : 0 };
+    },
+    [`GET /api/v1/watches/${id}/events`]: async (req) => {
+      opens.push((await req.allHeaders())['last-event-id']);
+      return opens.length === 1 ? { headers: { 'content-type': 'text/event-stream' }, text: 'event: reset\n\n' } : { status: 404, body: { error: { code: 'NOT_FOUND', message: 'x', requestId: 'x', retryable: false } } };
+    },
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now()) }),
+    // The stop is acknowledged, but the next GET still reports ACTIVE (eventual consistency): the reload must not reopen a refused stream.
+    [`DELETE /api/v1/watches/${id}`]: () => ({ body: { watch: { ...watch, lifecycle: 'STOPPED' } } }),
+  });
+  await page.goto(`${server.url}/#/watch/${id}`);
+  await expect(page.locator('.ev-NO_CHANGE')).toHaveCount(1);
+  await expect.poll(() => opens.length, { timeout: 10_000 }).toBe(2);
+  await expect(page.locator('.conn')).toContainText('server refused the stream (HTTP 404)');
+  expect(opens).toEqual(['3', '40']);
+  expect(gets).toBe(2);
+  await page.getByRole('button', { name: 'Stop watch' }).click();
+  await page.getByRole('button', { name: 'Confirm: stop and revoke' }).click();
+  await expect.poll(() => gets).toBe(3);
+  await page.waitForTimeout(1500);
+  expect(opens).toEqual(['3', '40']);
+});
+
+test('no event stream is opened (or kept) past the logical expiry of the watch', async ({ page }) => {
+  const a = await makeAssessment(w, { decision: 'ALLOW' });
+  const watch = watchFor(w, a, { expiresAt: new Date(Date.now() - 5_000).toISOString() }); // server still says ACTIVE
+  let opens = 0;
+  await mockApi(page, w, {
+    [`GET /api/v1/watches/${watch.watchId}`]: () => ({ body: { watch, currentReceipt: a.receipt, events: [] } }),
+    [`GET /api/v1/watches/${watch.watchId}/events`]: () => (opens++, { headers: { 'content-type': 'text/event-stream' }, text: ': keepalive\n\n' }),
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(a.receipt, Date.now()) }),
+  });
+  await page.goto(`${server.url}/#/watch/${watch.watchId}`);
+  await expect(page.locator('.kv-row').filter({ hasText: 'Watch ends' })).toContainText('ended (logical expiry)');
+  await expect(page.locator('.conn')).toContainText('closed — the watch reached its logical expiry');
+  await page.waitForTimeout(1500);
+  expect(opens).toBe(0);
 });

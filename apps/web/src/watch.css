@@ -1,0 +1,16 @@
+/* Loaded with its screen by src/lazy.ts (Subresource Integrity); variables come from app.css. */
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0 28px; margin: 18px 0 8px; }
+.kv-grid .kv-row { border-top: 1px solid var(--rule); }
+.intent-line { font-size: 1.15rem; margin-bottom: 10px; }
+.stop-area { margin: 18px 0; }
+.confirm { border: 2px solid var(--ink); padding: 14px 16px; }
+.conn { margin-bottom: 14px; color: var(--ink2); }
+.event { display: grid; grid-template-columns: 6.6rem minmax(0, 1fr); gap: 4px 14px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.ev-time, .ev-meta { color: var(--ink3); font-size: .86rem; }
+.ev-body { display: grid; gap: 2px; min-width: 0; }
+.ev-meta { font-size: .76rem; overflow-wrap: anywhere; }
+.is-new { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: var(--or-wash); } }
+.consumer { margin-top: 48px; }
+.events { border-top: 1px solid var(--ink); }
+.ev-strong { box-shadow: inset 4px 0 var(--or); padding-left: 14px; }

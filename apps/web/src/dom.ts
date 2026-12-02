@@ -85,6 +85,7 @@ export interface StorageLike {
 
 export interface Doc {
   readonly body: El;
+  readonly head: El;
   readonly documentElement: El;
   readonly activeElement: El | null;
   title: string;
@@ -177,32 +178,43 @@ export function prefersReducedMotion(): boolean {
   }
 }
 
-/** Allowlisted outbound link hosts; anything else renders as plain text. */
-const LINK_HOSTS = new Set([
-  'www.coingecko.com',
-  'coingecko.com',
-  'www.geckoterminal.com',
-  'geckoterminal.com',
-  'explorer.solana.com',
-  'solscan.io',
-  'github.com',
-  'modelcontextprotocol.io',
-]);
+const B58 = '[1-9A-HJ-NP-Za-km-z]{32,44}';
+const GT = /^(www\.)?geckoterminal\.com$/;
+/**
+ * Outbound links are allowlisted per purpose: the host AND path must fit what the label claims.
+ * The visible link text is derived from the validated host, never from server text.
+ */
+export const LINK_RULES = {
+  /** GeckoTerminal pool page (pool list, CoinGecko market facts). */
+  pool: { host: GT, path: new RegExp(`^/solana/pools/${B58}$`), query: false },
+  /** Provenance of a CoinGecko/GeckoTerminal market fact: pool or token page. */
+  market: { host: GT, path: new RegExp(`^/solana/(pools|tokens)/${B58}$`), query: false },
+  /** Provenance of a Solana RPC fact: an explorer address page. */
+  chain: { host: /^(explorer\.solana\.com|solscan\.io)$/, path: new RegExp(`^/(address|account|token)/${B58}$`), query: false },
+  /** Attribution: CoinGecko or GeckoTerminal pages (referral query allowed). */
+  attribution: { host: /^(www\.)?(coingecko|geckoterminal)\.com$/, path: /^\/[A-Za-z0-9/_.-]{0,120}$/, query: true },
+} as const;
+export type LinkKind = keyof typeof LINK_RULES;
 
-export function safeExternalUrl(raw: unknown): string | null {
+const HOST_LABEL: Array<[RegExp, string]> = [[/coingecko/, 'CoinGecko'], [/geckoterminal/, 'GeckoTerminal'], [/explorer\.solana/, 'Solana Explorer'], [/solscan/, 'Solscan']];
+export const hostLabel = (host: string): string => HOST_LABEL.find(([re]) => re.test(host))?.[1] ?? host;
+
+export function safeExternalUrl(raw: unknown, kind: LinkKind): URL | null {
   if (typeof raw !== 'string' || raw.length > 512) return null;
   try {
     const u = new URL(raw);
-    if (u.protocol !== 'https:' || u.username || u.password || !LINK_HOSTS.has(u.hostname)) return null;
-    return u.toString();
+    const r = LINK_RULES[kind];
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hash || !r.host.test(u.hostname) || !r.path.test(u.pathname)) return null;
+    if (u.search && (!r.query || !/^\?[A-Za-z0-9_=&.-]{1,120}$/.test(u.search))) return null;
+    return u;
   } catch {
     return null;
   }
 }
 
-/** External link (allowlisted https only) or plain text fallback. */
-export function extLink(url: unknown, label: string): El {
-  const safe = safeExternalUrl(url);
-  if (!safe) return h('span.mono.muted', label);
-  return h('a', { href: safe, rel: 'noopener noreferrer external', target: '_blank' }, label, h('span.sr-only', ' (opens in a new tab)'));
+/** External link (per-purpose allowlist, https only) or plain-text fallback. `label` replaces the host-derived text. */
+export function extLink(url: unknown, kind: LinkKind, label?: string): El {
+  const u = safeExternalUrl(url, kind);
+  if (!u) return h('span.mono.muted', label ?? 'link withheld (not an allowed destination)');
+  return h('a', { href: u.toString(), rel: 'noopener noreferrer external', target: '_blank' }, label ?? hostLabel(u.hostname), h('span.sr-only', ' (opens in a new tab)'));
 }

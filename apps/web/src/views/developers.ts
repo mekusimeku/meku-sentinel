@@ -1,9 +1,10 @@
 /** Screen 4 — Developers: REST, MCP and verification instructions (static template) plus live build info. */
 import type { AppCtx } from '../context';
 import type { El } from '../dom';
-import { fmtUtc } from '../format';
 import type { Health } from '../guards';
-import { copyButton, fromTemplate, kv, mono, tag, type Scope } from '../ui';
+// Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
+import { copyButton, fmtUtc, fromTemplate, kv, mono, tag } from '../shared';
+import type { Scope } from '../ui';
 
 const st = (s: string): El => tag(s, s === 'OK' || s === 'ok' ? 'ok' : 'REVIEW');
 

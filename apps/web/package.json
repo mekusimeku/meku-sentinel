@@ -7,6 +7,6 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "vitest run --config vitest.config.ts",
-    "test:ui": "node build.mjs && playwright test --config ../../tests/ui/playwright.config.ts"
+    "test:ui": "node build.mjs && playwright test --config ../../tests/ui/playwright.config.ts --trace off"
   }
 }
