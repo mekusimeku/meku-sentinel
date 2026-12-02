@@ -77,7 +77,7 @@ export class SqlBudget implements BudgetGate {
       );
       return;
     }
-    if (outcome === 'BUDGET_DENIED' || outcome === 'CIRCUIT_OPEN') return;
+    if (outcome === 'BUDGET_DENIED' || outcome === 'CIRCUIT_OPEN' || outcome === 'DISABLED') return; // nothing was attempted
     this.db.run(
       `INSERT INTO provider_health (provider, last_failure_at, last_outcome) VALUES (?, ?, ?)
        ON CONFLICT(provider) DO UPDATE SET last_failure_at = excluded.last_failure_at, last_outcome = excluded.last_outcome`,

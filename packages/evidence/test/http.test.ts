@@ -215,6 +215,26 @@ describe('requestJson (unit, fake fetch)', () => {
     expect(t.reports).toEqual([['COINGECKO_REST', 'BUDGET_DENIED', null]]);
   });
 
+  // Release review HOSTED-4: the call record states the real cause of a refused gate.
+  it('a disabled or unconfigured provider (no key, live off, kill switch) is recorded as DISABLED, not BUDGET_DENIED', async () => {
+    for (const [reason, outcome, detail] of [
+      ['DISABLED', 'DISABLED', /provider disabled or not configured/],
+      ['ACCESS_ENDED', 'DISABLED', /provider access has ended/],
+      ['CIRCUIT_OPEN', 'CIRCUIT_OPEN', /circuit open/],
+      ['MINUTE_CAP', 'BUDGET_DENIED', /budget denied \(MINUTE_CAP\)/],
+      ['DAILY_CAP', 'BUDGET_DENIED', /budget denied \(DAILY_CAP\)/],
+    ] as const) {
+      const t = env([json({ ok: 1 })]);
+      t.e.budget = { async reserve() { return { ok: false, reason }; }, report: t.e.budget.report };
+      const calls: ProviderCallRecord[] = [];
+      const r = await requestJson(t.e, req(), calls);
+      expect(r.ok === false && r.outcome, reason).toBe(outcome);
+      expect(r.ok === false && r.detail, reason).toMatch(detail);
+      expect(calls).toEqual([expect.objectContaining({ outcome, httpStatus: null, ms: 0 })]);
+      expect(t.attempts()).toBe(0);
+    }
+  });
+
   it('budget denial between retries ends the request (each retry is gated)', async () => {
     const t = env([json({}, 503), json({ ok: 1 })]);
     let n = 0;

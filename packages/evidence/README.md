@@ -45,8 +45,11 @@ Worker passes 10 s for interactive and 20 s for background collections; without 
   The CoinGecko base URL must be `https://pro-api.coingecko.com/api/v3`.
 - The API key is sent only as `x-cg-pro-api-key` and only to `pro-api.coingecko.com`; routes in records/facts
   are fixed templates (`GET /onchain/networks/solana/pools/{pool}/trades`, `RPC getAccountInfo`), never URLs.
-- `budget.reserve()` before every attempt (retries included); denial => `BUDGET_DENIED` / `CIRCUIT_OPEN` record
-  and no network call; every outcome is `report()`ed.
+- `budget.reserve()` before every attempt (retries included); a denial makes no network call and records its real
+  cause: `DISABLED` (provider switched off or not configured, e.g. no CoinGecko key, live disabled, kill switch, access
+  ended), `CIRCUIT_OPEN`, or `BUDGET_DENIED` (minute/daily cap exhausted, or the budget store failed); every outcome is
+  `report()`ed. The supply cross-check fallback is recorded as `RPC getAccountInfo(jsonParsed) [host]`, distinct from
+  the base64 mint read `RPC getAccountInfo [host]`.
 - Timeout per attempt (default 8 s) covers headers and body; streamed body cap (600 KB CG, 256 KB RPC) =>
   `TOO_LARGE`; bad UTF-8/JSON => `INVALID`.
 - At most 2 retries, full-jitter backoff (cap 4 s) honouring `Retry-After` (no retry when the server asks for

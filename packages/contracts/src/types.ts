@@ -407,7 +407,12 @@ export interface ProviderCallRecord {
   at: string;
   ms: number;
   httpStatus: number | null;
-  outcome: 'OK' | 'HTTP_ERROR' | 'TIMEOUT' | 'INVALID' | 'BUDGET_DENIED' | 'CIRCUIT_OPEN' | 'NETWORK_ERROR' | 'TOO_LARGE';
+  /**
+   * 'DISABLED' (additive, release review HOSTED-4): not attempted because the provider is switched off or not configured
+   * (e.g. no CoinGecko key, live provider calls disabled, kill switch, provider access ended). 'BUDGET_DENIED' is reserved
+   * for an exhausted minute/daily cap or an unavailable budget store.
+   */
+  outcome: 'OK' | 'HTTP_ERROR' | 'TIMEOUT' | 'INVALID' | 'BUDGET_DENIED' | 'CIRCUIT_OPEN' | 'DISABLED' | 'NETWORK_ERROR' | 'TOO_LARGE';
 }
 
 export interface Attribution {

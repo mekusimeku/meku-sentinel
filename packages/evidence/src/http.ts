@@ -232,6 +232,18 @@ async function attempt(env: HttpEnv, req: HttpRequest, timeoutMs: number): Promi
   }
 }
 
+/**
+ * Call-record outcome for a refused gate, naming the real cause (release review HOSTED-4): a provider that is switched off
+ * or not configured (no key, live disabled, kill switch, access ended) is DISABLED, an open circuit is CIRCUIT_OPEN, and only
+ * an exhausted cap (or an unavailable budget store) is BUDGET_DENIED. No network call is made in any case.
+ */
+export function gateDenial(reason: string): { outcome: Extract<FailureOutcome, 'DISABLED' | 'CIRCUIT_OPEN' | 'BUDGET_DENIED'>; detail: string } {
+  if (reason === 'CIRCUIT_OPEN') return { outcome: 'CIRCUIT_OPEN', detail: 'not attempted: provider circuit open (CIRCUIT_OPEN)' };
+  if (reason === 'DISABLED') return { outcome: 'DISABLED', detail: 'not attempted: provider disabled or not configured (DISABLED)' };
+  if (reason === 'ACCESS_ENDED') return { outcome: 'DISABLED', detail: 'not attempted: provider access has ended (ACCESS_ENDED)' };
+  return { outcome: 'BUDGET_DENIED', detail: `budget denied (${/^[A-Z_]{1,40}$/.test(reason) ? reason : 'UNKNOWN'})` };
+}
+
 async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOutcome, httpStatus: number | null): Promise<void> {
   try {
     await env.budget.report(provider, outcome, httpStatus);
@@ -268,14 +280,14 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     try {
       gate = await env.budget.reserve(req.provider, 1, env.priority);
     } catch {
-      gate = { ok: false, reason: 'DISABLED' };
+      gate = { ok: false, reason: 'BUDGET_STORE_UNAVAILABLE' }; // fail closed, recorded as a budget denial
     }
     const startedAt = env.clock.now();
     if (!gate.ok) {
-      const outcome: FailureOutcome = gate.reason === 'CIRCUIT_OPEN' ? 'CIRCUIT_OPEN' : 'BUDGET_DENIED';
-      calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: 0, httpStatus: null, outcome });
-      await safeReport(env, req.provider, outcome, null);
-      return { ok: false, outcome, httpStatus: null, detail: `budget denied (${gate.reason})`, fetchedAtMs: null, attempts };
+      const d = gateDenial(gate.reason);
+      calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: 0, httpStatus: null, outcome: d.outcome });
+      await safeReport(env, req.provider, d.outcome, null);
+      return { ok: false, outcome: d.outcome, httpStatus: null, detail: d.detail, fetchedAtMs: null, attempts };
     }
     attempts++;
     const perAttempt = req.timeoutMs !== undefined && req.timeoutMs > 0 ? Math.min(env.timeoutMs, req.timeoutMs) : env.timeoutMs;

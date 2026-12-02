@@ -61,6 +61,10 @@ describe('Solana RPC ordered failover (fixture)', () => {
     expect(b.evidence.supplyCheck.status).toBe('OK');
     expect(b.evidence.supplyCheck.value).toMatchObject({ supplyRaw: '1000', decimals: 6 });
     expect(b.facts.find((x) => x.id === 'ev:chain.token_supply')?.route).toBe('RPC getAccountInfo(jsonParsed) supply cross-check');
+    // Release review HOSTED-4: the fallback's call record is labelled as the jsonParsed read, distinct from the base64 mint read.
+    const routes = b.calls.filter((c) => c.provider === 'SOLANA_RPC' && c.route.startsWith('RPC getAccountInfo')).map((c) => `${c.route} ${c.outcome}`);
+    expect(routes).toEqual(expect.arrayContaining(['RPC getAccountInfo [a.example] OK', 'RPC getAccountInfo(jsonParsed) [a.example] OK']));
+    expect(routes).toHaveLength(2);
   });
   it('does not probe further endpoints when the first serves everything', async () => {
     const { f, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' });
