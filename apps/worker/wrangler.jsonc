@@ -15,7 +15,7 @@
     "COINGECKO_REST_DAILY_CAP": "5000",
     "COINGECKO_REST_RPM_CAP": "60",
     "SOLANA_RPC_RPM_CAP": "120",
-    "SOLANA_RPC_FALLBACK_URLS": "https://api.mainnet-beta.solana.com",
+    "SOLANA_RPC_FALLBACK_URLS": "https://solana.api.onfinality.io/public,https://endpoints.omniatech.io/v1/sol/mainnet/public,https://api.mainnet-beta.solana.com",
     "SENTINEL_MAX_WATCHES": "10",
     "AI_PROVIDER_MODEL": "@cf/openai/gpt-oss-20b",
     "AI_DAILY_CALL_CAP": "60",

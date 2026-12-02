@@ -69,7 +69,8 @@ describe('collectMandatoryEvidence (fixture)', () => {
     expect(f.budget.reserves).toHaveLength(9);
     expect(f.budget.reports).toHaveLength(9);
     expect(b.calls.filter((c) => c.provider === 'COINGECKO_REST')).toHaveLength(5);
-    expect(new Set(b.calls.filter((c) => c.provider === 'SOLANA_RPC').map((c) => c.route))).toEqual(new Set(['RPC getGenesisHash', 'RPC getAccountInfo', 'RPC getTokenSupply', 'RPC getTokenLargestAccounts']));
+    expect(new Set(b.calls.filter((c) => c.provider === 'SOLANA_RPC').map((c) => c.route.replace(/ \[[a-z0-9.-]+\]$/, '')))).toEqual(new Set(['RPC getGenesisHash', 'RPC getAccountInfo', 'RPC getTokenSupply', 'RPC getTokenLargestAccounts']));
+    for (const c of b.calls.filter((x) => x.provider === 'SOLANA_RPC')) expect(c.route).toMatch(/^RPC [A-Za-z]+ \[[a-z0-9.-]+\]$/);
   });
 
   it('the API key only travels in the x-cg-pro-api-key header to CoinGecko and never appears in output', async () => {

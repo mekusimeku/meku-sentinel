@@ -72,7 +72,7 @@ describe('rpcCall (fixture, fake fetch)', () => {
     const calls: ProviderCallRecord[] = [];
     const r = await rpcCall(ctx.env, ctx.rpcUrl as string, 'getAccountInfo', [addr(1), { encoding: 'base64', commitment: 'confirmed' }], 2, ctx.rpcMaxBody, calls);
     expect(r.ok).toBe(true);
-    expect(calls).toEqual([expect.objectContaining({ provider: 'SOLANA_RPC', route: 'RPC getAccountInfo', outcome: 'OK' })]);
+    expect(calls).toEqual([expect.objectContaining({ provider: 'SOLANA_RPC', route: expect.stringMatching(/^RPC getAccountInfo \[[a-z0-9.-]+\]$/), outcome: 'OK' })]);
     expect(JSON.stringify(calls)).not.toContain('SECRET-RPC-KEY');
     expect(f.log[0]?.headers['x-cg-pro-api-key']).toBeUndefined();
   });

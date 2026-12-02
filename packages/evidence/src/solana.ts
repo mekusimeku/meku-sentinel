@@ -22,6 +22,21 @@ export const RPC_ROUTES = {
   getTokenLargestAccounts: 'RPC getTokenLargestAccounts',
 } as const;
 export type RpcMethod = keyof typeof RPC_ROUTES;
+
+/**
+ * Call-record label: the method template plus the endpoint HOST (never the scheme, path or query, so a keyed URL's
+ * api-key never appears). Shows which configured endpoint answered each call when ordered failover is in play.
+ */
+export function rpcRouteLabel(method: RpcMethod, rpcUrl: string): string {
+  let host = 'endpoint';
+  try {
+    const h = new URL(rpcUrl).hostname;
+    if (/^[a-z0-9.-]{1,100}$/.test(h)) host = h;
+  } catch {
+    // keep the placeholder
+  }
+  return `${RPC_ROUTES[method]} [${host}]`;
+}
 /** Route label for the supply cross-check fallback: the RPC node's own jsonParsed mint parser (independent of SENTINEL's decoder). */
 export const RPC_SUPPLY_FALLBACK_ROUTE = 'RPC getAccountInfo(jsonParsed) supply cross-check';
 
@@ -71,7 +86,7 @@ export async function rpcCall(
     env,
     {
       provider: 'SOLANA_RPC',
-      route: RPC_ROUTES[method],
+      route: rpcRouteLabel(method, rpcUrl),
       url: rpcUrl,
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
