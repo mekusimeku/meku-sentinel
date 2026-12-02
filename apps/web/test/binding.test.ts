@@ -4,9 +4,9 @@
  * per-tab watch memory. All data is synthetic (tests/ui/fixtures).
  */
 import { beforeAll, describe, expect, it } from 'vitest';
-import { fixedClock, toRfc3339, type Assessment } from '@sentinel/contracts';
+import { fixedClock, intentHash, toRfc3339, type Assessment } from '@sentinel/contracts';
 import { ApiFailure } from '../src/api';
-import { bindAssessment, bindWatch, normalize } from '../src/bind';
+import { bindAssessment, bindCurrentReceipt, bindWatch, normalize } from '../src/bind';
 import { PIN, WatchMemory, consumerPins } from '../src/context';
 import { LINK_RULES, hostLabel, safeExternalUrl } from '../src/dom';
 import { fmtFactValue, safeText } from '../src/format';
@@ -78,6 +78,38 @@ describe('bindAssessment: the page binds what it submitted, never the server ech
     expect(await refusal(bindWatch({ watch: watchFor(w, b), assessment: b }, want))).toMatch(/INTENT_MISMATCH/);
     expect(await refusal(bindWatch({ watch: { ...watchFor(w, a), intentHash: '0'.repeat(64) }, assessment: a }, want))).toMatch(/INTENT_MISMATCH/);
     expect(await refusal(bindWatch({ watch: { ...watchFor(w, a), environment: 'replay' }, assessment: a }, want))).toMatch(/ENVIRONMENT_MISMATCH/);
+  });
+});
+
+describe('bindCurrentReceipt: the Watch grid shows only a signed decision bound to this tab and screen (probe D)', () => {
+  it('shows the signed decision of the receipt the watch names, for the submitted intent on the live screen', async () => {
+    const a = await makeAssessment(w, { decision: 'REVIEW' });
+    const want = { intentHash: await intentHash(intentFor(w.mints[0]!)), env: 'live' as const };
+    expect(bindCurrentReceipt(watchFor(w, a), a.receipt, want)).toEqual({ state: 'VALID', decision: 'REVIEW' });
+  });
+
+  it('is INVALID when the unsigned currentDecision disagrees with the signed receipt', async () => {
+    const a = await makeAssessment(w, { decision: 'REVIEW' });
+    const want = { intentHash: await intentHash(intentFor(w.mints[0]!)), env: 'live' as const };
+    const b = bindCurrentReceipt(watchFor(w, a, { currentDecision: 'ALLOW' }), a.receipt, want);
+    expect(b).toMatchObject({ state: 'INVALID', code: 'DECISION_MISMATCH' });
+    expect(JSON.stringify(b)).toContain('signed receipt says REVIEW');
+  });
+
+  it('is INVALID for another intent, a replay receipt, or a receipt the watch does not name', async () => {
+    const want = { intentHash: await intentHash(intentFor(w.mints[0]!)), env: 'live' as const };
+    const other = await makeAssessment(w, { decision: 'ALLOW', mint: w.mints[1] });
+    expect(bindCurrentReceipt(watchFor(w, other), other.receipt, want)).toMatchObject({ state: 'INVALID', code: 'INTENT_MISMATCH' });
+    const replay = await makeAssessment(w, { decision: 'ALLOW', env: 'replay' });
+    expect(bindCurrentReceipt(watchFor(w, replay), replay.receipt, want)).toMatchObject({ state: 'INVALID', code: 'ENVIRONMENT_MISMATCH' });
+    expect(bindCurrentReceipt(watchFor(w, replay), replay.receipt, { ...want, intentHash: null })).toMatchObject({ state: 'INVALID', code: 'ENVIRONMENT_MISMATCH' });
+    const a = await makeAssessment(w, { decision: 'ALLOW' });
+    expect(bindCurrentReceipt(watchFor(w, a, { currentReceiptId: 'rcp_some_other_receipt_01' }), a.receipt, want)).toMatchObject({ state: 'INVALID', code: 'RECEIPT_MISMATCH' });
+  });
+
+  it('is UNBOUND (decision not shown) when this tab submitted no intent for the watch', async () => {
+    const a = await makeAssessment(w, { decision: 'ALLOW' });
+    expect(bindCurrentReceipt(watchFor(w, a), a.receipt, { intentHash: null, env: 'live' })).toMatchObject({ state: 'UNBOUND' });
   });
 });
 

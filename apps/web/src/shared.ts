@@ -10,7 +10,7 @@
  * (apps/web/build.mjs). Type-only imports may still name the original modules.
  */
 export { ApiFailure } from './api';
-export { bindAssessment, bindWatch, normalize, sameIntent } from './bind';
+export { bindAssessment, bindCurrentReceipt, bindWatch, normalize, sameIntent } from './bind';
 export { PIN, runConsumer } from './context';
 export { extLink, h, prefersReducedMotion, safeExternalUrl } from './dom';
 export { canonDecimal, fmtAge, fmtCountdown, fmtDuration, fmtFactValue, fmtTime, fmtUsd, fmtUtc, safeText, shortHash } from './format';

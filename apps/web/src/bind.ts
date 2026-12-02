@@ -5,7 +5,7 @@
  * replay). Every field the page shows next to the signed receipt must agree with the signed payload.
  * Any disagreement is an INVALID_RESPONSE error: no decision is rendered.
  */
-import { intentHash, type Assessment, type Environment, type Intent, type NormalizedIntent, type WatchState } from '@sentinel/contracts';
+import { intentHash, type Assessment, type Decision, type Environment, type Intent, type NormalizedIntent, type SignedReceipt, type WatchState } from '@sentinel/contracts';
 import { ApiFailure } from './api';
 import { canonDecimal } from './format';
 
@@ -43,4 +43,27 @@ export async function bindWatch<T extends { watch: WatchState; assessment: Asses
   if (!sameIntent(w.intent, want.intent) || w.intentHash !== (await intentHash(normalize(want.intent)))) refuse('INTENT_MISMATCH: the watch is not for the intent that was submitted.');
   await bindAssessment(r.assessment, want);
   return r;
+}
+
+export type CurrentReceipt =
+  | { state: 'VALID'; decision: Decision }
+  | { state: 'INVALID'; code: string; why: string }
+  | { state: 'UNBOUND'; why: string };
+
+/**
+ * What the Watch screen may present as the current decision: the SIGNED decision of the current
+ * receipt, and only while that receipt is the one the watch names, agrees with the watch's unsigned
+ * `currentDecision`, is for the screen's environment and binds the intent this tab submitted
+ * (`intentHash`, recomputed locally). Any disagreement is INVALID. With no intent submitted from this
+ * tab (`intentHash` null) the receipt cannot be bound: UNBOUND, and its decision is not shown either.
+ */
+export function bindCurrentReceipt(w: WatchState, r: SignedReceipt, want: { intentHash: string | null; env: Environment }): CurrentReceipt {
+  const p = r.payload;
+  const bad = (code: string, why: string): CurrentReceipt => ({ state: 'INVALID', code, why });
+  if (p.environment !== want.env) return bad('ENVIRONMENT_MISMATCH', `a ${p.environment} receipt on the ${want.env} screen`);
+  if (want.intentHash !== null && p.intentHash !== want.intentHash) return bad('INTENT_MISMATCH', 'the receipt is for another intent than the one submitted');
+  if (w.currentReceiptId !== p.receiptId) return bad('RECEIPT_MISMATCH', 'the watch names another current receipt');
+  if (w.currentDecision !== p.decision) return bad('DECISION_MISMATCH', `the watch says ${w.currentDecision ?? 'none'} but its signed receipt says ${p.decision}`);
+  if (want.intentHash === null) return { state: 'UNBOUND', why: 'this tab did not submit the intent of this watch, so its receipt cannot be bound to it' };
+  return { state: 'VALID', decision: p.decision };
 }

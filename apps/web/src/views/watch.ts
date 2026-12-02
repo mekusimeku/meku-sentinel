@@ -1,11 +1,12 @@
 /** Screen 2 — Autonomous watch: real rechecks, receipt status and a streamed event timeline. */
 import type { ReceiptStatus, SignedReceipt, WatchEvent, WatchState } from '@sentinel/contracts';
+import type { CurrentReceipt } from '../bind';
 import type { AppCtx } from '../context';
-import type { El } from '../dom';
+import type { Child, El } from '../dom';
 // Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
 import {
-  ApiFailure, POLICY_ID, announce, bindWatch, button, copyable, errorBox, fmtAge, fmtCountdown, fmtDuration, fmtTime, fmtUsd, h,
-  intentForm, kv, normalize, notice, num, parseRfc3339, randomId, readWatchEvent, runConsumer, safeText, sameIntent, sectionHead, setBusy, tag,
+  ApiFailure, POLICY_ID, announce, bindCurrentReceipt, bindWatch, button, copyable, errorBox, fmtAge, fmtCountdown, fmtDuration, fmtTime, fmtUsd, h,
+  intentForm, intentHash, kv, normalize, notice, num, parseRfc3339, randomId, readWatchEvent, runConsumer, safeText, sameIntent, sectionHead, setBusy, tag,
 } from '../shared';
 import { abortableSleep, consumeEventStream, type StreamState } from '../sse';
 import type { Scope } from '../ui';
@@ -57,6 +58,11 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   const opening = ctx.watches.assessments.get(id);
   let watch: WatchState | null = null;
   let current: SignedReceipt | null = null;
+  // Locally recomputed hash of the intent this tab submitted (null: none); computed before the first render.
+  let wantHash: string | null | undefined;
+  /** The current receipt checked against the watch, this tab's intent and the live screen (bind.ts). */
+  const binding = (): CurrentReceipt | null => (watch && current && wantHash !== undefined ? bindCurrentReceipt(watch, current, { intentHash: wantHash, env: 'live' }) : null);
+  const invalid = (b: { code: string; why: string }, lead = ' receipt not shown as current —'): Child[] => [tag('INVALID', 'BLOCK'), `${lead} ${b.code}: ${b.why}`];
   let status: ReceiptStatus | null | undefined;
   const events = new Map<number, WatchEvent>();
   let lastEventAt: number | null = null;
@@ -93,12 +99,19 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       const t = iso ? parseRfc3339(iso) : null;
       return t === null || !active ? '—' : t > now ? `in ${fmtCountdown(t - now)}` : past;
     };
-    const recExp = w.currentReceiptExpiresAt ? parseRfc3339(w.currentReceiptExpiresAt) : null;
-    // A decision is "current" only while the watch is ACTIVE and its receipt is unexpired by server time.
-    const cur = !active ? `none current (${w.lifecycle})`
-      : !w.currentDecision ? 'none'
-      : recExp === null || recExp <= now ? 'none current (receipt expired)'
-      : h(`b.dec.dec-${w.currentDecision}`, w.currentDecision);
+    // The decision shown is the SIGNED decision of the current receipt, and only while the watch is ACTIVE, the
+    // receipt binds this tab's intent on the live screen and agrees with the watch, and it is unexpired by server time.
+    const b = binding();
+    const signedExp = current ? parseRfc3339(current.payload.expiresAt) : null;
+    const watchExp = w.currentReceiptExpiresAt ? parseRfc3339(w.currentReceiptExpiresAt) : null;
+    const expired = signedExp === null || signedExp <= now || (watchExp !== null && watchExp <= now);
+    const cur: Child | Child[] = !active ? `none current (${w.lifecycle})`
+      : !current ? (w.currentDecision ? invalid({ code: 'RECEIPT_MISSING', why: `the watch says ${w.currentDecision} but returned no current receipt` }) : 'none')
+      : !b ? 'checking…'
+      : b.state === 'INVALID' ? invalid(b)
+      : expired ? 'none current (receipt expired)'
+      : b.state === 'UNBOUND' ? `not shown — ${b.why}`
+      : h(`b.dec.dec-${b.decision}`, b.decision);
     if (opening && latest.childElementCount) {
       if (!active) retireDecision(latest, w.lifecycle, 'the watch ended and its receipts are revoked; this decision no longer applies.');
       else if (w.currentReceiptId && w.currentReceiptId !== opening.receipt.payload.receiptId) retireDecision(latest, 'SUPERSEDED', 'a newer receipt replaced it; see the current status above.');
@@ -148,9 +161,10 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       runConsumer(ctx, r, want, 'live', 'Live consumer').then((rep) => out.replaceChildren(renderReport(rep)), () => out.replaceChildren('Verification could not run — refuse.')).finally(() => setBusy(verify, false));
     });
     const expired = (parseRfc3339(r.payload.expiresAt) ?? 0) <= ctx.clock.now();
+    const b = binding();
     consumer.append(kv([
       ['Receipt id', copyable(r.payload.receiptId, 'receipt id')],
-      ['Signed decision', [h(`b.dec.dec-${r.payload.decision}`, r.payload.decision), expired ? ' (receipt EXPIRED — no longer applies)' : '']],
+      ['Signed decision', [h(`b.dec.dec-${r.payload.decision}`, r.payload.decision), expired ? ' (receipt EXPIRED — no longer applies)' : '', ...(b?.state === 'INVALID' ? [' ', ...invalid(b, '')] : [])]],
       ['Status', status === undefined ? 'not checked yet' : status === null ? h('span', tag('UNAVAILABLE', 'REVIEW'), ' consumers must refuse') : statusLine(status)],
     ]), want ? '' : notice('Not started from this tab', h('p', 'This tab has no intent of its own for this watch, so the consumer refuses with INTENT_MISMATCH. A consumer must verify against the action it is about to take.')), h('div.actions', verify, check), out);
   };
@@ -172,6 +186,8 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       if (r.watch.environment !== 'live' || (want && !sameIntent(r.watch.intent, want))) {
         throw new ApiFailure(0, 'INVALID_RESPONSE', r.watch.environment !== 'live' ? 'ENVIRONMENT_MISMATCH: the live Watch screen received a replay watch.' : 'INTENT_MISMATCH: this watch is not for the intent submitted from this tab.');
       }
+      if (wantHash === undefined) wantHash = want ? await intentHash(normalize(want)) : null;
+      if (scope.disposed) return;
       watch = r.watch;
       current = r.currentReceipt;
       if (replace) events.clear();
@@ -183,7 +199,12 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       renderState();
       renderEvents();
       await refreshStatus();
-      if (prev && current && prev !== current.payload.receiptId) announce(`New receipt issued: ${current.payload.decision}. The previous receipt is no longer current.`);
+      if (prev && current && prev !== current.payload.receiptId) {
+        const b = binding();
+        announce(b?.state === 'VALID' ? `New receipt issued: ${b.decision}. The previous receipt is no longer current.`
+          : b?.state === 'INVALID' ? `A new receipt was returned but it is invalid (${b.code}); it is not shown as current.`
+          : 'A new receipt was issued; this tab cannot bind it to an intent it submitted.');
+      }
       const ends = parseRfc3339(watch.expiresAt);
       if (ends !== null && ctx.clock.now() > ends) endedReason ??= 'the watch reached its logical expiry';
       if (watch.lifecycle === 'ACTIVE' && !streaming && !refused && !endedReason) startStream(watch.lastEventSeq);

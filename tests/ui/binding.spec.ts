@@ -2,12 +2,13 @@
  * Environment: browser (Chromium) + synthetic fixtures. Regression tests for the independent
  * review probes: the page binds results to the intent it submitted and to the screen's environment
  * (P2, P8), headlines the signed decision (P1), retires expired decisions (P4), degrades a single
- * malformed fact (P5), labels evidence honestly (P6), binds links to their purpose, and refuses to
- * run lazy code that fails Subresource Integrity (every file: tests/ui/sri.spec.ts).
+ * malformed fact (P5), labels evidence honestly (P6), binds links to their purpose, shows on the Watch
+ * grid only a signed decision bound to this tab (verifier probe D), and refuses to run lazy code that
+ * fails Subresource Integrity (every file: tests/ui/sri.spec.ts).
  */
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { makeAssessment, makeWorld, statusFor, watchFor, type World } from './fixtures/factory';
+import { intentFor, makeAssessment, makeWorld, receiptFor, statusFor, watchFor, type World } from './fixtures/factory';
 import { DIST, SHOTS, mockApi, startStatic, watchPage } from './harness';
 
 let server: Awaited<ReturnType<typeof startStatic>>;
@@ -137,6 +138,51 @@ test('the Lab holds injected receipts to the pinned baseline intent', async ({ p
   await expect(page.getByRole('alert')).toContainText('INTENT_MISMATCH');
   await expect(page.locator('.decision-word')).toHaveText('ALLOW'); // the baseline stays; BLOCK for another mint is not shown
   await expect(page.locator('.report')).toHaveCount(0);
+});
+
+test('the Watch grid shows the signed current decision and marks a disagreeing, foreign or replay receipt INVALID (probe D)', async ({ page }) => {
+  const problems = await watchPage(page);
+  const a = await makeAssessment(w, { decision: 'REVIEW' });
+  const watch = watchFor(w, a);
+  let served = { watch, currentReceipt: a.receipt };
+  await mockApi(page, w, {
+    'POST /api/v1/watches': () => ({ status: 201, body: { watch, assessment: a } }),
+    [`GET /api/v1/watches/${watch.watchId}`]: () => ({ body: { ...served, events: [] } }),
+    [`GET /api/v1/watches/${watch.watchId}/events`]: () => ({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'x', requestId: 'r', retryable: false } } }),
+    'GET /api/v1/receipts/*': () => ({ body: statusFor(served.currentReceipt, Date.now()) }),
+  });
+  await page.goto(`${server.url}/#/watch`);
+  await page.getByRole('button', { name: 'Start watch' }).click();
+  const row = page.locator('.kv-grid .kv-row').filter({ hasText: 'Current decision' });
+  const signed = page.locator('.consumer .kv-row').filter({ hasText: 'Signed decision' });
+  // Consistent: the grid shows the SIGNED decision of the current receipt.
+  await expect(row.locator('.dec')).toHaveText('REVIEW');
+  await expect(row).not.toContainText('INVALID');
+
+  // Probe D: the unsigned currentDecision says ALLOW, the signed current receipt says REVIEW.
+  served = { watch: { ...watch, currentDecision: 'ALLOW' }, currentReceipt: a.receipt };
+  await page.reload();
+  await expect(row).toContainText('INVALID');
+  await expect(row).toContainText('DECISION_MISMATCH: the watch says ALLOW but its signed receipt says REVIEW');
+  await expect(row.locator('.dec')).toHaveCount(0);
+  await expect(page.locator('.kv-grid .dec-ALLOW')).toHaveCount(0);
+  await expect(signed).toContainText('REVIEW');
+  await expect(signed).toContainText('INVALID');
+
+  // A validly signed live receipt for another mint, presented consistently by the watch.
+  const other = await receiptFor(w, { decision: 'ALLOW', env: 'live', intent: intentFor(w.mints[1]!), receiptId: 'rct_live_other_mint_0001' });
+  served = { watch: { ...watch, currentReceiptId: other.payload.receiptId, currentDecision: 'ALLOW', currentReceiptExpiresAt: other.payload.expiresAt }, currentReceipt: other };
+  await page.reload();
+  await expect(row).toContainText('INTENT_MISMATCH');
+  await expect(row.locator('.dec')).toHaveCount(0);
+
+  // A replay receipt on the live Watch screen.
+  const replay = await receiptFor(w, { decision: 'ALLOW', env: 'replay', intent: intentFor(w.mints[0]!), receiptId: 'rct_replay_same_mint_0001' });
+  served = { watch: { ...watch, currentReceiptId: replay.payload.receiptId, currentDecision: 'ALLOW', currentReceiptExpiresAt: replay.payload.expiresAt }, currentReceipt: replay };
+  await page.reload();
+  await expect(row).toContainText('ENVIRONMENT_MISMATCH');
+  await expect(row.locator('.dec')).toHaveCount(0);
+  expect(problems).toEqual([]);
 });
 
 test('lazy screens refuse to run when a file fails Subresource Integrity', async ({ page }) => {
