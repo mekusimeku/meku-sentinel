@@ -122,6 +122,9 @@ export const DEMO_CONSERVATIVE_V1: PolicyConfig = deepFreeze({
   unknownExtension: 'REVIEW',
   // Calibration C2 (docs/POLICY_CALIBRATION.md): CoinGecko top-20 holder distribution may satisfy the concentration requirement.
   holderConcentrationMaxAgeSec: 86_400,
+  // C5: provider-reported issuer context (CoinGecko listing / GeckoTerminal verification) picks REVIEW instead of BLOCK for an
+  // active permanent delegate or transfer hook. Context can never produce ALLOW.
+  administrativeCapabilityContext: 'ESTABLISHED_ISSUER_SELECTS_REVIEW',
   // Pools must pair the mint with one of these assets: wrapped SOL, USDC, USDT (anti reserve-inflation).
   eligibleCounterpartMints: [
     'So11111111111111111111111111111111111111112',
@@ -175,6 +178,7 @@ export function validatePolicyConfig(p: unknown): string[] {
   if (c.freezeAuthority !== 'ALLOW' && c.freezeAuthority !== 'REVIEW') errs.push('freezeAuthority');
   if (c.unknownExtension !== 'REVIEW' && c.unknownExtension !== 'BLOCK') errs.push('unknownExtension');
   if (c.holderConcentrationMaxAgeSec !== undefined && !isIntIn(c.holderConcentrationMaxAgeSec, 0, 7 * 86_400)) errs.push('holderConcentrationMaxAgeSec');
+  if (c.administrativeCapabilityContext !== undefined && c.administrativeCapabilityContext !== 'ESTABLISHED_ISSUER_SELECTS_REVIEW') errs.push('administrativeCapabilityContext');
   if (c.eligibleCounterpartMints !== undefined) {
     const l = c.eligibleCounterpartMints;
     if (!Array.isArray(l) || l.length > 16 || !l.every((m) => isSolanaAddress(m)) || new Set(l).size !== l.length) errs.push('eligibleCounterpartMints');

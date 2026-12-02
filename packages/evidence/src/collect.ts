@@ -11,6 +11,7 @@ import {
   parseProviderDecimal,
   type EvidenceField,
   type HolderConcentrationInput,
+  type IssuerContextInput,
   type FactStatus,
   type MintAccountInfo,
   type PolicyConfig,
@@ -402,6 +403,20 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
       holderConcentration = evidenceField<HolderConcentrationInput>(st, null, [FACT_IDS.holdersTop20], null, fetchedAt, note);
     }
   }
+  // --- market: provider issuer context (C5) — used only to pick the refusal type for administrative capabilities ---
+  let issuerContext: EvidenceField<IssuerContextInput>;
+  {
+    const fetchedAt = info.fetchedAtMs === null ? null : ctx.iso(info.fetchedAtMs);
+    const lim = 'CoinGecko token info flags (coin listing, GeckoTerminal verification, is_honeypot); provider-reported context, not SENTINEL findings';
+    if (info.ok) {
+      const v: IssuerContextInput = { listedOnCoinGecko: info.value.listedOnCoinGecko, gtVerified: info.value.gtVerified, honeypot: info.value.honeypot };
+      await facts.add({ id: FACT_IDS.issuerContext, source: 'CG_REST', route: CG_ROUTES.tokenInfo, mint, metric: 'issuer_context', value: { type: 'enum', value: `listed=${v.listedOnCoinGecko};gt_verified=${v.gtVerified};honeypot=${v.honeypot}` }, unit: 'NONE', fetchedAt: fetchedAt ?? nowIso, provenanceUrl: tokenProv, status: 'OK', limitations: [lim] });
+      issuerContext = evidenceField<IssuerContextInput>('OK', v, [FACT_IDS.issuerContext], null, fetchedAt);
+    } else {
+      await facts.add({ id: FACT_IDS.issuerContext, source: 'CG_REST', route: CG_ROUTES.tokenInfo, mint, metric: 'issuer_context', value: null, unit: 'NONE', fetchedAt: fetchedAt ?? nowIso, provenanceUrl: tokenProv, status: info.status, limitations: [lim, info.note] });
+      issuerContext = evidenceField<IssuerContextInput>(info.status, null, [FACT_IDS.issuerContext], null, fetchedAt, info.note);
+    }
+  }
   await facts.add({ id: FACT_IDS.poolsExcluded, source: 'DERIVED', route: 'derived: pool eligibility filter', mint, metric: 'pools_excluded_unrecognized_counterpart', value: { type: 'integer', value: excludedPools }, unit: 'COUNT', fetchedAt: tokenFetchedAt ?? nowIso, provenanceUrl: null, status: token.ok ? 'OK' : 'MISSING', limitations: [`eligible counterparts: ${[...allowedCounterparts].join(', ') || 'any'}; pools against other counterparts are ignored because their USD reserve can be inflated by the counterpart's own price`] });
 
   const evidence: PolicyEvidence = {
@@ -410,6 +425,7 @@ export async function collectMandatoryEvidence(deps: EvidenceDeps, mint: string,
     supplyCheck,
     topAccounts,
     holderConcentration: holderConcentration!,
+    issuerContext,
     pool: poolField,
     pricePrimary,
     priceSecondary,

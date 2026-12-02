@@ -28,3 +28,8 @@ every attempt including retries.
 - Policy hash after calibration: `858117cb9c8491e9ab76d834a9a39c523fd94501ee0145d3c18c2490095476e8` (was `baabac46…343c`).
 - Matrix re-run on the calibrated policy: policy 600/600, numeric 50/50, provider_fault 50/50 (fixture counterpart = real USDC mint,
   consistent with the oracle's "all other required facts valid").
+- C5 (owner request 2026-12-02): explainable, context-aware Token-2022 capabilities (docs/TOKEN_CAPABILITIES.md). Active permanent
+  delegate / transfer hook: REVIEW when CoinGecko reports an established issuer context (listed coin or GT-verified), otherwise
+  BLOCK; hard incompatibilities stay BLOCK; CoinGecko honeypot flag → BLOCK (attributed). Published as
+  `administrativeCapabilityContext`; context never yields ALLOW (property-tested).
+- Policy hash after C2+C4+C5: `aab0d56b342fa29e24e4a54b3788f42352cf777d4fd9b29020795c2088058bc3`.

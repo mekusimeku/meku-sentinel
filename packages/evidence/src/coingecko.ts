@@ -354,6 +354,9 @@ export interface TokenInfoSnapshot {
   holdersCount: number | null;
   distribution: Array<{ bucket: string; pct: string }>;
   holdersUpdatedAt: string | null;
+  listedOnCoinGecko: boolean | null;
+  gtVerified: boolean | null;
+  honeypot: 'yes' | 'no' | 'unknown' | null;
 }
 
 const DISTRIBUTION_BUCKETS = ['top_10', '11_20', '11_30', '21_40', '31_50', 'rest'] as const;
@@ -392,6 +395,10 @@ export function normalizeTokenInfo(json: unknown, mint: string): Normalized<Toke
       holdersCount: countOrNull(holders.count),
       distribution,
       holdersUpdatedAt: upd === null ? null : toRfc3339(upd),
+      // provider flags (never free text): coin id presence, GT verification badge, honeypot flag
+      listedOnCoinGecko: a.coingecko_coin_id === null ? false : typeof a.coingecko_coin_id === 'string' && /^[a-z0-9][a-z0-9-]{0,99}$/.test(a.coingecko_coin_id) ? true : null,
+      gtVerified: typeof a.gt_verified === 'boolean' ? a.gt_verified : null,
+      honeypot: a.is_honeypot === 'yes' || a.is_honeypot === 'no' || a.is_honeypot === 'unknown' ? a.is_honeypot : a.is_honeypot === true ? 'yes' : a.is_honeypot === false ? 'no' : null,
     },
   };
 }

@@ -37,7 +37,7 @@ interface MatrixCase {
 const matrix = JSON.parse(readFileSync(new URL('../verification_matrix.json', import.meta.url), 'utf8')) as { cases: MatrixCase[] };
 const cases = matrix.cases.filter((c) => c.family === 'provider_fault');
 
-type FieldName = Exclude<keyof PolicyEvidence, 'findings' | 'conditions' | 'holderConcentration'>;
+type FieldName = Exclude<keyof PolicyEvidence, 'findings' | 'conditions' | 'holderConcentration' | 'issuerContext'>;
 const FIELDS: FieldName[] = ['network', 'mintAccount', 'supplyCheck', 'topAccounts', 'pool', 'pricePrimary', 'priceSecondary', 'return5m'];
 
 const CG_TARGETS: Endpoint[] = ['cg.token', `cg.trades.${POOL_A}`, `cg.trades.${POOL_B}`, `cg.ohlcv.minute.${POOL_A}`];

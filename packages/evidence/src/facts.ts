@@ -36,6 +36,7 @@ export const FACT_IDS = {
   tokenSupplyDecimals: 'ev:chain.token_supply_decimals',
   topAccounts: 'ev:chain.top_accounts',
   holdersTop20: 'ev:market.holders_top20_pct',
+  issuerContext: 'ev:market.issuer_context',
   poolsExcluded: 'ev:market.pools_excluded_counterpart',
 } as const;
 

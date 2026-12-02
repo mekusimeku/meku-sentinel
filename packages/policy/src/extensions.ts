@@ -22,6 +22,8 @@ export interface ExtensionVerdict {
   code: ExtensionReasonCode | null;
   /** Deterministic server text; never echoes decoder-supplied strings. */
   message: string;
+  /** False only when the extension is present but provably inert (e.g. zero fee, no delegate, no hook program). */
+  active: boolean;
 }
 
 const MAX_EXTENSIONS = 64;
@@ -167,7 +169,7 @@ export function classifyExtension(e: ValidatedExtension, policy: PolicyConfig): 
   if (!known || rule === undefined) {
     const disposition = policy.unknownExtension;
     const why = known ? 'has no rule in this policy version' : 'is not in the extension catalog';
-    return { type: e.type, name: name ?? 'Unknown', known, disposition, code: codeFor(disposition, known, false), message: `${label} ${why}; policy treats it as ${disposition}.` };
+    return { type: e.type, name: name ?? 'Unknown', known, disposition, code: codeFor(disposition, known, false), message: `${label} ${why}; policy treats it as ${disposition}.`, active: true };
   }
   const { a, note } = activation(e);
   let disposition: ExtensionDisposition;
@@ -189,5 +191,5 @@ export function classifyExtension(e: ValidatedExtension, policy: PolicyConfig): 
       disposition = rule;
       suffix = `${note}; rule ${rule}`;
   }
-  return { type: e.type, name: name as string, known, disposition, code: codeFor(disposition, true, true), message: `${label}: ${suffix}.` };
+  return { type: e.type, name: name as string, known, disposition, code: codeFor(disposition, true, true), message: `${label}: ${suffix}.`, active: a !== 'INACTIVE' };
 }

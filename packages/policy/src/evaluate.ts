@@ -10,6 +10,7 @@
  * verified BLOCK stays BLOCK when other evidence is missing, and contradictory or unverified evidence is REVIEW.
  */
 import {
+  type CapabilityAssessment,
   REASON_CODES,
   Rational,
   SOLANA_MAINNET_GENESIS_HASH,
@@ -37,6 +38,7 @@ import {
 } from '@sentinel/contracts';
 import { validatePolicyConfig } from './config';
 import { classifyExtension, validateExtensions, type ValidatedExtension } from './extensions';
+import { assessCapabilities, issuerContextView } from './capabilities';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Reason bookkeeping
@@ -49,8 +51,9 @@ const BLOCK_CODES: ReadonlySet<ReasonCode> = new Set([
   'NOTIONAL_ABOVE_CAP',
   'RESERVE_BELOW_MINIMUM',
   'EXPOSURE_ABOVE_MAXIMUM',
+  'PROVIDER_HONEYPOT_FLAG',
 ]);
-const INFO_CODES: ReadonlySet<ReasonCode> = new Set(['RETURN_5M_UNAVAILABLE', 'SINGLE_PROVIDER_FAMILY', 'CONCENTRATION_FROM_HOLDERS']);
+const INFO_CODES: ReadonlySet<ReasonCode> = new Set(['RETURN_5M_UNAVAILABLE', 'SINGLE_PROVIDER_FAMILY', 'CONCENTRATION_FROM_HOLDERS', 'ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION']);
 const CODE_INDEX: ReadonlyMap<ReasonCode, number> = new Map(REASON_CODES.map((c, i) => [c, i] as const));
 
 export function severityOf(code: ReasonCode): ReasonSeverity {
@@ -544,6 +547,9 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   const network = ev.intake('network', e.network, true);
   const mintF = ev.intake('mintAccount', e.mintAccount, true);
   const supplyF = ev.intake('supplyCheck', e.supplyCheck, true);
+  // C5: provider issuer context (optional; only selects the refusal type for administrative capabilities)
+  const issuer = issuerContextView(e.issuerContext);
+  let capabilities: CapabilityAssessment[] = [];
   // C2: CoinGecko top-20 holder distribution is an alternative concentration source (validated, fresh, never in the future).
   const holder = holderEvidence(e.holderConcentration, p, nowMs, c.skewMs);
   const topF = ev.intake('topAccounts', e.topAccounts, p.requireTopAccounts && holder === null);
@@ -604,10 +610,10 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
         R.add('MINT_UNINITIALIZED', 'mintAccount', 'The mint account is not initialized.', ids);
         break;
       case 'MINT': {
-        for (const x of mint.extensions) {
-          const v = classifyExtension(x, p);
-          if (v.code !== null) R.add(v.code, 'mintAccount', v.message, ids);
-        }
+        // C5: explainable, context-aware capability assessment (context picks REVIEW vs BLOCK; never ALLOW).
+        const capOut = assessCapabilities(mint.extensions, mint.mintAuthority, mint.freezeAuthority, p, issuer, ids);
+        capabilities = capOut.capabilities;
+        for (const r of capOut.reasons) R.add(r.code, r.code === 'PROVIDER_HONEYPOT_FLAG' ? 'issuerContext' : r.code === 'ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION' ? null : 'mintAccount', r.message, ids, r.extraIds);
         if (mint.mintAuthority !== null && p.mintAuthority === 'REVIEW') {
           R.add('MINT_AUTHORITY_ACTIVE', 'mintAccount', 'A mint authority is set: new supply can still be minted.', ids);
         }
@@ -889,7 +895,7 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   const coverage = { valid: requiredFields.filter((f) => f.valid).length + holderSlot, required: requiredFields.length + holderSlot };
   const metrics = METRIC_ORDER.map((n) => ev.metrics.get(n) ?? unavailable(n, M[n].formula, M[n].label, thresholdFor(n, p)));
 
-  return { decision, reasons: R.sorted(), coverage, metrics, evaluatedAt, expiresAt: toRfc3339(expiresAtMs) };
+  return { decision, reasons: R.sorted(), coverage, metrics, capabilities, evaluatedAt, expiresAt: toRfc3339(expiresAtMs) };
 }
 
 function thresholdFor(n: DerivedMetric['name'], p: PolicyConfig): string {

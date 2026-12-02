@@ -144,6 +144,40 @@ export interface HolderConcentrationInput {
   lastUpdated: string; // provider timestamp (also EvidenceField.observedAt)
 }
 
+/**
+ * Provider-reported issuer context (CoinGecko token info). Used ONLY to choose between refusal types (BLOCK vs REVIEW)
+ * for administrative Token-2022 capabilities; it can never produce or upgrade to ALLOW.
+ */
+export interface IssuerContextInput {
+  listedOnCoinGecko: boolean | null; // a CoinGecko coin id exists for this token (main aggregator listing)
+  gtVerified: boolean | null; // GeckoTerminal verification badge
+  honeypot: 'yes' | 'no' | 'unknown' | null; // CoinGecko security flag `is_honeypot`
+}
+
+export type CapabilityClass =
+  | 'ISSUER_ADMINISTRATION'
+  | 'SUPPLY_CONTROL'
+  | 'TRANSFER_LOGIC'
+  | 'TRANSFER_RESTRICTION'
+  | 'ECONOMIC_TERMS'
+  | 'PRIVACY'
+  | 'PROVIDER_SECURITY_FLAG'
+  | 'UNKNOWN';
+
+/** Explainable assessment of one token capability: a capability is a power someone holds, not an accusation. */
+export interface CapabilityAssessment {
+  capability: string; // e.g. PERMANENT_DELEGATE, FREEZE_AUTHORITY, TRANSFER_HOOK
+  class: CapabilityClass;
+  active: boolean;
+  controller: string | null; // decoded authority / delegate / program address when available
+  effect: string; // what it technically enables
+  legitimateUses: string; // common legitimate reasons issuers use it
+  agentRisk: string; // why it matters for an autonomous acquisition
+  disposition: ExtensionDisposition;
+  basis: string; // why this disposition under this policy (incl. context); deterministic text
+  factIds: string[];
+}
+
 /** Downgrade-only challenge produced by an optional (planner-selected) read tool. */
 export interface ChallengeFinding {
   code: 'CHALLENGE_DISCREPANCY';
@@ -157,6 +191,8 @@ export interface PolicyEvidence {
   mintAccount: EvidenceField<MintAccountInfo>;
   supplyCheck: EvidenceField<{ supplyRaw: string; decimals: number; slot: string | null }>;
   topAccounts: EvidenceField<TopAccountsInput>;
+  /** Optional issuer context (calibration C5). Missing/not OK => context not established (stricter refusal type). */
+  issuerContext?: EvidenceField<IssuerContextInput>;
   /** Optional alternative concentration source (calibration C2). Undefined/not OK => not available. */
   holderConcentration?: EvidenceField<HolderConcentrationInput>;
   pool: EvidenceField<PoolSelection>;
@@ -180,6 +216,7 @@ export const REASON_CODES = [
   'NOTIONAL_ABOVE_CAP',
   'RESERVE_BELOW_MINIMUM',
   'EXPOSURE_ABOVE_MAXIMUM',
+  'PROVIDER_HONEYPOT_FLAG',
   // REVIEW
   'KILL_SWITCH_ACTIVE',
   'PROVIDER_ACCESS_ENDED',
@@ -203,10 +240,12 @@ export const REASON_CODES = [
   'FREEZE_AUTHORITY_ACTIVE',
   'CHALLENGE_DISCREPANCY',
   'RECEIPT_WINDOW_CLOSED',
+  'ISSUER_ADMINISTERED_ASSET',
   // INFO
   'RETURN_5M_UNAVAILABLE',
   'SINGLE_PROVIDER_FAMILY',
   'CONCENTRATION_FROM_HOLDERS',
+  'ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION',
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 
@@ -246,6 +285,8 @@ export interface PolicyConfig {
   requireTopAccounts: boolean; // concentration evidence required (chain top accounts OR CoinGecko holders, see C2)
   holderConcentrationMaxAgeSec?: number; // C2: max age of CoinGecko holders data (provider last_updated)
   eligibleCounterpartMints?: string[]; // pools must pair the mint with one of these assets (anti reserve-inflation)
+  /** C5: when set, an established provider issuer context turns contextual administrative BLOCKs into REVIEW (never ALLOW). */
+  administrativeCapabilityContext?: 'ESTABLISHED_ISSUER_SELECTS_REVIEW';
   requirePriceCrossCheck: boolean;
   marketPriceMaxAgeSec: number;
   marketSnapshotMaxAgeSec: number;
@@ -263,6 +304,8 @@ export interface PolicyResult {
   reasons: Reason[];
   coverage: { valid: number; required: number };
   metrics: DerivedMetric[];
+  /** Explainable token capability assessments (C5). Optional for backward compatibility. */
+  capabilities?: CapabilityAssessment[];
   evaluatedAt: string;
   /** Receipt expiry for this decision: min(now+TTL, required-evidence deadlines). */
   expiresAt: string;
@@ -385,6 +428,7 @@ export interface Assessment {
   reasons: Reason[];
   coverage: { valid: number; required: number };
   metrics: DerivedMetric[];
+  capabilities: CapabilityAssessment[];
   evidence: { facts: NormalizedFact[]; digest: string; attribution: Attribution };
   agent: AgentTrace;
   receipt: SignedReceipt;

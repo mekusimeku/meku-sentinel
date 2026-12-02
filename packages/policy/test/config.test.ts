@@ -12,8 +12,8 @@ import { NOW, has, withPolicy } from './helpers';
  * Golden hash of the published policy. Any change to DEMO_CONSERVATIVE_V1 changes every receipt's policyHash, so it
  * must come with a version bump, a new golden value and a retained baseline suite (see tests/verification_matrix.json).
  */
-// Re-pinned at lead integration (calibration C2 + eligible counterparts, docs/POLICY_CALIBRATION.md); previous pin baabac46…343c.
-const GOLDEN_POLICY_HASH = '858117cb9c8491e9ab76d834a9a39c523fd94501ee0145d3c18c2490095476e8';
+// Re-pinned at lead integration: C2 + C4 (eligible counterparts) + C5 (capability context rule); docs/POLICY_CALIBRATION.md.
+const GOLDEN_POLICY_HASH = 'aab0d56b342fa29e24e4a54b3788f42352cf777d4fd9b29020795c2088058bc3';
 
 describe('DEMO_CONSERVATIVE_V1', () => {
   it('publishes exactly the specified thresholds', () => {
