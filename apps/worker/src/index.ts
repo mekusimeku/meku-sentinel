@@ -4,7 +4,6 @@ import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readJson, withHeaders } from './http';
 import { bearer } from './sessions';
-import { DEMO_MINTS } from './demo';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import type { Principal, SentinelService } from './service';
@@ -83,7 +82,7 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     const { currentPolicyHash } = await import('./engine');
     return json({ config: DEMO_CONSERVATIVE_V1, hash: await currentPolicyHash() });
   }],
-  ['GET', /^\/api\/v1\/demo\/mints$/, async () => json({ mints: DEMO_MINTS })],
+  ['GET', /^\/api\/v1\/demo\/mints$/, async (env) => json({ mints: await unwrap(core(env, 'live').demoMints('live')) })],
   ['POST', /^\/api\/v1\/sessions$/, async (env, req) => {
     checkOrigin(env, req);
     if (req.headers.get('content-length') && req.headers.get('content-length') !== '0') await readJson(req, 64);

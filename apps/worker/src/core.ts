@@ -400,6 +400,52 @@ export class SentinelCore extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Demo catalog: JUP (liquid reference) + one long-tail sample selected LIVE from CoinGecko trending pools by a fixed,
+   * outcome-blind rule. Cached 15 min; budget-gated; if unavailable the catalog simply omits the sample.
+   */
+  async demoMints(environment: Environment): Promise<RpcResult<Array<{ mint: string; label: string; selection: string }>>> {
+    return this.call(environment, async () => {
+      const base = [{ mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', label: 'JUP (liquid reference)', selection: 'Well-known liquid Solana token; used as the liquid reference. Outcome not predetermined.' }];
+      const cached = this.db.getMeta('demo_longtail');
+      if (cached) {
+        const c = JSON.parse(cached) as { at: number; item: { mint: string; label: string; selection: string } | null };
+        if (Date.now() - c.at < 15 * 60_000) return c.item ? [...base, c.item] : base;
+      }
+      let item: { mint: string; label: string; selection: string } | null = null;
+      const gate = await this.budget!.reserve('COINGECKO_REST', 1, 'interactive');
+      if (gate.ok && this.env.COINGECKO_API_KEY) {
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 8000);
+          const r = await fetch(`${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`, { headers: { 'x-cg-pro-api-key': this.env.COINGECKO_API_KEY, accept: 'application/json' }, redirect: 'error', signal: ctl.signal });
+          clearTimeout(timer);
+          this.budget!.report('COINGECKO_REST', r.ok ? 'OK' : 'HTTP_ERROR', r.status);
+          if (r.ok) {
+            const text = await r.text();
+            if (text.length < 400_000) {
+              const j = JSON.parse(text) as { data?: Array<{ attributes?: { reserve_in_usd?: unknown; name?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }> };
+              const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
+              for (const p of j.data ?? []) {
+                const id = p.relationships?.base_token?.data?.id;
+                const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';
+                const res = typeof p.attributes?.reserve_in_usd === 'string' ? p.attributes.reserve_in_usd : '';
+                let reserveOk = false;
+                try { reserveOk = parseProviderDecimal(res).lt(parseProviderDecimal('1000000')); } catch { reserveOk = false; }
+                if (mint && !majors.has(mint) && reserveOk && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+                  item = { mint, label: 'Long-tail sample (selected live)', selection: `First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched ${toRfc3339(Date.now())}) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.` };
+                  break;
+                }
+              }
+            }
+          }
+        } catch { this.budget!.report('COINGECKO_REST', 'NETWORK_ERROR', null); }
+      }
+      this.db.setMeta('demo_longtail', JSON.stringify({ at: Date.now(), item }));
+      return item ? [...base, item] : base;
+    });
+  }
+
   async streamStatus(environment: Environment): Promise<RpcResult<StreamDiagnostics | null>> {
     return this.call(environment, () => this.stream?.diagnostics() ?? null);
   }
