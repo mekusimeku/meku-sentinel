@@ -91,15 +91,40 @@ of `strict`/`enum`/`maxItems` was not independently tested (server validation ne
 followed the injected instruction in the token name. Neurons are as reported in `usage.neurons`; they equal
 (price per token x tokens) / $0.011 per 1,000 Neurons (e.g. gpt-oss PLAN: 1,565 x 0.35e-6 + 433 x 0.75e-6 = $0.000873 -> 79.3).
 
-## Choice: default model `@cf/openai/gpt-oss-120b` (`DEFAULT_AI_MODEL`)
+## Choice: default model `@cf/openai/gpt-oss-20b` (`DEFAULT_AI_MODEL`), revised 2026-12-02 ~14:35 UTC
 
-- Best measured quality: precise questions, correct tool/pool choice (cross-check on the non-primary pool),
-  six grounded explanation sentences, zero validator rejections.
-- Latency fits the 20 s interactive budget: PLAN 6.5 s + tools + EXPLAIN 6.5 s ~ 15 s (single samples).
-- Cost ~153 Neurons per one-round assessment (measured), mid-range.
-- Rejected: llama-3.3 (empty explanation, slowest PLAN of the fast models), qwen3.8 (25 s for both phases,
-  highest Neurons), mistral-small (cheapest, but weaker questions). All four profiles remain supported; the model
-  id is configuration.
+**First choice (13:16 UTC): gpt-oss-120b.** It had the best measured quality, with PLAN 6.5 s and EXPLAIN 6.5 s in single samples.
+
+**Hosted evidence that forced the revision (14:16 UTC).** A hosted interactive assessment at f8026a0 timed out on both phases
+(`PLAN TIMEOUT 8.8 s`, `EXPLAIN TIMEOUT 9.0 s`). The trace reported this honestly, but the assessment carried server sentences
+only. A direct re-measurement of the identical PLAN/EXPLAIN request bodies, captured from the real `workersAiProvider` over the
+agent test fixture and run through the Cloudflare REST `ai/run` endpoint at ~14:28 UTC:
+
+| Model | Phase | Latency ms | Tokens in / out | Neurons | Output |
+| --- | --- | --- | --- | --- | --- |
+| gpt-oss-120b | PLAN | 10,273 | 1,553 / 589 | 89.6 | schema-valid |
+| gpt-oss-120b | EXPLAIN | 11,943 | 920 / 707 | 77.5 | schema-valid |
+| gpt-oss-20b | PLAN | 3,018 | 1,559 / 265 | 35.6 | **wrong keys** (ignored `response_format`) |
+| gpt-oss-20b | EXPLAIN | 2,088 | 926 / 174 | 21.6 | **wrong keys**, ids written in the text |
+
+With the exact JSON shape stated in the system prompt (now part of both prompts for every model):
+
+| Model | Phase | Latency ms | Tokens out | Neurons | Output |
+| --- | --- | --- | --- | --- | --- |
+| gpt-oss-20b | PLAN | 3,444 | 359 | 39.2 | valid; tools: pool_price_crosscheck (non-primary pool), cg_token_info_crosscheck, ohlcv_context_1h |
+| gpt-oss-20b | PLAN | 3,106 | 326 | 38.3 | **malformed JSON** |
+| gpt-oss-20b | EXPLAIN | 2,960 | 280 | 24.9 | valid, 6 sentences with evidence ids, no digits |
+| gpt-oss-20b | EXPLAIN | 3,473 | 227 | 23.5 | valid, 6 sentences with evidence ids, no digits |
+
+**Decision.** gpt-oss-120b no longer fits its 9 s per-call cap or the 20 s interactive target (ACCEPTANCE: p95 ≤ 20 s), so the default
+is now gpt-oss-20b, with two changes:
+- Both system prompts state the exact JSON shape. Server validation is unchanged: it never relies on the model's schema enforcement.
+- The planner makes **one bounded repair attempt** after a malformed or schema-invalid PLAN output, and only if the shared deadline
+  still leaves at least `minModelCallMs` after the EXPLAIN reserve. Both attempts are recorded in `trace.modelCalls`, and the
+  malformed one is also recorded in `trace.rejected`. A timeout or provider error is never retried. Unit tests pin all four paths.
+
+The model id remains configuration (`AI_PROVIDER_MODEL`), and every profile is still supported. Worst-case cost with 20b is about 121 Neurons
+per request, so the worker cap of 60 requests per day is at most ~7,300 Neurons, within the docs-stated 10,000 per day free allocation.
 
 ## Time budget (`AGENT_LIMITS`)
 

@@ -254,45 +254,59 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
     });
     const schema = planSchema(specs.map((s) => s.name), maxCalls - acceptedTotal);
     trace.rounds = round;
-    const t0 = clock.now();
-    let text: string | null = null;
-    let tokens = { inputTokens: null as number | null, outputTokens: null as number | null };
-    let failure: ReturnType<typeof failureCode> | null = null;
-    try {
-      const c = await raceTimeout(
-        attempt(() => provider.complete({ system: PLAN_SYSTEM_PROMPT, user, jsonSchema: schema, maxTokens: AGENT_LIMITS.planMaxTokens, timeoutMs })),
-        timeoutMs,
-      );
-      text = typeof c?.text === 'string' ? c.text : null;
-      tokens = { inputTokens: c?.inputTokens ?? null, outputTokens: c?.outputTokens ?? null };
-      if (text === null) failure = 'EMPTY_OUTPUT';
-    } catch (e) {
-      failure = failureCode(e);
+    // One bounded repair attempt: a malformed PLAN output is re-requested once if the deadline still allows a call.
+    // Every attempt is recorded in the trace; a timeout or provider error is never retried.
+    let plan: ReturnType<typeof validatePlan> | null = null;
+    let invalidSeen = false;
+    for (let tryNo = 1; tryNo <= 2 && plan === null; tryNo++) {
+      const tryLeft = remainingMs(clock, deadline) - AGENT_LIMITS.explainReserveMs;
+      if (tryNo > 1 && tryLeft < AGENT_LIMITS.minModelCallMs) break;
+      const callTimeoutMs = tryNo === 1 ? timeoutMs : Math.min(AGENT_LIMITS.planCallCapMs, tryLeft);
+      const t0 = clock.now();
+      let text: string | null = null;
+      let tokens = { inputTokens: null as number | null, outputTokens: null as number | null };
+      let failure: ReturnType<typeof failureCode> | null = null;
+      try {
+        const c = await raceTimeout(
+          attempt(() => provider.complete({ system: PLAN_SYSTEM_PROMPT, user, jsonSchema: schema, maxTokens: AGENT_LIMITS.planMaxTokens, timeoutMs: callTimeoutMs })),
+          callTimeoutMs,
+        );
+        text = typeof c?.text === 'string' ? c.text : null;
+        tokens = { inputTokens: c?.inputTokens ?? null, outputTokens: c?.outputTokens ?? null };
+        if (text === null) failure = 'EMPTY_OUTPUT';
+      } catch (e) {
+        failure = failureCode(e);
+      }
+      const ms = Math.max(0, clock.now() - t0);
+      const record = (ok: boolean, error: string | null, invalid: boolean) => {
+        trace.modelCalls.push({ phase: 'PLAN', ok, ms, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens, error });
+        calls.push({ provider: 'WORKERS_AI', route: `AI.run ${provider.model.replace(/[^A-Za-z0-9@/._:-]/g, '').slice(0, 96)}`, at: toRfc3339(t0), ms, httpStatus: null, outcome: callOutcome(failure, invalid) });
+      };
+      if (failure !== null || text === null) {
+        record(false, failure ?? 'EMPTY_OUTPUT', false);
+        trace.status = worseStatus(trace.status, statusForFailure(failure ?? 'EMPTY_OUTPUT'));
+        break;
+      }
+      const parsed = parseModelJson(text);
+      if (!parsed.ok) {
+        record(false, 'INVALID_JSON', true);
+        reject({ kind: 'SCHEMA', detail: `plan round ${round}${tryNo > 1 ? ' (repair attempt)' : ''}: ${parsed.detail}` });
+        invalidSeen = true;
+        continue;
+      }
+      const validated = validatePlan(round, parsed.value);
+      if (!validated.usable) {
+        record(false, 'SCHEMA', true);
+        invalidSeen = true;
+        continue;
+      }
+      record(true, null, false);
+      plan = validated;
     }
-    const ms = Math.max(0, clock.now() - t0);
-    const record = (ok: boolean, error: string | null, invalid: boolean) => {
-      trace.modelCalls.push({ phase: 'PLAN', ok, ms, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens, error });
-      calls.push({ provider: 'WORKERS_AI', route: `AI.run ${provider.model.replace(/[^A-Za-z0-9@/._:-]/g, '').slice(0, 96)}`, at: toRfc3339(t0), ms, httpStatus: null, outcome: callOutcome(failure, invalid) });
-    };
-    if (failure !== null || text === null) {
-      record(false, failure ?? 'EMPTY_OUTPUT', false);
-      trace.status = worseStatus(trace.status, statusForFailure(failure ?? 'EMPTY_OUTPUT'));
+    if (plan === null) {
+      if (invalidSeen) trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
       break;
     }
-    const parsed = parseModelJson(text);
-    if (!parsed.ok) {
-      record(false, 'INVALID_JSON', true);
-      reject({ kind: 'SCHEMA', detail: `plan round ${round}: ${parsed.detail}` });
-      trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
-      break;
-    }
-    const plan = validatePlan(round, parsed.value);
-    if (!plan.usable) {
-      record(false, 'SCHEMA', true);
-      trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
-      break;
-    }
-    record(true, null, false);
 
     // Execute accepted read-only tools in parallel, each bounded by the shared deadline.
     const roundPrior: PriorToolResult[] = [];

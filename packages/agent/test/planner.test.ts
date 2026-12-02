@@ -134,13 +134,43 @@ describe('runPlanner: disabled / failing provider', () => {
     const out = await runPlanner(provider, fakeTools(), await input());
     expect(out.trace.status).toBe('DEGRADED');
   });
-  it('malformed JSON => INVALID_OUTPUT, SCHEMA rejection, no tools', async () => {
+  it('malformed JSON twice (first output and the one repair attempt) => INVALID_OUTPUT, SCHEMA rejections, no tools', async () => {
     const tools = fakeTools();
-    const out = await runPlanner(fakeProvider(['{"questions": [ "unterminated']), tools, await input());
+    const provider = fakeProvider(['{"questions": [ "unterminated']);
+    const out = await runPlanner(provider, tools, await input());
     expect(out.trace.status).toBe('INVALID_OUTPUT');
-    expect(traceKinds(out.trace)).toEqual(['SCHEMA']);
-    expect(out.trace.modelCalls[0]).toMatchObject({ ok: false, error: 'INVALID_JSON' });
+    expect(traceKinds(out.trace)).toEqual(['SCHEMA', 'SCHEMA']);
+    expect(out.trace.modelCalls.map((m) => m.error)).toEqual(['INVALID_JSON', 'INVALID_JSON']);
+    expect(provider.requests).toHaveLength(2);
     expect(tools.calls).toEqual([]);
+  });
+  it('malformed JSON then a valid repair attempt => tools run, the failed attempt stays in the trace', async () => {
+    const tools = fakeTools();
+    const provider = fakeProvider(['{"questions": [ "unterminated', validPlan(), EMPTY_PLAN]);
+    const out = await runPlanner(provider, tools, await input({ maxRounds: 1 }));
+    expect(out.trace.status).toBe('OK');
+    expect(out.trace.modelCalls.map((m) => [m.ok, m.error])).toEqual([[false, 'INVALID_JSON'], [true, null]]);
+    expect(traceKinds(out.trace)).toEqual(['SCHEMA']);
+    expect(tools.calls).toEqual([{ tool: 'pool_price_crosscheck', args: { pool: POOL_B } }]);
+  });
+  it('a malformed output is not repaired when the deadline leaves no room for another model call', async () => {
+    const clock = fixedClock(T0);
+    const provider = fakeProvider([
+      async () => {
+        clock.advance(10_000); // the first call used most of the 20 s budget (EXPLAIN reserve is 8 s)
+        return { text: '{"questions": [', inputTokens: 1, outputTokens: 1 };
+      },
+      validPlan(),
+    ]);
+    const out = await runPlanner(provider, fakeTools(), await input({ clock, deadlineMs: T0 + 20_000 }));
+    expect(provider.requests).toHaveLength(1);
+    expect(out.trace.status).toBe('INVALID_OUTPUT');
+  });
+  it('a timeout or provider error is never retried', async () => {
+    const provider = fakeProvider([new Error('provider down'), validPlan()]);
+    const out = await runPlanner(provider, fakeTools(), await input());
+    expect(provider.requests).toHaveLength(1);
+    expect(out.trace.status).toBe('DEGRADED');
   });
   it('schema mismatch (tool_calls not an array / field missing) => INVALID_OUTPUT, nothing executed', async () => {
     for (const bad of [{ ...EMPTY_PLAN, tool_calls: 'pool_price_crosscheck' }, { questions: [], tool_calls: [] }, ['not', 'an', 'object']]) {

@@ -74,7 +74,7 @@ export function settings(env: Env, environment: Environment): Settings {
     restDailyCap: int(env.COINGECKO_REST_DAILY_CAP, 5000, 0, 20000),
     restRpmCap: int(env.COINGECKO_REST_RPM_CAP, 60, 0, 400),
     rpcRpmCap: int(env.SOLANA_RPC_RPM_CAP, 120, 0, 600),
-    aiDailyCap: int(env.AI_DAILY_CALL_CAP, 60, 0, 120),
+    aiDailyCap: int(env.AI_DAILY_CALL_CAP, 60, 0, 80), // 80 x ~121 Neurons worst case stays under 10,000/day
     maxWatches: int(env.SENTINEL_MAX_WATCHES, 10, 0, 25),
     maxWatchesPerSession: 2,
     coingeckoBase: 'https://pro-api.coingecko.com/api/v3',
@@ -83,7 +83,7 @@ export function settings(env: Env, environment: Environment): Settings {
     // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.
     solanaRpcUrl: env.SOLANA_RPC_URL && RPC_URL_RE.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://solana-rpc.publicnode.com',
     solanaRpcFallbacks: (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://api.mainnet-beta.solana.com').split(',').map((u) => u.trim()).filter((u) => RPC_URL_RE.test(u)).slice(0, 3),
-    aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/openai/gpt-oss-120b',
+    aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/openai/gpt-oss-20b',
     hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
     hasAi: !!env.AI && typeof env.AI.run === 'function',
     wsEnabled: env.COINGECKO_WS_ENABLED !== 'false',
