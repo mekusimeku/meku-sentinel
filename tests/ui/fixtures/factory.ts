@@ -179,6 +179,7 @@ export async function makeAssessment(w: World, o: AssessmentOpts): Promise<Asses
     reasons,
     coverage: { valid: o.decision === 'REVIEW' ? 7 : 8, required: 8 },
     metrics,
+    capabilities: [],
     evidence: { facts, digest: receipt.payload.evidenceDigest, attribution: { text: 'Market data provided by CoinGecko (GeckoTerminal onchain data)', links: [{ label: 'CoinGecko API', url: 'https://www.coingecko.com/en/api' }, { label: 'bad link', url: 'javascript:alert(1)' }] } },
     agent,
     receipt,

@@ -75,7 +75,7 @@ test('assess flow: honest waiting state, decision, reasons, evidence, attributio
   await expect(ai.locator('.tag-server')).toHaveText('SERVER');
   await expect(ai.locator('.chip-missing')).toHaveCount(1);
   // Attribution next to market data, with per-pool GeckoTerminal links and no javascript: link.
-  await expect(page.locator('.attribution')).toContainText('Market data: CoinGecko (GeckoTerminal onchain DEX API)');
+  await expect(page.locator('.attribution')).toContainText('On-chain data provided by GeckoTerminal · Powered by CoinGecko API');
   await expect(page.locator('.attribution a[href="https://www.coingecko.com/en/api"]').first()).toBeVisible();
   await expect(page.locator(`.attribution a[href="https://www.geckoterminal.com/solana/pools/${w.pool}"]`)).toHaveCount(1);
   await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);

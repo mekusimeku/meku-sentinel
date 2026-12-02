@@ -1,5 +1,5 @@
 /** Renders a full Assessment: decision, reasons, receipt, server timeline, AI trace and evidence. */
-import { parseRfc3339, type AgentTrace, type Assessment, type Decision, type DerivedMetric, type NormalizedFact, type Reason } from '@sentinel/contracts';
+import { parseRfc3339, type AgentTrace, type Assessment, type CapabilityAssessment, type Decision, type DerivedMetric, type NormalizedFact, type Reason } from '@sentinel/contracts';
 import { runConsumer, type AppCtx } from '../context';
 import { extLink, h, prefersReducedMotion, type Child, type DetailsEl, type El } from '../dom';
 import { fmtCountdown, fmtDuration, fmtFactValue, fmtTime, fmtUsd, fmtUtc, safeText, shortHash } from '../format';
@@ -7,7 +7,7 @@ import { announce, button, copyable, kv, label, mono, num, sectionHead, setBusy,
 import type { VerificationReport } from '../verify';
 
 export const ALLOW_MEANING = 'ALLOW means only: passes this configured policy at this instant — not advice, not a guarantee, not a spending permission.';
-export const CG_ATTRIBUTION = 'Market data: CoinGecko (GeckoTerminal onchain DEX API)';
+export const CG_ATTRIBUTION = 'On-chain data provided by GeckoTerminal · Powered by CoinGecko API';
 export const CG_API_URL = 'https://www.coingecko.com/en/api';
 
 const DECISION_TEXT: Record<Decision, string> = {
@@ -48,6 +48,7 @@ export function renderAssessment(ctx: AppCtx, scope: Scope, a: Assessment, o: { 
     a.environment === 'replay' && h('p.replay-ribbon', 'REPLAY RECEIPT — synthetic fixture and replay key; live consumers must refuse it'),
     decisionCard(ctx, scope, a, o.actions ?? [], o.replayed),
     reasonsBlock(a.reasons, idx),
+    capabilitiesBlock(a.capabilities ?? [], idx),
     timelineBlock(a),
     agentBlock(a.agent, idx),
     evidenceBlock(a, idx),
@@ -131,6 +132,26 @@ function reasonsBlock(reasons: Reason[], idx: FactIndex): El {
           h('p', r.message),
           (r.field || r.factIds.length > 0) && h('p.reason-meta', r.field && h('span.muted', `field ${r.field}`), idx.chips(r.factIds)))))
       : h('p.muted', 'No reasons: every rule passed.'));
+}
+
+const CAP_NAME = (c: string): string => c.replace(/_/g, ' ').toLowerCase();
+
+/** Token capabilities: powers someone holds over the token, explained; administrative authority is not an allegation. */
+function capabilitiesBlock(caps: CapabilityAssessment[], idx: FactIndex): El | false {
+  const shown = caps.filter((c) => c.capability !== 'METADATA');
+  if (shown.length === 0) return false;
+  return h('section.block.capabilities', sectionHead('01b', 'Token capabilities', 'Administrative authority is not an allegation of malicious behavior.'),
+    h('p.small.muted', 'A capability is a power an issuer, authority or program holds over this token. Regulated assets use many of them legitimately; the policy only stops an autonomous agent from acquiring what others can control without a human.'),
+    h('ul.caps', ...shown.map((c) => h(`li.cap.disp-${c.disposition}`,
+      h('div.reason-head', tag(c.disposition, c.disposition === 'ALLOW' ? 'INFO' : c.disposition), mono(CAP_NAME(c.capability), 'reason-code'), tag(c.active ? 'active' : 'inactive', c.active ? 'REVIEW' : 'INFO')),
+      kv([
+        ['What it enables', safeText(c.effect, 300)],
+        ['Common legitimate uses', safeText(c.legitimateUses, 300)],
+        ['Why it matters to an agent', safeText(c.agentRisk, 300)],
+        ...(c.controller ? [['Controlled by', copyable(c.controller, 'controller address')] as [string, El]] : []),
+        ['Policy basis', safeText(c.basis, 600)],
+      ]),
+      idx.chips(c.factIds)))));
 }
 
 const PROVIDER: Record<string, string> = { COINGECKO_REST: 'CoinGecko REST', COINGECKO_WS: 'CoinGecko WebSocket', SOLANA_RPC: 'Solana RPC', WORKERS_AI: 'AI model' };

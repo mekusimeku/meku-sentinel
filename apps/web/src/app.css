@@ -280,3 +280,5 @@ summary { cursor: pointer; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.caps{list-style:none;margin:0;padding:0;display:grid;gap:.75rem}.cap{border:1px solid var(--rule,#e5e5e5);border-left:3px solid #c24a00;padding:.75rem;border-radius:6px}.cap.disp-ALLOW{border-left-color:#8a8a8a}.cap.disp-BLOCK{border-left-color:#16161a}
