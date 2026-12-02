@@ -2,9 +2,9 @@
  * TEST DOUBLE (synthetic, unit/local-integration only): an owner-scoped, in-memory SentinelService used to exercise
  * the MCP transport. It does NOT fetch CoinGecko or Solana, does NOT sign anything (signatures are fixed fake
  * strings), and its decisions follow a trivial synthetic rule. Nothing here represents real market data.
- * Watch semantics mirror the real SentinelCore (apps/worker/src/core.ts + store.ts toWatchState): a stopped or expired
- * watch keeps reporting its last currentReceiptId / currentDecision / currentReceiptExpiresAt, expiry is logical (read
- * time), and getWatch returns the stored signed receipt whatever its status (revoked included).
+ * Watch semantics mirror the real SentinelCore (apps/worker/src/core.ts + store.ts toWatchState): a watch keeps naming its
+ * last receipt (currentReceiptId / currentReceiptExpiresAt) with its read-time currentReceiptState; currentDecision and the
+ * returned currentReceipt are set only while the watch is ACTIVE and that receipt is CURRENT; expiry is logical (read time).
  */
 import {
   ApiError,
@@ -130,7 +130,12 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
 
   /** Logical expiry at read time, as store.ts toWatchState does: an ACTIVE watch past expiresAt reads as EXPIRED. */
   function view(w: WatchState): WatchState {
-    return w.lifecycle === 'ACTIVE' && nowMs() >= Date.parse(w.expiresAt) ? { ...w, lifecycle: 'EXPIRED', nextCheckAt: null } : w;
+    const expired = w.lifecycle === 'ACTIVE' && nowMs() >= Date.parse(w.expiresAt);
+    const lifecycle = expired ? 'EXPIRED' : w.lifecycle;
+    const rec = w.currentReceiptId ? receipts.get(w.currentReceiptId) : undefined;
+    const state = rec ? (rec.state !== 'CURRENT' ? rec.state : nowMs() >= Date.parse(rec.receipt.payload.expiresAt) ? 'EXPIRED' : 'CURRENT') : null;
+    const current = lifecycle === 'ACTIVE' && state === 'CURRENT';
+    return { ...w, lifecycle, nextCheckAt: expired ? null : w.nextCheckAt, currentReceiptState: state, currentDecision: current ? w.currentDecision : null };
   }
 
   const svc: FakeService = {
@@ -188,7 +193,7 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
         { seq: 2, watchId, type: 'ASSESSMENT_ISSUED', at: iso(now), revision: 1, data: { decision: a.decision } },
       ];
       watches.set(watchId, { owner: p.sessionId, w, events });
-      return { watch: w, assessment: a };
+      return { watch: view(w), assessment: a };
     },
     async getWatch(p, watchId) {
       calls.push(`getWatch:${p.sessionId}`);
@@ -196,8 +201,8 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
       const r = watches.get(watchId);
       if (!r || r.owner !== p.sessionId) throw new ApiError('NOT_FOUND', 'watch not found');
       const w = view(r.w);
-      const cur = w.currentReceiptId ? receipts.get(w.currentReceiptId) : undefined;
-      // Like the real service: the stored receipt is returned even when it is revoked (the watch was stopped).
+      const cur = w.currentDecision !== null && w.currentReceiptId ? receipts.get(w.currentReceiptId) : undefined;
+      // Like the real service: a receipt is returned only while it is the CURRENT receipt of an ACTIVE watch.
       return { watch: w, currentReceipt: cur ? cur.receipt : null, events: r.events.slice(-25) };
     },
     async stopWatch(p, watchId) {
@@ -218,7 +223,7 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
         let seqN = r.w.lastEventSeq;
         if (rid) r.events.push({ seq: ++seqN, watchId, type: 'RECEIPT_REVOKED', at: iso(now), revision: r.w.revision, data: { receiptId: rid, reason: 'WATCH_STOPPED' } });
         r.events.push({ seq: ++seqN, watchId, type: 'WATCH_STOPPED', at: iso(now), revision: r.w.revision, data: { at: iso(now) } });
-        // The real service keeps the last receipt id/decision/expiry on a stopped watch (only nextCheckAt is cleared).
+        // The real service keeps naming the last receipt on a stopped watch; view() reports it REVOKED, without a decision.
         r.w = { ...r.w, lifecycle: 'STOPPED', nextCheckAt: null, lastEventSeq: seqN };
       }
       return { watch: view(r.w) };

@@ -126,7 +126,7 @@ const assessment: Schema = {
   description: 'Complete SENTINEL assessment (decision, reasons, evidence, AI trace, signed receipt).',
 };
 
-const watch: Schema = obj({
+const watchFields: Record<string, Schema> = {
   watchId: str,
   environment,
   intent: normalizedIntent,
@@ -145,7 +145,9 @@ const watch: Schema = obj({
   checks: int,
   stream: str,
   lastEventSeq: int,
-});
+};
+// currentReceiptState is additive (release review CORRECTNESS-6): described, not required.
+const watch: Schema = obj({ ...watchFields, currentReceiptState: { type: ['string', 'null'], enum: ['CURRENT', 'SUPERSEDED', 'REVOKED', 'EXPIRED', null] } }, Object.keys(watchFields));
 
 const watchEvent = obj({ seq: int, watchId: str, type: str, at: str, revision: int, data: { type: 'object' } });
 
