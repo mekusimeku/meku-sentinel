@@ -224,6 +224,33 @@ describe('Token-2022 mints (official layouts + getMintLen)', () => {
     expect(d.extensions[0]?.detail).toEqual(detail);
   });
 
+  it('ConfidentialTransferMint, TokenGroup, TokenGroupMember (manual Pod encoding, SDK-provided sizes)', () => {
+    const ctm = Buffer.concat([Buffer.from(decodeKey(addr(80))), Buffer.from([1]), Buffer.alloc(32)]);
+    const grp = Buffer.alloc(80);
+    Buffer.from(decodeKey(addr(81))).copy(grp, 0);
+    Buffer.from(decodeKey(addr(1))).copy(grp, 32);
+    grp.writeBigUInt64LE(7n, 64);
+    grp.writeBigUInt64LE(100n, 72);
+    const mem = Buffer.alloc(72);
+    Buffer.from(decodeKey(addr(1))).copy(mem, 0);
+    Buffer.from(decodeKey(addr(82))).copy(mem, 32);
+    mem.writeBigUInt64LE(3n, 64);
+    const exts = [
+      { type: ExtensionType.ConfidentialTransferMint, value: ctm },
+      { type: ExtensionType.TokenGroup, value: grp },
+      { type: ExtensionType.TokenGroupMember, value: mem },
+    ];
+    const buf = mint2022(exts);
+    expect(buf.length).toBe(getMintLen(exts.map((e) => e.type)));
+    const d = decodeMintAccount(owner, u8(buf));
+    expect(d.state).toBe('MINT');
+    expect(d.extensions.map((e) => e.detail)).toEqual([
+      { authority: addr(80), autoApproveNewAccounts: true, auditorElgamalPubkeyPresent: false },
+      { updateAuthority: addr(81), groupMint: addr(1), size: '7', maxSize: '100' },
+      { memberMint: addr(1), group: addr(82), memberNumber: '3' },
+    ]);
+  });
+
   it('several extensions together keep TLV order', () => {
     const exts = [
       { type: ExtensionType.MintCloseAuthority, value: enc(MintCloseAuthorityLayout, { closeAuthority: pk(50) }) },
