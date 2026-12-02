@@ -1,0 +1,114 @@
+{
+  "at": "2026-12-02T13:08:46.038Z",
+  "environment": "live (build container, env meku-sentinel)",
+  "JUP (SPL Token)": {
+    "fieldStatuses": {
+      "network": "OK",
+      "mintAccount": "OK",
+      "supplyCheck": "OK",
+      "topAccounts": "ERROR",
+      "holderConcentration": "ERROR",
+      "pool": "ERROR",
+      "pricePrimary": "MISSING",
+      "priceSecondary": "MISSING",
+      "return5m": "MISSING"
+    },
+    "mint": {
+      "state": "MINT",
+      "program": "SPL_TOKEN",
+      "dataLength": 82,
+      "decimals": 6,
+      "supplyRaw": "6861485400285268",
+      "mintAuthority": null,
+      "freezeAuthority": null,
+      "extensions": [],
+      "slot": "476579855"
+    },
+    "network": {
+      "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+      "matchesMainnet": true
+    },
+    "calls": [
+      "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint} -> HTTP_ERROR 401 (190 ms)",
+      "SOLANA_RPC RPC getAccountInfo -> OK 200 (332 ms)",
+      "SOLANA_RPC RPC getGenesisHash -> OK 200 (355 ms)",
+      "SOLANA_RPC RPC getTokenSupply -> OK 200 (349 ms)",
+      "SOLANA_RPC RPC getTokenLargestAccounts -> HTTP_ERROR 429 (368 ms)",
+      "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint}/info -> HTTP_ERROR 401 (364 ms)"
+    ],
+    "decision": "REVIEW",
+    "reasons": [
+      "REVIEW:REQUIRED_EVIDENCE_MISSING(pricePrimary)",
+      "REVIEW:REQUIRED_EVIDENCE_ERROR(pool)",
+      "REVIEW:REQUIRED_EVIDENCE_ERROR(topAccounts)",
+      "REVIEW:PRICE_CROSS_CHECK_UNAVAILABLE(priceSecondary)",
+      "INFO:RETURN_5M_UNAVAILABLE(return5m)"
+    ],
+    "coverage": {
+      "valid": 3,
+      "required": 7
+    }
+  },
+  "PYUSD (Token-2022)": {
+    "fieldStatuses": {
+      "network": "OK",
+      "mintAccount": "OK",
+      "supplyCheck": "OK",
+      "topAccounts": "ERROR",
+      "holderConcentration": "ERROR",
+      "pool": "ERROR",
+      "pricePrimary": "MISSING",
+      "priceSecondary": "MISSING",
+      "return5m": "MISSING"
+    },
+    "mint": {
+      "state": "MINT",
+      "program": "TOKEN_2022",
+      "dataLength": 866,
+      "decimals": 6,
+      "supplyRaw": "736782715378302",
+      "mintAuthority": "DRXA1H9SjZPyPCEeuAWpfwk8GqVW6dZsKFAtdfpFwApX",
+      "freezeAuthority": "2apBGMsS6ti9RyF5TwQTDswXBWskiJP2LD4cUEDqYJjk",
+      "extensions": [
+        "3:MintCloseAuthority",
+        "12:PermanentDelegate",
+        "1:TransferFeeConfig",
+        "4:ConfidentialTransferMint",
+        "16:ConfidentialTransferFeeConfig",
+        "14:TransferHook",
+        "18:MetadataPointer",
+        "19:TokenMetadata"
+      ],
+      "slot": "476579857"
+    },
+    "network": {
+      "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+      "matchesMainnet": true
+    },
+    "calls": [
+      "SOLANA_RPC RPC getAccountInfo -> OK 200 (45 ms)",
+      "SOLANA_RPC RPC getGenesisHash -> OK 200 (48 ms)",
+      "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint} -> HTTP_ERROR 401 (51 ms)",
+      "SOLANA_RPC RPC getTokenSupply -> OK 200 (54 ms)",
+      "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint}/info -> HTTP_ERROR 401 (35 ms)",
+      "SOLANA_RPC RPC getTokenLargestAccounts -> HTTP_ERROR 429 (142 ms)"
+    ],
+    "decision": "BLOCK",
+    "reasons": [
+      "BLOCK:DISALLOWED_EXTENSION(mintAccount)",
+      "REVIEW:REQUIRED_EVIDENCE_MISSING(pricePrimary)",
+      "REVIEW:REQUIRED_EVIDENCE_ERROR(pool)",
+      "REVIEW:REQUIRED_EVIDENCE_ERROR(topAccounts)",
+      "REVIEW:PRICE_CROSS_CHECK_UNAVAILABLE(priceSecondary)",
+      "REVIEW:REVIEW_EXTENSION(mintAccount)",
+      "REVIEW:REVIEW_EXTENSION(mintAccount)",
+      "REVIEW:MINT_AUTHORITY_ACTIVE(mintAccount)",
+      "REVIEW:FREEZE_AUTHORITY_ACTIVE(mintAccount)",
+      "INFO:RETURN_5M_UNAVAILABLE(return5m)"
+    ],
+    "coverage": {
+      "valid": 3,
+      "required": 7
+    }
+  }
+}
