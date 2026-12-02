@@ -3,10 +3,15 @@
 ## Build (reproducible)
 ```bash
 pnpm install --frozen-lockfile
-pnpm typecheck && pnpm test:all
+pnpm typecheck && pnpm test:all   # all vitest projects, then scripts/matrix-total.mjs (must print "matrix: 1000/1000")
+pnpm test:matrix      # only the verification matrix: projects matrix (node) + matrix-worker (workerd), then the total
 pnpm build            # -> dist/worker.js, dist/deploy/manifest.json (gitSha, bundleSha256, chunk hashes, bindings)
 pnpm scan:secrets     # tree + full git history + dist/ ; must report 0 findings
 ```
+
+Verification matrix: each of the 9 families of `tests/verification_matrix.json` writes `test-results/matrix-<family>.json` (one row per
+case). `node scripts/matrix-total.mjs` checks those files against the matrix and exits 1 when any case is missing, duplicated or
+failed (`--json` for a machine-readable summary). Each report's write time is printed: a family that was not re-run shows an old time.
 
 ## Deploy
 Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean commit (`manifest.dirty === false`).

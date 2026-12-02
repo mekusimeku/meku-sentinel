@@ -23,3 +23,16 @@
 
 Not implied: an external security audit, protection of third parties that ignore receipts, or any guarantee of market truth.
 SENTINEL's signature proves what SENTINEL issued, not that the market data was correct.
+
+## Verification matrix coverage (tests/verification_matrix.json, 1,000 cases)
+| Family (cases) | Threats exercised | Harness |
+|---|---|---|
+| policy (600), numeric (50) | Missing / stale / conflicting data, float errors | tests/matrix (node) |
+| provider_fault (50) | Provider outage / 429 / 5xx | tests/matrix (node) |
+| agent_fault (50) | Prompt injection, model overriding the decision | tests/matrix (node) |
+| receipt_mutation (50), environment (50) | Receipt tampering, key confusion, replay presented as live | tests/matrix (node) |
+| watch_race (50) | Stale or replayed receipts under duplicate, concurrent, out-of-order, stopped, restarted, expired and stream-disconnected re-checks; stale writers | apps/worker/test/matrix (workerd, real Durable Object) |
+| authorization (50) | Cross-tenant access, missing / bad / expired credentials, oversize bodies, unknown tools, caller-supplied URLs (SSRF), rate exhaustion; REST and MCP, each checked for no side effect | apps/worker/test/matrix (workerd, real Worker) |
+| budget (50) | Budget exhaustion: minute and daily caps, retries, restarts, watch capacity, WebSocket message budget | apps/worker/test/matrix (workerd, real Durable Object) |
+
+`node scripts/matrix-total.mjs` totals the per-family reports; see docs/RUNBOOK.md.
