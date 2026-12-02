@@ -30,6 +30,7 @@ export const INTENT: NormalizedIntent = { chain: 'solana', mint: 'JUPyiwrYJFskUP
 export type Fault =
   | 'throw'
   | 'timeout'
+  | 'slow'
   | 'hang-ignore-abort'
   | 'http503'
   | 'http500'
@@ -126,6 +127,8 @@ export async function makeWorld(baseMs: number = BASE_MS) {
     /** Fault for the n-th status request (0-based), or a fixed fault. */
     statusFault: null as Fault | ((n: number) => Fault | null) | null,
     hangMs: 50,
+    /** 'slow' fault: abort-aware delay before the normal response. */
+    slowMs: 50,
     statusRequests: 0,
   };
 
@@ -133,6 +136,10 @@ export async function makeWorld(baseMs: number = BASE_MS) {
     switch (fault) {
       case 'throw': throw new TypeError('fake network: connection reset');
       case 'timeout': return abortable(init?.signal);
+      case 'slow': {
+        await Promise.race([new Promise((r) => setTimeout(r, server.slowMs)), abortable(init?.signal)]);
+        return null; // fall through to the normal response
+      }
       case 'hang-ignore-abort': await new Promise((r) => setTimeout(r, server.hangMs)); return status ? json({ ...status, checkedAt: toRfc3339(clock.now()) }) : json(server.liveKeysetBody);
       case 'http503': return json({ error: { code: 'PROVIDER_UNAVAILABLE', message: 'unavailable', requestId: 'req_x', retryable: true } }, 503, { 'retry-after': '1' });
       case 'http500': return json({ error: { code: 'INTERNAL', message: 'internal', requestId: 'req_x', retryable: true } }, 500);
