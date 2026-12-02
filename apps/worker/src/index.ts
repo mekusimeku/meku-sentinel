@@ -7,6 +7,7 @@ import { bearer } from './sessions';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
+import { verifyForAction } from '@sentinel/client';
 import type { Principal, SentinelService } from './service';
 
 export { SentinelCore };
@@ -146,8 +147,30 @@ export default {
     void ctx;
     try {
       if (url.pathname === '/mcp') {
-        const handler = (mcpHandler ??= createMcpHttpHandler(service(env), (r) => authenticate(env, r), {
+        const svc = service(env);
+        const handler = (mcpHandler ??= createMcpHttpHandler(svc, (r) => authenticate(env, r), {
           serverName: 'meku-sentinel', serverVersion: env.BUILD_SHA ?? 'dev', allowedOrigins: [originOf(env)], maxBodyBytes: 16_384,
+          // Same independent verifier as the external CLI; its two public reads are answered in-process from the live service.
+          verifyReceipt: async (receipt, intent) => {
+            const info = await svc.verifierInfo();
+            const origin = originOf(env);
+            const inProcessFetch = async (u: string): Promise<Response> => {
+              const url = new URL(u);
+              if (url.origin !== origin) throw new Error('verifier may only read this issuer');
+              if (url.pathname === info.keysetPath) return json(await svc.keyset());
+              const m = /^\/api\/v1\/receipts\/([A-Za-z0-9_-]{16,128})\/status$/.exec(url.pathname);
+              if (m) {
+                try { return json(await svc.receiptStatus(m[1]!)); } catch { return json({ error: 'not found' }, 404); }
+              }
+              throw new Error('unexpected verifier read');
+            };
+            const r = await verifyForAction(receipt, intent, {
+              issuer: info.issuer, audience: info.audience, keysetUrl: `${origin}${info.keysetPath}`,
+              statusUrl: (id) => `${origin}/api/v1/receipts/${encodeURIComponent(id)}/status`,
+              fetch: inProcessFetch as never, clock: { now: () => Date.now() }, expectedPolicyHash: info.policyHash, maxTtlSec: info.maxTtlSec,
+            });
+            return { proceed: r.proceed, refusals: [...r.refusals], checkedAt: r.checkedAt };
+          },
         }));
         return withHeaders(await handler(req), requestId);
       }

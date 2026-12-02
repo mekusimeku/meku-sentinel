@@ -108,6 +108,7 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
     const a: Assessment = {
       schemaVersion: 1, assessmentId: id, environment: 'live', createdAt: iso(now), requestId, intent: i, intentHash: ih,
       policy: { id: 'demo-conservative-v1', version: 1, hash: 'a'.repeat(64) }, decision, reasons, coverage: { valid: 8, required: 8 }, metrics: [],
+      capabilities: [],
       evidence: {
         facts: [
           fact('f-price', 'CG_REST', 'priceUsd', { type: 'decimal', value: '1.25' }),
