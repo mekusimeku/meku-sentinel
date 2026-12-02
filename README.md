@@ -28,7 +28,8 @@ curl -s -X POST $BASE/api/v1/assessments -H "authorization: Bearer $TOKEN" -H 'c
 
 ## How CoinGecko API is used
 See [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md). REST (Analyst plan, header `x-cg-pro-api-key`, server-side only):
-`/onchain/networks/solana/tokens/{mint}?include=top_pools` (identity, pool selection by greatest reported reserve, orientation),
+`/onchain/networks/solana/tokens/{mint}?include=top_pools` (identity, orientation, pool selection by greatest reported reserve among pools
+against WSOL/USDC/USDT that traded in the last hour),
 `/onchain/networks/solana/pools/{pool}/trades` (timestamped price of the exact mint in the selected and second pool),
 `/onchain/networks/solana/pools/{pool}/ohlcv/minute` (5-minute return), `/onchain/networks/solana/tokens/{mint}/info` (authority cross-check
 tool). WebSocket `OnchainSimpleTokenPrice` (G1) streams prices for watched mints and triggers early re-checks. Budgets: 60 REST calls/min,

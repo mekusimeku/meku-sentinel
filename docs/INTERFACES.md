@@ -31,14 +31,17 @@ export interface EvidenceDeps {
   fetch: FetchLike; clock: Clock; budget: BudgetGate; priority: BudgetPriority;
   coingecko: { baseUrl: string; apiKey: string | null };   // key sent only as x-cg-pro-api-key header
   solana: { rpcUrl: string };
-  limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number };
+  limits?: { timeoutMs?: number; maxBodyBytes?: number; maxRetries?: number; collectionBudgetMs?: number };
 }
+// collectionBudgetMs (additive, optional; evidence review fix): overall budget on the injected clock for one
+// collectMandatoryEvidence / runOptionalTool call. Requests not started before it ends become ERROR fields
+// ('not started: evidence collection deadline reached'); attempt timeouts and retries are clamped to it.
 export interface PoolCandidate { address: string; orientation: 'BASE'|'QUOTE'; counterpartMint: string; reserveUsd: string; dex: string|null; name: string|null }
 export interface EvidenceBundle {
   mint: string;
   facts: NormalizedFact[];         // all facts incl. derived ones
   evidence: PolicyEvidence;        // policy input; findings: [] ; conditions: []
-  pools: PoolCandidate[];          // eligible pools, sorted (reserve desc, address asc)
+  pools: PoolCandidate[];          // eligible pools (eligible counterpart, active in the last hour), sorted (reserve desc, address asc)
   calls: ProviderCallRecord[];
   context: { symbol: string | null; name: string | null };  // hostile text, for display/model data only
 }

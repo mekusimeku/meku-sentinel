@@ -15,7 +15,14 @@ build container's network policy does not allow docs.coingecko.com).
   `block_timestamp`, `from_token_address`, `to_token_address`, `price_from_in_usd`, `price_to_in_usd`, `is_anomalous`.
 - LIVE: `GET /onchain/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1&limit=N&currency=usd&token=base` returns
   `ohlcv_list` rows `[unix_seconds, o, h, l, c, v]` as JSON numbers (parsed by SENTINEL from source text, never via float),
-  newest first; minutes without trades are absent.
+  newest first; minutes without trades are absent. SENTINEL requests `include_empty_intervals=true` (the provider then fills an
+  empty minute with the previous close) and, for sparse lists, carries the newest close at or before `tNow-300` forward to that
+  point the same way (see packages/evidence/README.md, `return5m`). Saved live samples (limit 10) had no candle inside the strict
+  `[tNow-300-60, tNow-300]` window for JUP (offsets 0, -120, -180, -1560 s; 0, -60, -120, -180, -660 s) or USDC/GRAM (0, -60, -4140 s),
+  so a strict window alone left the return MISSING for most tokens.
+- LIVE (evidence review, USDC top pools 2026-12-02): GRAM/USDC reported reserve_in_usd 9,957,381,942 with 0 buys and 0 sells in h1;
+  RIVER/USDC 7,689,444,275 with 0/0; MONERO/USDC 8,077,225,140 with 3/3. Pool eligibility therefore requires a recognized counterpart
+  (policy `eligibleCounterpartMints`) and h1 activity (packages/evidence/src/pools.ts).
 - LIVE: `GET /onchain/networks/solana/tokens/{mint}/info` reports `mint_authority`/`freeze_authority` as strings such as `"no"`,
   and a holder distribution with its own `last_updated`.
 - LIVE calibration sample 2026-12-02T12:10:17Z (7 tokens: JUP + 3 from `trending_pools` + 3 from `new_pools`, first page,
