@@ -1,13 +1,14 @@
-# Hash-verified chunk deploy (Cloudflare API via the owner-authorized MCP connection)
+# Deploy without credentials on the build machine (hash-verified, manifest-authorized relay)
 
-Used when the build machine has no Cloudflare API token. `pnpm build` writes `dist/deploy/manifest.json` and
-`dist/deploy/chunks/NN-<hash16>.json.txt` (each chunk is a JSON string literal of 20,000 characters of `dist/worker.js`).
+1. `pnpm build` → `dist/worker.js`, `dist/deploy/manifest.json` (gitSha, dirty flag, bundle SHA-256, chunk SHA-256s, bindings),
+   `dist/deploy/chunks/*` (20,000-char chunks).
+2. Authenticated Cloudflare API call (owner-authorized MCP connection): write `expected = {hashes: [...chunk sha256], until: now+1h}`
+   into the staging KV namespace `meku-sentinel-deploy-staging`.
+3. Build machine: `NODE_USE_ENV_PROXY=1 node scripts/deploy/stage.mjs` → `PUT /__stage/<sha256>` for each chunk. The Worker stores a chunk
+   only if its hash is on the expected list and the body hashes to it (src/staging.ts; bootstrap-worker.js for the very first deploy).
+4. Authenticated Cloudflare API call: `assemble.js` reads the chunks from KV, verifies every chunk and the whole-bundle hash, refuses dirty
+   builds, uploads the module with the manifest's bindings (Durable Object + SQLite migration, AI, staging KV, vars incl. BUILD_SHA),
+   keeps existing secrets, and enables the workers.dev route of this script only.
 
-1. For each chunk not yet staged: run `put-chunk.js` with `CHUNK` replaced by the chunk file content and `EXPECTED` by its sha256.
-   The sandbox recomputes SHA-256 and refuses to store a chunk whose hash differs (protects against any transcription error).
-2. Run `assemble.js` with `MANIFEST` replaced by `dist/deploy/manifest.json`. It fetches chunks by hash from KV, verifies every chunk and the
-   whole bundle hash, uploads the module with the manifest's bindings/migrations, enables the workers.dev route for this script only,
-   and returns the deployment id + bundle hash.
-3. Staging values are deleted after a successful deploy.
-
-Only the `meku-sentinel` script and the `meku-sentinel-deploy-staging` KV namespace are touched.
+No API token, key or secret is present on the build machine or in any request it sends. Only the `meku-sentinel` script and the
+`meku-sentinel-deploy-staging` KV namespace are touched.

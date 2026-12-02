@@ -6,6 +6,7 @@ import { errorResponse, fromRpcError, json, newRequestId, readJson, withHeaders 
 import { bearer } from './sessions';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
+import { stageChunk } from './staging';
 import type { Principal, SentinelService } from './service';
 
 export { SentinelCore };
@@ -120,6 +121,8 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', new RegExp(`^/api/v1/replay/watches/${ID}$`), async (env, req, m) => json(await unwrap(core(env, 'replay').getWatch('replay', await requireAuth(env, req), m[1]!)))],
   ['DELETE', new RegExp(`^/api/v1/replay/watches/${ID}$`), async (env, req, m) => { checkOrigin(env, req); return json(await unwrap(core(env, 'replay').stopWatch('replay', await requireAuth(env, req), m[1]!))); }],
   ['GET', new RegExp(`^/api/v1/replay/receipts/${ID}/status$`), async (env, _req, m) => json(await unwrap(core(env, 'replay').receiptStatus('replay', m[1]!)))],
+  // deploy staging relay (content-addressed + manifest-authorized; see src/staging.ts)
+  ['PUT', /^\/__stage\/([0-9a-f]{64})$/, async (env, req, m) => stageChunk(env, req, m[1]!)],
   // admin (secret bearer; disabled when the secret is unset)
   ['POST', /^\/api\/v1\/admin\/kill-switch$/, async (env, req) => {
     const t = env.SENTINEL_ADMIN_TOKEN;

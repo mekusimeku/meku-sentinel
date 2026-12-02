@@ -2,6 +2,7 @@ import type { Environment } from '@sentinel/contracts';
 
 export interface Env {
   SENTINEL_CORE: DurableObjectNamespace;
+  DEPLOY_STAGING?: KVNamespace; // content-addressed deploy relay (scripts/deploy); optional
   AI?: { run(model: string, input: unknown): Promise<unknown> };
   // plain vars (wrangler vars / deploy metadata)
   BUILD_SHA?: string;

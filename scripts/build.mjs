@@ -70,6 +70,7 @@ const manifest = {
   bindings: [
     { type: 'durable_object_namespace', name: 'SENTINEL_CORE', class_name: 'SentinelCore' },
     { type: 'ai', name: 'AI' },
+    { type: 'kv_namespace', name: 'DEPLOY_STAGING', namespace_id: 'd50eeff6aa524287be1d84443be18b3a' },
     ...Object.entries({ ...vars, BUILD_SHA: gitSha, SENTINEL_LIVE_ENABLED: 'true' }).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ],
   migrations: { new_tag: 'v1', new_sqlite_classes: ['SentinelCore'] },

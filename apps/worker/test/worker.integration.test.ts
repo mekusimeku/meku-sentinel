@@ -210,3 +210,22 @@ describe('admin kill switch', () => {
     expect((await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: false }, 'test-admin-token-not-real-000000'))).status).toBe(200);
   });
 });
+
+describe('deploy staging relay (content-addressed, manifest-authorized)', () => {
+  const hex = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  it('accepts only listed hashes whose body matches, before the list expires', async () => {
+    const kv = (env as unknown as { DEPLOY_STAGING: KVNamespace }).DEPLOY_STAGING;
+    const body = 'export default {}; // chunk';
+    const h = await hex(body);
+    const put = (hash: string, b: string) => call(`/__stage/${hash}`, { method: 'PUT', body: b, headers: { 'content-type': 'text/plain' } });
+    expect((await put(h, body)).status).toBe(404); // no expected list
+    await kv.put('expected', JSON.stringify({ hashes: [h], until: Date.now() + 60_000 }));
+    expect((await put(h, `${body} tampered`)).status).toBe(400); // body does not hash to the path
+    expect((await put('a'.repeat(64), 'x')).status).toBe(404); // not on the list
+    expect((await put(h, body)).status).toBe(204);
+    expect(await kv.get(`chunk-${h}`)).toBe(body);
+    await kv.put('expected', JSON.stringify({ hashes: [h], until: Date.now() - 1 }));
+    expect((await put(h, body)).status).toBe(404); // list expired
+    expect((await call(`/__stage/${h}`, { method: 'GET' })).status).toBe(405);
+  });
+});

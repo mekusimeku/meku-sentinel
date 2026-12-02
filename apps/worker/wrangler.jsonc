@@ -6,6 +6,7 @@
   "compatibility_flags": [],
   "durable_objects": { "bindings": [{ "name": "SENTINEL_CORE", "class_name": "SentinelCore" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SentinelCore"] }],
+  "kv_namespaces": [{ "binding": "DEPLOY_STAGING", "id": "d50eeff6aa524287be1d84443be18b3a" }],
   "vars": {
     "SENTINEL_PUBLIC_ORIGIN": "https://meku-sentinel.mekusi-team.workers.dev",
     "SENTINEL_AUDIENCE": "sentinel-consumer-v1",
