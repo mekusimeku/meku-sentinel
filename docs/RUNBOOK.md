@@ -31,7 +31,11 @@ screen self-check; record results in docs/EVIDENCE_LEDGER.md.
 
 ## Kill switch / disable
 - Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.
-- With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes current watch receipts.
+- With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes, atomically, every current live ALLOW receipt
+  (interactive assessments included) and every active watch's receipt; the response's `revoked` counts them. Assessments already in
+  flight cannot commit an ALLOW afterwards (they re-read the switch before signing and the commit refuses an ALLOW), so they sign REVIEW.
+  Watches stay ACTIVE but report no current decision until a re-check issues a new (REVIEW) receipt. Turning it off does not restore
+  revoked receipts.
 
 ## Rollback
 Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).

@@ -103,3 +103,8 @@ Prose rules in detail: docs/AI_PROVIDER.md ("Model prose rules").
 validate -> session/quota/idempotency -> collectMandatoryEvidence -> provisional evaluatePolicy -> runPlanner (optional tools, findings)
 -> final evaluatePolicy(evidence+findings) -> explain -> evidenceDigest -> sign receipt -> atomic persist (assessment, receipt, subject revision,
 supersede/revoke old, outbox event) -> respond. Decision can only stay equal or get more conservative after findings.
+Release-review additions (additive): global conditions are re-read before every signing attempt; the persist step refuses an ALLOW while
+the kill switch is on and refuses a decision whose evidence is older than the subject's current one (`subjects.evidence_at`, added column;
+the engine then collects again once). `ProviderCallRecord.outcome` gains `'DISABLED'` (provider switched off / not configured);
+`WatchState` gains optional `currentReceiptState` and `currentDecision` is non-null only for a CURRENT receipt of an ACTIVE watch;
+`DECISION_CHANGED` data gains `direction`, `basis`, `note`, `origin`, and `ASSESSMENT_ISSUED` / `NO_CHANGE` gain `origin`.
