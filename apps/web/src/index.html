@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="description" content="MEKU SI · SENTINEL — a live, evidence-backed decision firewall for AI agents on Solana. Hypothetical intents, deterministic policy, signed and revocable receipts.">
+<title>MEKU SI · SENTINEL — decision firewall for AI agents on Solana</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css" integrity="%CSS_SRI%">
+<script type="module" src="/app.js" integrity="%JS_SRI%"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header"><div class="wrap header-inner">
+<a class="wordmark" href="#/" aria-label="MEKU SI SENTINEL, home"><span class="wm-meku">MEKU SI</span><span class="wm-dot" aria-hidden="true"> · </span><span class="wm-product">SENTINEL</span></a>
+<nav class="nav" aria-label="Primary"><a href="#/" data-route="judge">Assess</a><a href="#/watch" data-route="watch">Watch</a><a href="#/lab" data-route="lab">Challenge Lab</a><a href="#/developers" data-route="developers">Developers</a></nav>
+<div class="badge-wrap" role="status" aria-live="polite"><span class="badge badge-UNKNOWN" id="live-badge" title="Health not confirmed"><span class="badge-dot" aria-hidden="true"></span><span class="badge-text">UNKNOWN</span></span></div>
+</div></header>
+<main id="main" tabindex="-1"><noscript><div class="view"><p>The SENTINEL interface needs JavaScript. The REST API and its documentation are in the public repository; service health is at /api/v1/health.</p></div></noscript></main>
+<footer class="site-footer"><div class="wrap footer-inner">
+<p><strong>MEKU SI · SENTINEL</strong> — a decision firewall. It never trades, holds keys, signs transactions or moves funds. Not financial advice.</p>
+<p class="small">Market data: CoinGecko (GeckoTerminal onchain DEX API). Chain data: Solana mainnet RPC. Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.</p>
+<p class="small muted">No tracking. No cookies. <span class="mono" id="build-sha">build —</span></p>
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+</div></footer>
+
+<template id="t-hero">
+<section class="hero" aria-labelledby="hero-title">
+<p class="eyebrow">Decision firewall · AI agents · Solana</p>
+<h1 id="hero-title" tabindex="-1">BEFORE AN AI SPENDS, IT SHOULD <span class="hl">KNOW</span> WHAT IT IS DOING.</h1>
+<p class="hero-sub">A live, evidence-backed decision firewall for AI agents on Solana.</p>
+<div class="hero-actions"><button type="button" class="btn btn-primary btn-lg" id="hero-cta">Assess an intent</button><p class="hero-note">Hypothetical intents only. No wallet. No money moves.</p></div>
+</section>
+<ol class="steps" aria-label="How SENTINEL decides">
+<li class="step"><span class="step-n" aria-hidden="true">1</span><strong>Intent</strong><span>A machine states: acquire exact mint X for $Y. Hypothetical, never executed.</span></li>
+<li class="step"><span class="step-n" aria-hidden="true">2</span><strong>Evidence</strong><span>Live CoinGecko onchain market data and Solana mainnet mint state, every fact timestamped.</span></li>
+<li class="step"><span class="step-n" aria-hidden="true">3</span><strong>Policy</strong><span>A deterministic, versioned policy decides. The AI may only investigate and explain.</span></li>
+<li class="step"><span class="step-n" aria-hidden="true">4</span><strong>Receipt</strong><span>Ed25519-signed, short-lived, monitored and revocable. Anyone can verify it.</span></li>
+</ol>
+</template>
+
+<template id="t-lab">
+<div class="replay-banner" role="note"><strong>REPLAY · CONTROLLED TEST</strong> Synthetic fixtures, separate signing key and issuer. Not live market data.</div>
+<header class="view-head"><p class="eyebrow">Screen 3 · Challenge Lab</p><h1 tabindex="-1">Break it on purpose.</h1>
+<p class="lede">Start from a synthetic, fully passing market and inject one controlled change at a time. Watch the old receipt get superseded or revoked — and watch independent consumers refuse it.</p></header>
+</template>
+
+<template id="t-lab-limits">
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">i</span><h2>Limitations of this lab</h2></header>
+<ul class="limits">
+<li>Replay uses synthetic fixtures: it demonstrates deterministic policy behaviour, not market truth.</li>
+<li>Replay receipts are signed with a separate replay key and issuer (/replay). Live consumers must refuse them — the lab proves it.</li>
+<li>Revocation is only as fast as consumers check status. A consumer that skips the status check, or acts long after it, is outside SENTINEL’s control.</li>
+<li>No transaction is ever executed. Nothing here is financial advice.</li>
+</ul></section>
+</template>
+
+<template id="t-dev">
+<header class="view-head"><p class="eyebrow">Screen 4 · Developers</p><h1 tabindex="-1">Wire SENTINEL into an agent.</h1>
+<p class="lede">REST, Server-Sent Events and MCP over one service boundary. Every example is credential-free: replace the placeholders yourself.</p></header>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">00</span><h2>This deployment</h2></header><div id="dev-build"><p class="muted">Loading build information…</p></div></section>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">01</span><h2>REST in four requests</h2><p class="section-sub">JSON only. Auth is a 60-minute guest bearer token, never a query parameter.</p></header>
+<h3>1 · Create a guest session</h3>
+<div class="code"><pre tabindex="0"><code>curl -sS -X POST '{{ORIGIN}}/api/v1/sessions' \
+  -H 'content-type: application/json' -d '{}'</code></pre></div>
+<h3>2 · Assess a hypothetical intent</h3>
+<div class="code"><pre tabindex="0"><code>curl -sS -X POST '{{ORIGIN}}/api/v1/assessments' \
+  -H 'content-type: application/json' \
+  -H 'authorization: Bearer &lt;SESSION_TOKEN&gt;' \
+  -d '{"chain":"solana","mint":"{{MINT}}","side":"ACQUIRE","usdNotional":"250","policyId":"demo-conservative-v1","requestId":"req_example_0001"}'</code></pre></div>
+<h3>3 · Check a receipt (no auth: the receipt id is the capability)</h3>
+<div class="code"><pre tabindex="0"><code>curl -sS '{{ORIGIN}}/api/v1/receipts/&lt;RECEIPT_ID&gt;/status'</code></pre></div>
+<h3>4 · Public signing keys</h3>
+<div class="code"><pre tabindex="0"><code>curl -sS '{{ORIGIN}}/.well-known/sentinel-keys.json'</code></pre></div>
+<h3>Watch events (Server-Sent Events, resumable)</h3>
+<div class="code"><pre tabindex="0"><code>curl -sS -N '{{ORIGIN}}/api/v1/watches/&lt;WATCH_ID&gt;/events' \
+  -H 'authorization: Bearer &lt;SESSION_TOKEN&gt;' \
+  -H 'last-event-id: 0'</code></pre></div>
+</section>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">02</span><h2>MCP</h2><p class="section-sub">Streamable HTTP at /mcp (protocol 2025-03-26, 2025-06-18, 2025-11-25). Same auth as REST.</p></header>
+<div class="code"><pre tabindex="0"><code>{
+  "mcpServers": {
+    "sentinel": {
+      "type": "http",
+      "url": "{{ORIGIN}}/mcp",
+      "headers": { "Authorization": "Bearer &lt;SESSION_TOKEN&gt;" }
+    }
+  }
+}</code></pre></div>
+<div class="code"><pre tabindex="0"><code>claude mcp add --transport http sentinel '{{ORIGIN}}/mcp' \
+  --header 'Authorization: Bearer &lt;SESSION_TOKEN&gt;'</code></pre></div>
+<div class="code"><pre tabindex="0"><code>curl -sS -X POST '{{ORIGIN}}/mcp' \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -H 'authorization: Bearer &lt;SESSION_TOKEN&gt;' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1.0.0"}}}'</code></pre></div>
+<p>Tools: <span class="mono">sentinel_assess</span> · <span class="mono">sentinel_get_assessment</span> · <span class="mono">sentinel_watch_start</span> · <span class="mono">sentinel_watch_status</span> · <span class="mono">sentinel_watch_stop</span> · <span class="mono">sentinel_receipt_verify</span></p>
+<p>Local agents: the stdio server in <span class="mono">packages/mcp-stdio</span> (official MCP TypeScript SDK) bridges the same tools to this REST API. Launch instructions are in the repository README.</p>
+<p class="small muted">No signing, wallet or trading tool exists. Tool results carry structuredContent, a text summary and provider provenance.</p>
+</section>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">03</span><h2>Verify a receipt yourself</h2><p class="section-sub">Do not trust this page: verify independently.</p></header>
+<ol class="plain-ol">
+<li>Fetch the public keyset from <span class="mono">/.well-known/sentinel-keys.json</span>. Replay keys live separately at <span class="mono">/replay/.well-known/sentinel-keys.json</span> and must be refused by live consumers.</li>
+<li>Check the schema, <span class="mono">alg = Ed25519</span>, environment, issuer, and that the <span class="mono">kid</span> is published and valid.</li>
+<li>Verify the Ed25519 signature over the UTF-8 RFC 8785 (JCS) canonical JSON of the payload.</li>
+<li>Recompute <span class="mono">intentHash = sha256(JCS(intent))</span> for the action you are about to take, and pin the policy hash.</li>
+<li>Check issuedAt, expiresAt and the maximum TTL against trusted time, then ask <span class="mono">/api/v1/receipts/:id/status</span>: state must be CURRENT at the latest revision with the policy still current.</li>
+<li>Refuse on any failure, including network errors. Only ALLOW permits the hypothetical action.</li>
+</ol>
+<div class="code"><pre tabindex="0"><code>git clone https://github.com/mekusimeku/meku-sentinel
+cd meku-sentinel &amp;&amp; pnpm install --frozen-lockfile
+# reference consumer CLI (see packages/client for arguments)
+node packages/client/src/cli.ts verify</code></pre></div>
+<p class="small muted">The judge screens run an independent in-browser verifier (WebCrypto Ed25519 + JCS) that shares no code with the server’s signer.</p>
+</section>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">04</span><h2>What the AI agent can and cannot do</h2></header>
+<dl class="kv">
+<div class="kv-row"><dt>Can</dt><dd>Choose read-only evidence tools from a fixed list with typed arguments; raise downgrade-only challenges; explain the decision citing evidence ids.</dd></div>
+<div class="kv-row"><dt>Cannot</dt><dd>Decide, override or loosen policy; write numbers into explanations; choose URLs or hosts; sign; hold keys; trade; move funds.</dd></div>
+<div class="kv-row"><dt>On failure</dt><dd>Deterministic fallback: no optional tools, server-generated sentences only, status shown as DEGRADED, TIMEOUT or DISABLED.</dd></div>
+</dl></section>
+<section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">05</span><h2>Links, privacy and terms</h2></header>
+<ul class="plain">
+<li>Source code: <a href="https://github.com/mekusimeku/meku-sentinel" rel="noopener noreferrer external" target="_blank">github.com/mekusimeku/meku-sentinel</a></li>
+<li>Market data: <a href="https://www.coingecko.com/en/api" rel="noopener noreferrer external" target="_blank">CoinGecko API</a> (GeckoTerminal onchain DEX data), shown with attribution.</li>
+<li>Model Context Protocol: <a href="https://modelcontextprotocol.io" rel="noopener noreferrer external" target="_blank">modelcontextprotocol.io</a></li>
+<li>Demo video: not yet published.</li>
+</ul>
+<p>Privacy: no tracking, no analytics, no cookies, no third-party requests. A random guest session token is kept in this tab’s sessionStorage, sent only in the Authorization header, and expires after 60 minutes. No signup and no personal data.</p>
+<p>Terms: assessments are hypothetical decisions under a published policy. SENTINEL never executes transactions. Nothing here is financial advice or a guarantee.</p>
+<p class="disclaimer">Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.</p>
+</section>
+</template>
+</body>
+</html>
