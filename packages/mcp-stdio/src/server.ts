@@ -61,6 +61,7 @@ export class SentinelApi {
   readonly cfg: BridgeConfig;
   token: string | null;
   readonly autoSession: boolean;
+  private pendingSession: Promise<string> | null = null;
 
   constructor(cfg: BridgeConfig) {
     this.cfg = cfg;
@@ -76,8 +77,7 @@ export class SentinelApi {
       redirect: 'error',
       signal: AbortSignal.timeout(this.cfg.timeoutMs),
     });
-    const text = await res.text();
-    if (text.length > MAX_RESPONSE_BYTES) throw new Error('response too large');
+    const text = await readCapped(res, MAX_RESPONSE_BYTES);
     let json: Json | null = null;
     try {
       const parsed: unknown = text ? JSON.parse(text) : null;
@@ -88,13 +88,32 @@ export class SentinelApi {
     return { status: res.status, json, retryAfter: res.headers.get('retry-after') };
   }
 
-  private async ensureSession(): Promise<string> {
-    if (this.token !== null) return this.token;
+  /**
+   * Single-flight guest session: concurrent first calls (MCP hosts do issue parallel tools/call) and concurrent 401 renewals
+   * share ONE in-flight POST /api/v1/sessions. Several sessions would scatter owner-scoped watches across tokens, so a watch
+   * started under one could no longer be read, stopped or revoked through this bridge.
+   */
+  private ensureSession(): Promise<string> {
+    if (this.token !== null) return Promise.resolve(this.token);
+    if (this.pendingSession === null) {
+      this.pendingSession = this.createSession().finally(() => {
+        this.pendingSession = null;
+      });
+    }
+    return this.pendingSession;
+  }
+
+  private async createSession(): Promise<string> {
     const r = await this.raw('POST', '/api/v1/sessions', {}, {});
     const tok = r.json?.sessionToken;
     if (r.status !== 201 || typeof tok !== 'string' || tok.length < 8) throw new SessionError(r.status, r.json);
     this.token = tok;
     return tok;
+  }
+
+  /** A 401 for `used` drops that token only; if a concurrent renewal already replaced it, the new token is kept. */
+  private expire(used: string): void {
+    if (this.token === used) this.token = null;
   }
 
   async call(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<ApiOutcome> {
@@ -103,7 +122,7 @@ export class SentinelApi {
         const token = await this.ensureSession();
         const r = await this.raw(method, path, body, { authorization: `Bearer ${token}` });
         if (r.status === 401 && this.autoSession && attempt === 0) {
-          this.token = null; // guest session expired: create a new one once
+          this.expire(token); // guest session expired: renew once (shared with concurrent callers)
           continue;
         }
         if (r.status >= 200 && r.status < 300 && r.json) return { ok: true, status: r.status, json: r.json };
@@ -111,6 +130,7 @@ export class SentinelApi {
       }
     } catch (e) {
       if (e instanceof SessionError) return { ok: false, error: apiError(e.status, e.json, null) };
+      if (e instanceof ResponseTooLargeError) return { ok: false, error: tooLarge() };
       const timeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
       return { ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: timeout ? 'SENTINEL API request timed out' : 'SENTINEL API unreachable', retryable: true, retryAfterSec: null } };
     }
@@ -127,7 +147,7 @@ export class SentinelApi {
           accept: 'application/json, text/event-stream',
         });
         if (r.status === 401 && this.autoSession && attempt === 0) {
-          this.token = null;
+          this.expire(token);
           continue;
         }
         const result = r.json?.result;
@@ -138,9 +158,46 @@ export class SentinelApi {
       }
     } catch (e) {
       if (e instanceof SessionError) return { ok: false, error: apiError(e.status, e.json, null) };
+      if (e instanceof ResponseTooLargeError) return { ok: false, error: tooLarge() };
       return { ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: 'SENTINEL MCP endpoint unreachable', retryable: true, retryAfterSec: null } };
     }
   }
+}
+
+class ResponseTooLargeError extends Error {
+  constructor() {
+    super('response too large');
+  }
+}
+
+const tooLarge = () => ({ code: 'INVALID_RESPONSE', message: `SENTINEL API response exceeds ${MAX_RESPONSE_BYTES} bytes`, retryable: false, retryAfterSec: null });
+
+/**
+ * Reads a response body as UTF-8 text, enforcing the byte cap while streaming: a declared Content-Length over the cap is
+ * refused before reading, and an undeclared or lying body is cancelled as soon as the running byte count exceeds it.
+ */
+export async function readCapped(res: Response, max: number): Promise<string> {
+  const cl = res.headers.get('content-length');
+  if (cl !== null && /^[0-9]{1,15}$/.test(cl.trim()) && Number(cl.trim()) > max) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new ResponseTooLargeError();
+  }
+  if (res.body === null) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let total = 0;
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new ResponseTooLargeError();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 class SessionError extends Error {
@@ -169,7 +226,8 @@ function apiError(status: number, json: Json | null, retryAfter: string | null) 
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const USD = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/;
 const REQ = /^[A-Za-z0-9_-]{8,80}$/;
-const ID = /^[A-Za-z0-9_-]{8,128}$/;
+/** Opaque SENTINEL ids: same source as OPAQUE_ID_RE in @sentinel/contracts (copied: this file only imports packages; a unit test pins equality). */
+export const ID = /^[a-z]{2,4}_[A-Za-z0-9_-]{16,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const Decision = z.enum(['ALLOW', 'REVIEW', 'BLOCK']);
 const Env = z.enum(['live', 'replay']);
@@ -239,10 +297,15 @@ const ReceiptLoose = z.looseObject({ payload: z.looseObject({ receiptId: z.strin
 type A = z.infer<typeof AssessmentOut>;
 type W = z.infer<typeof WatchOut>;
 
+const REPLAY_NOTE = 'Replay/Challenge Lab: synthetic REPLAY_FIXTURE evidence, not live market data';
+const noteFor = (env: 'live' | 'replay') => (env === 'live' ? PROVENANCE_NOTE : REPLAY_NOTE);
+/** Provenance note + disclaimer, appended to every successful result summary (as the hosted endpoint does). */
+const provenanceLine = (env: 'live' | 'replay') => `${noteFor(env)}. ${DISCLAIMER}`;
+
 function provenance(env: 'live' | 'replay', a?: A) {
   const factSources: Record<string, number> = {};
   if (a) for (const f of a.evidence.facts) factSources[f.source] = (factSources[f.source] ?? 0) + 1;
-  return { note: env === 'live' ? PROVENANCE_NOTE : 'Replay/Challenge Lab: synthetic REPLAY_FIXTURE evidence, not live market data', environment: env, factSources, disclaimer: DISCLAIMER };
+  return { note: noteFor(env), environment: env, factSources, disclaimer: DISCLAIMER };
 }
 
 function line(a: A): string {
@@ -254,8 +317,19 @@ function line(a: A): string {
   );
 }
 
+/** Same rule as the hosted endpoint: only an ACTIVE watch has a "current" decision (a stopped/expired watch keeps reporting its last, revoked receipt). */
 function wline(w: W): string {
-  return `Watch ${w.watchId} ${w.lifecycle}${w.degraded ? ' (DEGRADED)' : ''}, revision ${w.revision}, checks ${w.checks}, expires ${w.expiresAt}. Current decision ${w.currentDecision ?? 'none'}, receipt ${w.currentReceiptId ?? 'none'}.`;
+  const head = `Watch ${w.watchId} ${w.lifecycle}${w.degraded ? ' (DEGRADED)' : ''}, revision ${w.revision}, checks ${w.checks}, expires ${w.expiresAt}. `;
+  if (w.lifecycle !== 'ACTIVE') {
+    return (
+      head +
+      (w.currentReceiptId !== null
+        ? `Last decision ${w.currentDecision ?? 'none'}; receipt ${w.currentReceiptId} is NOT current (the watch is ${w.lifecycle}, so its receipt is revoked or expiring): do not act on it.`
+        : `No current receipt (the watch is ${w.lifecycle}).`)
+    );
+  }
+  const hint = w.currentReceiptId !== null ? ' Verify it with sentinel_receipt_verify immediately before acting.' : '';
+  return `${head}Current decision ${w.currentDecision ?? 'none'}, receipt ${w.currentReceiptId ?? 'none'}.${hint}`;
 }
 
 const errorResult = (e: { code: string; message: string; retryable: boolean; retryAfterSec: number | null }) => ({
@@ -304,7 +378,7 @@ export function buildServer(api: SentinelApi): McpServer {
       const a = parseOr(AssessmentOut, r.json.assessment);
       if (!a) return badShape();
       const replay = r.status === 200 ? ' (Idempotent replay.)' : '';
-      return { content: [{ type: 'text', text: `${line(a)}${replay} Assessment ${a.assessmentId}. ${PROVENANCE_NOTE}. ${DISCLAIMER}` }], structuredContent: { assessment: a, provenance: provenance(a.environment, a) } };
+      return { content: [{ type: 'text', text: `${line(a)}${replay} Assessment ${a.assessmentId}. ${provenanceLine(a.environment)}` }], structuredContent: { assessment: a, provenance: provenance(a.environment, a) } };
     },
   );
 
@@ -322,7 +396,7 @@ export function buildServer(api: SentinelApi): McpServer {
       if (!r.ok) return errorResult(r.error);
       const a = parseOr(AssessmentOut, r.json.assessment);
       if (!a) return badShape();
-      return { content: [{ type: 'text', text: `${line(a)} Assessment ${a.assessmentId}. ${PROVENANCE_NOTE}. ${DISCLAIMER}` }], structuredContent: { assessment: a, provenance: provenance(a.environment, a) } };
+      return { content: [{ type: 'text', text: `${line(a)} Assessment ${a.assessmentId}. ${provenanceLine(a.environment)}` }], structuredContent: { assessment: a, provenance: provenance(a.environment, a) } };
     },
   );
 
@@ -343,7 +417,7 @@ export function buildServer(api: SentinelApi): McpServer {
       const w = parseOr(WatchOut, r.json.watch);
       const a = parseOr(AssessmentOut, r.json.assessment);
       if (!w || !a) return badShape();
-      return { content: [{ type: 'text', text: `${wline(w)} Initial assessment: ${line(a)} ${PROVENANCE_NOTE}. ${DISCLAIMER}` }], structuredContent: { watch: w, assessment: a, provenance: provenance(a.environment, a) } };
+      return { content: [{ type: 'text', text: `${wline(w)} Initial assessment: ${line(a)} ${provenanceLine(a.environment)}` }], structuredContent: { watch: w, assessment: a, provenance: provenance(a.environment, a) } };
     },
   );
 
@@ -351,7 +425,9 @@ export function buildServer(api: SentinelApi): McpServer {
     'sentinel_watch_status',
     {
       title: 'Get watch status, current receipt and recent events',
-      description: 'Read one of your watches: lifecycle, current decision and signed receipt (null once revoked/expired), and the last 25 monitoring events.',
+      description:
+        'Read one of your watches: lifecycle, current decision and signed receipt (currentReceipt is null unless the watch is ACTIVE; a stopped or ' +
+        'expired watch reports only its last, no longer current decision), and the last 25 monitoring events. Verify any receipt before acting.',
       inputSchema: z.strictObject({ watchId: z.string().regex(ID).describe('watchId returned by sentinel_watch_start.') }),
       outputSchema: z.object({ watch: WatchOut, currentReceipt: ReceiptLoose.nullable(), events: z.array(EventOut), provenance: Provenance }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -365,7 +441,9 @@ export function buildServer(api: SentinelApi): McpServer {
       const cur = rawCur === null ? null : parseOr(ReceiptLoose, rawCur);
       if (!w || !events || (rawCur !== null && cur === null)) return badShape();
       const recent = events.slice(-5).map((e) => e.type).join(', ') || 'none';
-      return { content: [{ type: 'text', text: `${wline(w)} Recent events: ${recent}. ${DISCLAIMER}` }], structuredContent: { watch: w, currentReceipt: cur, events, provenance: provenance(w.environment) } };
+      // The REST API keeps returning the last (revoked) receipt after a watch ends; like the hosted tool, withhold it.
+      const current = w.lifecycle === 'ACTIVE' ? cur : null;
+      return { content: [{ type: 'text', text: `${wline(w)} Recent events: ${recent}. ${provenanceLine(w.environment)}` }], structuredContent: { watch: w, currentReceipt: current, events, provenance: provenance(w.environment) } };
     },
   );
 
@@ -383,7 +461,7 @@ export function buildServer(api: SentinelApi): McpServer {
       if (!r.ok) return errorResult(r.error);
       const w = parseOr(WatchOut, r.json.watch);
       if (!w) return badShape();
-      return { content: [{ type: 'text', text: `${wline(w)} Monitoring is stopped; the watch's receipt is revoked by contract. ${DISCLAIMER}` }], structuredContent: { watch: w, provenance: provenance(w.environment) } };
+      return { content: [{ type: 'text', text: `${wline(w)} Monitoring is stopped; the watch's receipt is revoked by contract. ${provenanceLine(w.environment)}` }], structuredContent: { watch: w, provenance: provenance(w.environment) } };
     },
   );
 
@@ -410,9 +488,10 @@ export function buildServer(api: SentinelApi): McpServer {
       const v = parseOr(VerifyOut, sc);
       if (!v) return badShape();
       const proceed = v.proceed && v.refusals.length === 0; // fail closed
+      const prov = provenanceLine(args.receipt.payload.environment);
       const text = proceed
-        ? `Receipt verification: PROCEED. Receipt ${v.receiptId} is a valid, current ALLOW for this exact intent. Re-verify immediately before acting. ${DISCLAIMER}`
-        : `Receipt verification: REFUSE (${v.refusals.join(', ') || 'UNSPECIFIED'}). Do not act on this receipt.`;
+        ? `Receipt verification: PROCEED. Receipt ${v.receiptId} is a valid, current ALLOW for this exact intent. Re-verify immediately before acting. ${prov}`
+        : `Receipt verification: REFUSE (${v.refusals.join(', ') || 'UNSPECIFIED'}). Do not act on this receipt. ${prov}`;
       return { content: [{ type: 'text', text }], structuredContent: { ...v, proceed, refusals: proceed ? [] : v.refusals.length ? v.refusals : ['UNSPECIFIED'] } };
     },
   );

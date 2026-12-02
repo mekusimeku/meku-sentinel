@@ -252,4 +252,55 @@ describe('MCP over the real service (workerd)', () => {
     if (sc.assessment!.decision === 'ALLOW') expect(vr.proceed).toBe(true);
     else expect(vr.refusals).toContain('NOT_ALLOW');
   });
+
+  it('a real ALLOW receipt reaches PROCEED through /mcp, is owner-scoped, and is refused once watch_stop revokes it', async () => {
+    // Real path: SentinelCore signs with its Ed25519 live key; the /mcp verifier is @sentinel/client verifyForAction reading the
+    // published keyset and live receipt status in-process (apps/worker/src/index.ts). Providers are the synthetic healthy fakes.
+    type R = { isError?: boolean; structuredContent: Record<string, any>; content: Array<{ text: string }> }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const tool = async (token: string, name: string, args: unknown) => {
+      const r = await rpc(token, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } });
+      expect(r.status, JSON.stringify(r.json).slice(0, 600)).toBe(200);
+      return r.json.result as unknown as R;
+    };
+    const t = await session();
+    const i = intent();
+    const { requestId: _r, ...expected } = i;
+    const st = await tool(t, 'sentinel_watch_start', { intent: i, durationSec: 120 });
+    expect(st.isError, JSON.stringify(st).slice(0, 600)).not.toBe(true);
+    const receipt = st.structuredContent.assessment.receipt;
+    const watchId: string = st.structuredContent.watch.watchId;
+    expect(st.structuredContent.assessment.decision, JSON.stringify(st.structuredContent.assessment.reasons)).toBe('ALLOW');
+    expect(receipt.payload.kid.startsWith('live-')).toBe(true);
+    const ok = await tool(t, 'sentinel_receipt_verify', { receipt, intent: expected });
+    expect(ok.structuredContent).toMatchObject({ proceed: true, refusals: [], receiptId: receipt.payload.receiptId, decision: 'ALLOW' });
+    expect(ok.content[0]!.text).toMatch(/^Receipt verification: PROCEED/);
+    expect(ok.content[0]!.text).toContain('Market data: CoinGecko onchain API; chain data: Solana mainnet RPC');
+    // the signature check is real: one changed payload field breaks it
+    const forged = await tool(t, 'sentinel_receipt_verify', { receipt: { ...receipt, payload: { ...receipt.payload, revision: receipt.payload.revision + 1 } }, intent: expected });
+    expect(forged.structuredContent.proceed).toBe(false);
+    expect(forged.structuredContent.refusals).toContain('BAD_SIGNATURE');
+    const mismatch = await tool(t, 'sentinel_receipt_verify', { receipt, intent: { ...expected, usdNotional: '249' } });
+    expect(mismatch.structuredContent.refusals).toContain('INTENT_MISMATCH');
+    // real owner scoping through MCP
+    const other = await session();
+    for (const name of ['sentinel_watch_status', 'sentinel_watch_stop']) {
+      const r = await tool(other, name, { watchId });
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent.error.code).toBe('NOT_FOUND');
+    }
+    const ga = await tool(other, 'sentinel_get_assessment', { assessmentId: st.structuredContent.assessment.assessmentId });
+    expect(ga.structuredContent.error.code).toBe('NOT_FOUND');
+    // stop revokes; the real service keeps the last decision on the stopped watch, the MCP text must not call it current
+    const stop = await tool(t, 'sentinel_watch_stop', { watchId });
+    expect(stop.structuredContent.watch).toMatchObject({ lifecycle: 'STOPPED', currentDecision: 'ALLOW', currentReceiptId: receipt.payload.receiptId });
+    expect(stop.content[0]!.text).not.toMatch(/Current decision/);
+    expect(stop.content[0]!.text).toContain('is NOT current');
+    const status = await tool(t, 'sentinel_watch_status', { watchId });
+    expect(status.structuredContent.currentReceipt).toBeNull();
+    expect(status.content[0]!.text).not.toMatch(/Current decision/);
+    const after = await tool(t, 'sentinel_receipt_verify', { receipt, intent: expected });
+    expect(after.structuredContent.proceed).toBe(false);
+    expect(after.structuredContent.refusals).toContain('STATUS_NOT_CURRENT');
+    expect(after.content[0]!.text).toMatch(/^Receipt verification: REFUSE/);
+  });
 });

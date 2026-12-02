@@ -6,7 +6,7 @@
  * Results with `isError: true` carry `{ error }` instead and are exempt from outputSchema validation
  * (the behavior of the official MCP SDKs).
  */
-import { POLICY_ID } from '@sentinel/contracts';
+import { OPAQUE_ID_RE, POLICY_ID, REQUEST_ID_RE } from '@sentinel/contracts';
 
 type Schema = Record<string, unknown>;
 
@@ -28,10 +28,10 @@ const strict = (properties: Record<string, Schema>, required: string[] = Object.
 
 export const MINT_PATTERN = '^[1-9A-HJ-NP-Za-km-z]{32,44}$';
 export const USD_NOTIONAL_PATTERN = '^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,6})?$';
-export const REQUEST_ID_PATTERN = '^[A-Za-z0-9_-]{8,80}$';
-/** Opaque SENTINEL ids (assessmentId, watchId). Deliberately lenient: the service is the authority (unknown => NOT_FOUND). */
-export const ID_PATTERN = '^[A-Za-z0-9_-]{8,128}$';
-export const ID_RE = new RegExp(ID_PATTERN);
+export const REQUEST_ID_PATTERN = REQUEST_ID_RE.source;
+/** Opaque SENTINEL ids (assessmentId, watchId): the contracts format `<2-4 lowercase>_<16-64 base64url>`. The service stays the authority (unknown => NOT_FOUND). */
+export const ID_PATTERN = OPAQUE_ID_RE.source;
+export const ID_RE = OPAQUE_ID_RE;
 
 const intentProperties: Record<string, Schema> = {
   chain: { type: 'string', enum: ['solana'], description: 'Always "solana" (Solana mainnet).' },

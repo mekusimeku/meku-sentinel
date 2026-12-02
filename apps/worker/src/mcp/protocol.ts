@@ -71,8 +71,15 @@ export function eraFeatures(era: Era): { structured: boolean; toolTitle: boolean
 export const LIMITS = {
   /** tools/call `arguments`, measured as UTF-8 bytes of their JSON serialization. */
   maxArgumentBytes: 8 * 1024,
+  /** tools/call `arguments` nesting depth (objects/arrays) and value count, checked iteratively before serialization. */
+  maxArgumentDepth: 32,
+  maxArgumentNodes: 2048,
   /** 2025-03-26 JSON-RPC batch size. */
   maxBatchItems: 8,
+  /** tools/call requests executed per 2025-03-26 batch (each can take seconds and consumes provider budget). */
+  maxBatchToolCalls: 2,
+  /** Total time budget of one batch: no further tools/call is started once it is spent (the rest are answered -32600). */
+  batchTimeBudgetMs: 15_000,
   /** Longest JSON-RPC string id echoed back. */
   maxStringIdLength: 256,
   /** tools/list + server/discover freshness hint (2026-07-28 CacheableResult). The tool set is static per deployment. */

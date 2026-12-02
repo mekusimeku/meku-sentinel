@@ -2,6 +2,9 @@
  * TEST DOUBLE (synthetic, unit/local-integration only): an owner-scoped, in-memory SentinelService used to exercise
  * the MCP transport. It does NOT fetch CoinGecko or Solana, does NOT sign anything (signatures are fixed fake
  * strings), and its decisions follow a trivial synthetic rule. Nothing here represents real market data.
+ * Watch semantics mirror the real SentinelCore (apps/worker/src/core.ts + store.ts toWatchState): a stopped or expired
+ * watch keeps reporting its last currentReceiptId / currentDecision / currentReceiptExpiresAt, expiry is logical (read
+ * time), and getWatch returns the stored signed receipt whatever its status (revoked included).
  */
 import {
   ApiError,
@@ -125,6 +128,11 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
     return a;
   }
 
+  /** Logical expiry at read time, as store.ts toWatchState does: an ACTIVE watch past expiresAt reads as EXPIRED. */
+  function view(w: WatchState): WatchState {
+    return w.lifecycle === 'ACTIVE' && nowMs() >= Date.parse(w.expiresAt) ? { ...w, lifecycle: 'EXPIRED', nextCheckAt: null } : w;
+  }
+
   const svc: FakeService = {
     calls,
     receipts,
@@ -163,7 +171,7 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
       if (ke.length) throw new ApiError('INVALID_REQUEST', ke.join('; '));
       const v = validateIntent(body.intent);
       if (!v.ok) throw new ApiError('INVALID_REQUEST', v.errors.join('; '));
-      const active = [...watches.values()].filter((x) => x.owner === p.sessionId && x.w.lifecycle === 'ACTIVE').length;
+      const active = [...watches.values()].filter((x) => x.owner === p.sessionId && view(x.w).lifecycle === 'ACTIVE').length;
       if (active >= 2) throw new ApiError('QUOTA_EXCEEDED', 'at most 2 active watches per session', 60);
       const watchId = `wch_${pad(seq + 1)}`;
       const n = normalizeIntent(v.value);
@@ -187,8 +195,10 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
       maybeFail();
       const r = watches.get(watchId);
       if (!r || r.owner !== p.sessionId) throw new ApiError('NOT_FOUND', 'watch not found');
-      const cur = r.w.currentReceiptId ? receipts.get(r.w.currentReceiptId) : undefined;
-      return { watch: r.w, currentReceipt: cur && cur.state === 'CURRENT' ? cur.receipt : null, events: r.events.slice(-25) };
+      const w = view(r.w);
+      const cur = w.currentReceiptId ? receipts.get(w.currentReceiptId) : undefined;
+      // Like the real service: the stored receipt is returned even when it is revoked (the watch was stopped).
+      return { watch: w, currentReceipt: cur ? cur.receipt : null, events: r.events.slice(-25) };
     },
     async stopWatch(p, watchId) {
       calls.push(`stopWatch:${p.sessionId}`);
@@ -205,12 +215,13 @@ export function createFakeService(nowMs: () => number = () => Date.parse('2026-1
             s.revokedReason = 'WATCH_STOPPED';
           }
         }
-        const seqN = r.w.lastEventSeq;
-        r.events.push({ seq: seqN + 1, watchId, type: 'RECEIPT_REVOKED', at: iso(now), revision: r.w.revision, data: { receiptId: rid } });
-        r.events.push({ seq: seqN + 2, watchId, type: 'WATCH_STOPPED', at: iso(now), revision: r.w.revision, data: {} });
-        r.w = { ...r.w, lifecycle: 'STOPPED', currentReceiptId: null, currentDecision: null, currentReceiptExpiresAt: null, nextCheckAt: null, lastEventSeq: seqN + 2 };
+        let seqN = r.w.lastEventSeq;
+        if (rid) r.events.push({ seq: ++seqN, watchId, type: 'RECEIPT_REVOKED', at: iso(now), revision: r.w.revision, data: { receiptId: rid, reason: 'WATCH_STOPPED' } });
+        r.events.push({ seq: ++seqN, watchId, type: 'WATCH_STOPPED', at: iso(now), revision: r.w.revision, data: { at: iso(now) } });
+        // The real service keeps the last receipt id/decision/expiry on a stopped watch (only nextCheckAt is cleared).
+        r.w = { ...r.w, lifecycle: 'STOPPED', nextCheckAt: null, lastEventSeq: seqN };
       }
-      return { watch: r.w };
+      return { watch: view(r.w) };
     },
     async receiptStatus(receiptId) {
       const s = receipts.get(receiptId);
