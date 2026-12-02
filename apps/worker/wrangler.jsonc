@@ -1,0 +1,23 @@
+// Local development / tests (wrangler dev, vitest). Production deploys use the same settings via scripts/build.mjs -> dist/deploy/manifest.json.
+{
+  "name": "meku-sentinel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": [],
+  "durable_objects": { "bindings": [{ "name": "SENTINEL_CORE", "class_name": "SentinelCore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SentinelCore"] }],
+  "vars": {
+    "SENTINEL_PUBLIC_ORIGIN": "https://meku-sentinel.mekusi-team.workers.dev",
+    "SENTINEL_AUDIENCE": "sentinel-consumer-v1",
+    "SENTINEL_LIVE_ENABLED": "false",
+    "SENTINEL_ACCESS_ENDS_AT": "2026-12-31T23:59:59Z",
+    "COINGECKO_REST_DAILY_CAP": "5000",
+    "COINGECKO_REST_RPM_CAP": "60",
+    "SOLANA_RPC_RPM_CAP": "120",
+    "SENTINEL_MAX_WATCHES": "10",
+    "AI_PROVIDER_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "AI_DAILY_CALL_CAP": "300",
+    "BUILD_SHA": "0000000"
+  },
+  "observability": { "enabled": true }
+}

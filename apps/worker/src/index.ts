@@ -1,0 +1,171 @@
+import { ApiError, sha256Hex, type Environment } from '@sentinel/contracts';
+import { SentinelCore, type RpcResult } from './core';
+import type { Env } from './env';
+import { DEFAULT_ORIGIN } from './env';
+import { errorResponse, fromRpcError, json, newRequestId, readJson, withHeaders } from './http';
+import { bearer } from './sessions';
+import { DEMO_MINTS } from './demo';
+import { UI_ASSETS } from './ui-assets';
+import { createMcpHttpHandler } from './mcp/handler';
+import type { Principal, SentinelService } from './service';
+
+export { SentinelCore };
+
+type CoreStub = DurableObjectStub<SentinelCore>;
+
+function core(env: Env, environment: Environment): CoreStub {
+  return env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName(environment === 'live' ? 'sentinel-live-v1' : 'sentinel-replay-v1')) as unknown as CoreStub;
+}
+
+async function unwrap<T>(p: Promise<RpcResult<T>>): Promise<T> {
+  const r = (await p) as RpcResult<T>;
+  if (!r.ok) throw fromRpcError(r.error);
+  return r.value;
+}
+
+async function ipHash(req: Request): Promise<string> {
+  const ip = req.headers.get('cf-connecting-ip') ?? 'unknown';
+  const day = new Date().toISOString().slice(0, 10);
+  return (await sha256Hex(`sentinel-ip:${day}:${ip}`)).slice(0, 32);
+}
+
+async function authenticate(env: Env, req: Request): Promise<Principal | null> {
+  return unwrap(core(env, 'live').authenticate('live', bearer(req)));
+}
+
+async function requireAuth(env: Env, req: Request): Promise<Principal> {
+  const p = await authenticate(env, req);
+  if (!p) throw new ApiError('UNAUTHORIZED', 'missing, invalid or expired session token (POST /api/v1/sessions)');
+  return p;
+}
+
+function service(env: Env): SentinelService {
+  const live = core(env, 'live');
+  return {
+    assess: (p, intent) => unwrap(live.assess('live', p, intent)),
+    getAssessment: (p, id) => unwrap(live.getAssessment('live', p, id)),
+    startWatch: (p, body) => unwrap(live.startWatch('live', p, body)),
+    getWatch: (p, id) => unwrap(live.getWatch('live', p, id)),
+    stopWatch: (p, id) => unwrap(live.stopWatch('live', p, id)),
+    receiptStatus: (id) => unwrap(live.receiptStatus('live', id)),
+    keyset: () => unwrap(live.keyset('live')),
+    verifierInfo: () => unwrap(live.verifierInfo('live')),
+  };
+}
+
+function originOf(env: Env): string {
+  return env.SENTINEL_PUBLIC_ORIGIN && /^https:\/\/[a-z0-9.-]+$/.test(env.SENTINEL_PUBLIC_ORIGIN) ? env.SENTINEL_PUBLIC_ORIGIN : DEFAULT_ORIGIN;
+}
+
+/** Reject cross-site mutation (CSRF/DNS-rebinding defense): Origin, when present, must be our own. */
+function checkOrigin(env: Env, req: Request): void {
+  const o = req.headers.get('origin');
+  if (o && o !== originOf(env) && o !== new URL(req.url).origin) throw new ApiError('FORBIDDEN', 'cross-origin request refused');
+}
+
+function staticAsset(path: string): Response | null {
+  const key = path === '/' || path === '/index.html' ? 'index.html' : path.slice(1);
+  const a = UI_ASSETS[key];
+  if (!a) return null;
+  return new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': key === 'index.html' ? 'no-cache' : 'public, max-age=300' } });
+}
+
+const ID = '([A-Za-z0-9_-]{8,48})';
+const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray, requestId: string) => Promise<Response>]> = [
+  ['GET', /^\/api\/v1\/health$/, async (env) => json(await unwrap(core(env, 'live').health('live')))],
+  ['GET', /^\/api\/v1\/ready$/, async (env) => {
+    const h = await unwrap(core(env, 'live').health('live'));
+    return json({ ready: true, status: h.status }, 200);
+  }],
+  ['GET', /^\/api\/v1\/stream\/status$/, async (env) => json({ stream: await unwrap(core(env, 'live').streamStatus('live')) })],
+  ['GET', /^\/api\/v1\/policies\/demo-conservative-v1$/, async () => {
+    const { DEMO_CONSERVATIVE_V1 } = await import('@sentinel/policy');
+    const { currentPolicyHash } = await import('./engine');
+    return json({ config: DEMO_CONSERVATIVE_V1, hash: await currentPolicyHash() });
+  }],
+  ['GET', /^\/api\/v1\/demo\/mints$/, async () => json({ mints: DEMO_MINTS })],
+  ['POST', /^\/api\/v1\/sessions$/, async (env, req) => {
+    checkOrigin(env, req);
+    if (req.headers.get('content-length') && req.headers.get('content-length') !== '0') await readJson(req, 64);
+    return json(await unwrap(core(env, 'live').sessionCreate('live', await ipHash(req))), 201);
+  }],
+  ['POST', /^\/api\/v1\/assessments$/, async (env, req) => {
+    checkOrigin(env, req);
+    const p = await requireAuth(env, req);
+    const body = await readJson(req);
+    const r = await service(env).assess(p, body);
+    return json({ assessment: r.assessment }, r.status, r.status === 200 ? { 'idempotent-replay': 'true' } : {});
+  }],
+  ['GET', new RegExp(`^/api/v1/assessments/${ID}$`), async (env, req, m) => json(await service(env).getAssessment(await requireAuth(env, req), m[1]!))],
+  ['POST', /^\/api\/v1\/watches$/, async (env, req) => {
+    checkOrigin(env, req);
+    const p = await requireAuth(env, req);
+    return json(await service(env).startWatch(p, await readJson(req)), 201);
+  }],
+  ['GET', new RegExp(`^/api/v1/watches/${ID}$`), async (env, req, m) => json(await service(env).getWatch(await requireAuth(env, req), m[1]!))],
+  ['DELETE', new RegExp(`^/api/v1/watches/${ID}$`), async (env, req, m) => { checkOrigin(env, req); return json(await service(env).stopWatch(await requireAuth(env, req), m[1]!)); }],
+  ['GET', new RegExp(`^/api/v1/(?:replay/)?watches/${ID}/events$`), async (env, req, m, requestId) => {
+    const p = await requireAuth(env, req);
+    const environment: Environment = new URL(req.url).pathname.startsWith('/api/v1/replay/') ? 'replay' : 'live';
+    const fwd = new Request(req.url, { method: 'GET', headers: { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-request-id': requestId, 'last-event-id': req.headers.get('last-event-id') ?? '' } });
+    void m;
+    return core(env, environment).fetch(fwd);
+  }],
+  ['GET', new RegExp(`^/api/v1/receipts/${ID}/status$`), async (env, _req, m) => json(await service(env).receiptStatus(m[1]!))],
+  ['GET', /^\/\.well-known\/sentinel-keys\.json$/, async (env) => json(await unwrap(core(env, 'live').keyset('live')), 200, { 'cache-control': 'public, max-age=60' })],
+  ['GET', /^\/\.well-known\/sentinel-verifier\.json$/, async (env) => json(await unwrap(core(env, 'live').verifierInfo('live')))],
+  // replay / challenge lab (separate DO instance, storage and key namespace)
+  ['GET', /^\/replay\/\.well-known\/sentinel-keys\.json$/, async (env) => json(await unwrap(core(env, 'replay').keyset('replay')), 200, { 'cache-control': 'public, max-age=60' })],
+  ['POST', /^\/api\/v1\/replay\/watches$/, async (env, req) => { checkOrigin(env, req); const p = await requireAuth(env, req); return json(await unwrap(core(env, 'replay').replayStart('replay', p, await readJson(req))), 201); }],
+  ['POST', new RegExp(`^/api/v1/replay/watches/${ID}/inject$`), async (env, req, m) => { checkOrigin(env, req); const p = await requireAuth(env, req); return json(await unwrap(core(env, 'replay').replayInject('replay', p, m[1]!, await readJson(req)))); }],
+  ['GET', new RegExp(`^/api/v1/replay/watches/${ID}$`), async (env, req, m) => json(await unwrap(core(env, 'replay').getWatch('replay', await requireAuth(env, req), m[1]!)))],
+  ['DELETE', new RegExp(`^/api/v1/replay/watches/${ID}$`), async (env, req, m) => { checkOrigin(env, req); return json(await unwrap(core(env, 'replay').stopWatch('replay', await requireAuth(env, req), m[1]!))); }],
+  ['GET', new RegExp(`^/api/v1/replay/receipts/${ID}/status$`), async (env, _req, m) => json(await unwrap(core(env, 'replay').receiptStatus('replay', m[1]!)))],
+  // admin (secret bearer; disabled when the secret is unset)
+  ['POST', /^\/api\/v1\/admin\/kill-switch$/, async (env, req) => {
+    const t = env.SENTINEL_ADMIN_TOKEN;
+    const given = bearer(req) ?? '';
+    const { timingSafeEqual } = await import('@sentinel/contracts');
+    if (!t || t.length < 24 || !timingSafeEqual(given, t)) throw new ApiError('FORBIDDEN', 'admin not permitted');
+    const body = await readJson(req, 64);
+    if (typeof body !== 'object' || body === null || typeof (body as { enabled?: unknown }).enabled !== 'boolean' || Object.keys(body).length !== 1) throw new ApiError('INVALID_REQUEST', 'body must be {"enabled": boolean}');
+    const enabled = (body as { enabled: boolean }).enabled;
+    const live = await unwrap(core(env, 'live').adminKillSwitch('live', enabled));
+    return json({ live });
+  }],
+];
+
+let mcpHandler: ((req: Request) => Promise<Response>) | null = null;
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const requestId = newRequestId();
+    const url = new URL(req.url);
+    void ctx;
+    try {
+      if (url.pathname === '/mcp') {
+        mcpHandler ??= createMcpHttpHandler(service(env), (r) => authenticate(env, r), {
+          serverName: 'meku-sentinel', serverVersion: env.BUILD_SHA ?? 'dev', allowedOrigins: [originOf(env)], maxBodyBytes: 16_384,
+        });
+        return withHeaders(await mcpHandler(req), requestId);
+      }
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const a = staticAsset(url.pathname);
+        if (a) return withHeaders(a, requestId);
+      }
+      let pathMatched = false;
+      for (const [method, re, handler] of routes) {
+        const m = re.exec(url.pathname);
+        if (!m) continue;
+        pathMatched = true;
+        if (method !== req.method) continue;
+        const resp = await handler(env, req, m, requestId);
+        return withHeaders(resp, requestId);
+      }
+      if (pathMatched) throw new ApiError('METHOD_NOT_ALLOWED', 'method not allowed');
+      throw new ApiError('NOT_FOUND', 'not found');
+    } catch (e) {
+      return withHeaders(errorResponse(e, requestId), requestId);
+    }
+  },
+} satisfies ExportedHandler<Env>;
