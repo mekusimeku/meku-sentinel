@@ -324,6 +324,8 @@ describe('tools/call', () => {
       { intent: intent({ side: 'SELL' }) },
       { intent: intent({ extra: 1 }) },
       { intent: intent(), extra: true },
+      JSON.parse(`{"intent": ${JSON.stringify(intent())}, "__proto__": {"admin": true}}`),
+      { intent: JSON.parse(`{"__proto__": {"x": 1}, ${JSON.stringify(intent()).slice(1)}`) },
     ];
     for (const args of cases) {
       const r = await post(handler, call('sentinel_assess', args), alice);
