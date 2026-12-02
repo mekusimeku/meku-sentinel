@@ -82,7 +82,7 @@ export async function generateSigningKey(environment: Environment, nowMs: number
  */
 export async function importSigningKey(privateJwk: JsonWebKey, kid: string, environment: Environment, createdAt: string): Promise<SigningKey> {
   assertEnvironment(environment);
-  if (!isKidFor(kid, environment)) throw new TypeError(`kid must be ${environment}- followed by 4..64 URL-safe characters`);
+  if (!isKidFor(kid, environment)) throw new TypeError(`kid must be ${environment}-YYYYMMDD- followed by 8 base64url characters`);
   if (parseRfc3339(createdAt) === null) throw new TypeError('createdAt must be RFC3339');
   const j = privateJwk as Record<string, unknown>;
   if (typeof j !== 'object' || j === null || j.kty !== 'OKP' || j.crv !== 'Ed25519') throw new TypeError('private JWK must be an OKP Ed25519 key');

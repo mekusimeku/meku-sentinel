@@ -69,10 +69,10 @@ and aborts on timeout. The request is built per model family (`buildWorkersAiInp
 | Family | Models | `response_format` | Extras |
 | --- | --- | --- | --- |
 | legacy JSON mode | `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/mistralai/mistral-small-3.1-24b-instruct`, unknown models | `{ type: 'json_schema', json_schema: <JSON Schema> }` | none |
-| chat-completions style | `@cf/openai/gpt-oss-20b` (default), `@cf/openai/gpt-oss-120b`, `@cf/qwen/qwen3.8-27b` | `{ type: 'json_schema', json_schema: { name: 'sentinel_output', schema, strict: true } }` | gpt-oss: `reasoning_effort: 'low'`, +1200 max_tokens allowance for hidden reasoning; qwen3.8: `chat_template_kwargs.enable_thinking: false` |
+| chat-completions style | `@cf/openai/gpt-oss-20b` (default), `@cf/openai/gpt-oss-120b`, `@cf/qwen/qwen3.8-27b` | `{ type: 'json_schema', json_schema: { name: 'sentinel_output', schema, strict: true } }` | gpt-oss: `reasoning_effort: 'low'`, a max_tokens allowance for hidden reasoning (+350 for 20b, +600 for 120b); qwen3.8: `chat_template_kwargs.enable_thinking: false` |
 
-All requests: `messages: [{role:'system'}, {role:'user'}]`, `temperature: 0`, `max_tokens` (PLAN 700, EXPLAIN 700,
-plus the reasoning allowance). The family split comes from `@cloudflare/workers-types` 5.20261201.1 (legacy
+All requests: `messages: [{role:'system'}, {role:'user'}]`, `temperature: 0`, `max_tokens` (PLAN 450, EXPLAIN 450,
+plus the reasoning allowance: 800 in total for the default gpt-oss-20b). The family split comes from `@cloudflare/workers-types` 5.20261201.1 (legacy
 models type `json_schema` as the raw schema; chat-style models type it as `{ name, schema, strict }`) and the
 Workers AI JSON Mode docs; both were exercised live (below).
 
@@ -94,8 +94,9 @@ The normalizer accepts, in order: `response` (string, or object which is re-seri
 is refused (`ASYNC_UNSUPPORTED`). Empty output -> `EMPTY_OUTPUT`; text over 32,000 chars -> `TOO_LARGE`.
 Token counts come from `prompt_tokens/completion_tokens` or `input_tokens/output_tokens`; anything that is not
 a non-negative safe integer becomes `null`. Raw provider error text is never kept (fixed codes only).
-Not yet observed: the shape returned by the in-Worker binding (`env.AI.run`) for these models; the normalizer
-accepts both the REST shapes above and the legacy `{ response, usage }` binding shape (unit-tested).
+In-Worker binding calls (`env.AI.run`) for gpt-oss-20b complete and normalize on hosted (ledger G16-20b, G16-fixed, G36-ui-full).
+The raw binding response is deliberately not logged. The normalizer accepts the REST shapes above and the legacy `{ response, usage }`
+shape (unit-tested).
 
 ## Live check (2026-12-02)
 
@@ -227,21 +228,22 @@ deadline rather than their caps.
   interactive assessments: the worker passes no provider for background watch re-checks, so re-checks never
   spend it (their trace says `DISABLED`). Usage is visible in `GET /api/v1/health` (`budget.aiDailyUnitsUsed` /
   `budget.aiDailyUnitsCap`).
-- **Requests per assessment**: typically 2 (PLAN, EXPLAIN); at most 5 (two PLAN rounds, each with one repair
-  attempt, plus EXPLAIN; round two is usually skipped under the 20 s deadline). 50 requests/day therefore cover
-  roughly 10 to 25 AI-assisted assessments per day for the whole deployment. After that, every assessment that
+- **Requests per assessment**: 1 (EXPLAIN only, when no optional tool can run, which is the state without the CoinGecko key) or
+  typically 2 (PLAN and EXPLAIN). The theoretical maximum is 12: two PLAN rounds and one EXPLAIN, each with one repair attempt, and
+  every request possibly hedged once. In practice the 20 s + 5 s deadlines allow far fewer. Every request, hedges included, counts
+  against the cap. 50 requests a day therefore cover roughly 20 to 50 assessments with the default model, for the whole deployment. After that, every assessment that
   day shows `BUDGET_EXHAUSTED` (judges may see this if the demo is used heavily).
 - **Neurons** (gpt-oss-20b, fitted ~0.0182 per input token and ~0.0272 per output token from the measurements
   above). Prompt bounds: PLAN user JSON <= 12,000 characters (+ 2,150 system prompt + ~720 schema = ~14,900),
-  EXPLAIN user JSON <= 10,000 characters (+ ~1,400 system prompt + up to ~3,100 schema); output <= 1,900 tokens
-  (700 + 1,200 reasoning allowance).
+  EXPLAIN user JSON <= 10,000 characters (+ ~1,400 system prompt + up to ~3,100 schema); output <= 800 tokens
+  (450 + 350 reasoning allowance).
   - Measured typical: 22-39 Neurons per request -> ~1,100-2,000 Neurons/day at the cap of 50.
-  - Worst case at the measured ~3.6 characters per token (~4,100 input tokens, schema counted): ~121-127 Neurons
-    per request -> ~6,100-6,400 Neurons/day at the cap of 50.
+  - Worst case at the measured ~3.6 characters per token (~4,100 input tokens, schema counted, 800 output tokens): ~97 Neurons
+    per request -> ~4,850 Neurons/day at the cap of 50.
   - Pessimistic worst case at 2 characters per token (a prompt dominated by base58 addresses; schema and system
-    prompt counted): ~7,450 input tokens -> ~187 Neurons per request -> ~9,350 Neurons/day at the cap of 50 and at most
-    9,911 at the clamp of 53, both under the docs-stated 10,000 per day free allocation. The lead lowered the cap from 60 to 50
-    for this reason (2026-12-02).
+    prompt counted): ~7,450 input tokens and 800 output tokens -> ~157 Neurons per request -> ~7,850 Neurons/day at the cap of
+    50 and at most ~8,300 at the clamp of 53, both under the docs-stated 10,000 per day free allocation. The cap was lowered from 60
+    to 50 on 2026-12-02, before the output caps were reduced, when the pessimistic case was ~187 Neurons per request.
 - Free allocation: the Workers AI pricing docs (searched 2026-12-02) state **10,000 Neurons per day** on Free and
   Paid plans. This was **not read from the account API**, so it is **UNVERIFIED** for this account.
 

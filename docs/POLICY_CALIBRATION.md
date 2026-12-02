@@ -50,7 +50,7 @@ which has 30 tests.
 | L | Coverage counted supply and top accounts even when the mint could not be decoded. | They count only when they were cross-checked against a decoded mint (`state = MINT`). |
 
 The configuration is unchanged, so the policy hash stays `aab0d56b…8bc3`. The policy hash identifies the configuration, and the
-kernel code is identified by the deployed git SHA, which `/api/health` and the verifier info report. The synthetic fixtures were
+kernel code is identified by the deployed git SHA, which `GET /api/v1/health` (`buildSha`) and the MCP `serverInfo.version` report. The synthetic fixtures were
 corrected to be physically consistent: a trade is never observed after the response that reported it was fetched. The policy
 matrix (600), numeric (50) and provider-fault (50) suites still pass unchanged with the corrected fixtures.
 

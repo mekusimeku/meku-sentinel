@@ -4,6 +4,56 @@ Statuses: PASS / FAIL / BLOCKED / NOT_RUN. Environments: unit, fixture, integrat
 build container), hosted (deployed Worker, external check), device. A matrix case is only counted when it executed through the
 actual implementation. Raw sponsor responses are never stored in this repo.
 
+
+## Acceptance gate status (G01–G40)
+Status at integration `ed61a2b`, deployed `7039975`. It is updated at every release-relevant change. PARTIAL means part of the gate has
+evidence and the named remainder does not. BLOCKED means waiting on a founder action. NOT_RUN means no evidence yet.
+
+| Gate | Status | Evidence / what is missing |
+|---|---|---|
+| G01 | PASS | standalone repository, new work from 2026-12-02; scope and secret review in the release review at 38f9727 (security and claims dimensions) |
+| G02 | PASS | G02 row; docs/RULES_DELTA.md |
+| G03 | PARTIAL | the key worked in the original container session (G03, G03b, 12:08Z). **BLOCKED** in the current environment and on the Worker (G03-env: 401; health `coingeckoRest: DISABLED`) |
+| G04 | BLOCKED | only the network id was confirmed live (G04a); market lookup needs the key |
+| G05 | PASS | G05 (container, 0054bb2), G05-hosted (c608177); public-RPC refusals on hosted are recorded (G05-rpc-refusals) |
+| G06 | BLOCKED | two live mints including a long-tail one need market data (key); chain-only runs on JUP, PYUSD and BONK are recorded |
+| G07 | PASS | policy (600) and numeric (50) matrices; metrics reproduced deterministically from evidence |
+| G08 | PASS | numeric matrix, boundary and hostile tests (packages/policy/test) |
+| G09 | PASS | policy and provider-fault matrices; G09-live (PYUSD BLOCK precedence) |
+| G10 | BLOCKED | WebSocket implemented and tested against fakes; a live connection needs the key |
+| G11 | PARTIAL | degraded/reconnect tested against fakes (apps/worker/test/stream.test.ts); live disconnect evidence BLOCKED on the key |
+| G12 | PASS | G12-hosted and G12-expiry (c608177 → e67aabb); re-run at the release commit pending |
+| G13 | PASS | G13-hosted (c608177); re-run at the release commit pending |
+| G14 | PASS | G-replay-hosted (fd42751) |
+| G15 | PARTIAL | revision CAS and supersede are tested (worker and receipt tests); the `watch_race` matrix family is being added (release-review CLAIMS-1) |
+| G16 | PARTIAL | real model calls with explanation, model, status and timing PASS (G16-20b, G16-fixed); **tool results BLOCKED** on the key |
+| G17 | PASS | agent matrix and prose/injection tests (packages/agent/test) |
+| G18 | PASS | G18/G20-hosted (CLI), G36-ui-full (in-browser verifier) |
+| G19 | PASS | receipt-mutation matrix (50) and client tests |
+| G20 | PASS | environment matrix (50), G18/G20-hosted |
+| G21 | PASS | worker integration tests; hosted error-envelope probes in the release review (hosted dimension) |
+| G22 | PASS | G22-hosted (e67aabb); re-run at the release commit pending |
+| G23 | PARTIAL | auth, quotas and owner scoping hold (release review); quota-bypass findings SECURITY-1/2/3 are being fixed |
+| G24 | PASS | provider-fault matrix (50); circuit and budget tests |
+| G25 | PARTIAL | G25-persist; the `budget` matrix family is being added |
+| G26 | PARTIAL | tree, history, dist and deployed-asset scans clean (release review, 38f9727); final scan at the release commit pending; public repo not created |
+| G27 | PASS | injection, XSS and SSRF tested (agent, web and evidence tests; release-review security probes). Dependency audit (AUDIT-1): production 0 known vulnerabilities; dev-only test tooling has 2 high and 4 moderate advisories, none shipped |
+| G28 | PASS | environment matrix; G-replay-hosted; release-review isolation probes |
+| G29 | PASS | Playwright at desktop and mobile widths (a11y, overflow, focus and contrast tests); hosted UI at 1280 and 360 px (release review) |
+| G30 | NOT_RUN | no iPhone hardware test; browser emulation only |
+| G31 | PARTIAL | attribution shown with market evidence and in the footer; data-retention documentation is being added (release-review CLAIMS-10) |
+| G32 | PARTIAL | public demo with guest sessions and no wallet works; real market data BLOCKED on the key |
+| G33 | PARTIAL | documented commands and `.env.example`; CI on the same SHA BLOCKED (no GitHub repository yet) |
+| G34 | PARTIAL | 850 of 1,000 matrix cases execute (6 of 9 families); `watch_race`, `authorization` and `budget` (150) are being added |
+| G35 | PARTIAL | lane reviews (6 lanes, 2 rounds for web) and the release review are done; release-review fixes are being retested |
+| G36 | PARTIAL | G36-ui-full at 7039975 (exact SHA, UI, assessment, in-browser verification, health); monitor and MCP evidence is from older commits and pending re-run |
+| G37 | BLOCKED | no public repository yet; RUNBOOK covers deploy and rollback |
+| G38 | PASS | no trading, wallet or signing code (package hygiene tests); `ALLOW` wording is not advice |
+| G39 | NOT_RUN | video and screenshots are founder steps (docs/VIDEO_SCRIPT.md); screenshots wait for live market data |
+| G40 | NOT_RUN | founder submits (docs/SUBMISSION.md) |
+
+## Evidence rows
+
 | ID | UTC | SHA | Environment | Command / procedure | Expected | Actual | Status | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | G03 | 2026-12-02T12:08:21Z | pre-repo | live | `curl -H "x-cg-pro-api-key: <proxy-injected>" https://pro-api.coingecko.com/api/v3/ping` | 200 | 200 `{"gecko_says":"(V3) To the Moon!"}` | PASS | key injected by the session proxy; value never seen |
@@ -27,9 +77,9 @@ actual implementation. Raw sponsor responses are never stored in this repo.
 | G25-persist | 2026-12-02T13:33Z | cfbda73 | hosted | redeploy then assess | persisted circuit survives deploy | RPC circuit opened by previous version still enforced after redeploy (CIRCUIT_OPEN, 0 calls) | PASS | |
 | G05-hosted | 2026-12-02T13:48:57Z | c608177 | hosted (Cloudflare egress) | POST /api/v1/assessments JUP, PYUSD | mainnet genesis, mint decode, supply cross-check from the hosted runtime | genesis OK (PublicNode); JUP SPL mint slot 476591030; PYUSD Token-2022 slot 476591113; supply cross-check via RPC jsonParsed parser (getTokenSupply refused 403/429 on public endpoints); largest accounts refused (429/403) | PASS (chain) | |
 | C5-hosted | 2026-12-02T13:49:13Z | c608177 | hosted | PYUSD assessment | capability model live | PERMANENT_DELEGATE active → BLOCK (no CoinGecko issuer context available: key not yet set); TRANSFER_HOOK/TRANSFER_FEE reported inactive; confidential extensions REVIEW; INFO ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION | PASS | |
-| G16-hosted | 2026-12-02T13:44Z/13:48:57Z | ac1e36b/c608177 | hosted (Workers AI binding) | interactive assessment | real model call: plan, tool selection, validated explanation, model/status/timing | gpt-oss-120b PLAN ok 6.9–7.4 s, EXPLAIN ok 5.1–7.4 s; planner chose cg_token_info_crosscheck → refused by server budget gate (OVER_BUDGET, CoinGecko key absent); 6 MODEL sentences digit-free with valid evidence ids | PASS (tool results pending CoinGecko key) | |
-| PERF-1 | 2026-12-02T13:48–13:49Z | c608177 | hosted | 2 interactive assessments | p95 ≤ 20 s | 17.4 s, 15.6 s (AI ~12–14 s of it) | PASS (n=2, indicative) | |
-| G13-hosted | 2026-12-02T13:50:16Z | c608177 | hosted (external) | GET /api/v1/receipts/rcpt_gKA8…/status 49 s after issue | EXPIRED without any scheduler tick | state EXPIRED (expiresAt 13:49:27.238Z, checkedAt 13:50:16.882Z) | PASS | |
+| G16-hosted | 2026-12-02T13:44Z/13:48:57Z | ac1e36b/c608177 | hosted (Workers AI binding) | interactive assessment | real model call: plan, tool selection, validated explanation, model/status/timing | gpt-oss-120b PLAN ok 6.9–7.4 s, EXPLAIN ok 5.1–7.4 s; planner chose cg_token_info_crosscheck → refused by server budget gate (OVER_BUDGET, CoinGecko key absent); 6 MODEL sentences digit-free with valid evidence ids | PARTIAL: model call, plan and explanation PASS; tool results BLOCKED (CoinGecko key absent) | |
+| PERF-1 | 2026-12-02T13:48–13:49Z | c608177 | hosted | 2 interactive assessments | p95 ≤ 20 s | 17.4 s, 15.6 s (AI ~12–14 s of it). Exceedances in the same period: the MCP transcript at e67aabb recorded 21.3 s for `sentinel_assess` and `sentinel_watch_start` (gpt-oss-120b, since replaced) | MEASUREMENT only (n=2): p95 not established; the 10-attempt sample (`scripts/perf-sample.mjs`) is pending the CoinGecko key | |
+| G13-hosted | 2026-12-02T13:50:16Z | c608177 | hosted (external) | GET /api/v1/receipts/rcpt_gKA8…/status 49.6 s after expiry (~80 s after issue; the full receipt id was not recorded) | EXPIRED without any scheduler tick | state EXPIRED (expiresAt 13:49:27.238Z, checkedAt 13:50:16.882Z) | PASS (re-run at the release commit pending) | |
 | G12-hosted | 2026-12-02T13:50:17Z–13:52:22Z | c608177 | hosted | POST /api/v1/watches (JUP, 600 s), then one GET after 2 min, no client connected | autonomous rechecks, ≥2 UTC observations, monotonic revisions, supersede | 5 assessments at 13:50:35/50:57/51:20/51:50/52:20Z, revisions 1→5, RECEIPT_SUPERSEDED for each older receipt | PASS | events seq 1–15 |
 | G22-hosted | 2026-12-02T14:01:32Z–14:02:26Z | e67aabb | hosted (external, official client) | `node scripts/mcp-client-transcript.mjs` with `@modelcontextprotocol/client@2.4.0`, legacy era (negotiated 2025-11-25) and auto/modern era (negotiated 2026-07-28) | initialize, tools/list, assess, receipt verify, watch start/status/stop, verify after stop refused | both eras `ok: true`. After stop, verification refuses with STATUS_NOT_CURRENT | PASS | docs/evidence/mcp-hosted-2026-12-02T1401Z-legacy.json, …1402Z-modern.json |
 | G12-expiry | 2026-12-02T13:50:17Z–14:00:43Z | c608177 → e67aabb (3 redeploys during the watch) | hosted | the same 600 s JUP watch (wch_fbRs…), no client connected, read at 14:00:42Z | autonomous rechecks survive deploys; at expiry the current receipt is revoked | 20 rechecks, revisions 1→20, every older receipt SUPERSEDED. At 14:00:17.658Z: RECEIPT_REVOKED(WATCH_EXPIRED) + WATCH_EXPIRED. Status of rcpt__59-… at 14:00:43Z: `REVOKED`, `revokedReason: WATCH_EXPIRED` | PASS | events seq 1–62 |
@@ -45,3 +95,4 @@ actual implementation. Raw sponsor responses are never stored in this repo.
 | AI-runaway | 2026-12-02T15:44Z–15:50Z | n/a | Cloudflare REST `ai/run`, real captured bodies | identical PLAN/EXPLAIN bodies, repeated | find the cause of the timeouts | Fixture PLAN 3.0–3.9 s (6/6). PYUSD EXPLAIN 2.3–3.4 s (4/4). Real no-pool PLAN: 3.5 s, 3.2 s, then **14.9 s, `finish_reason: length` at 1,900 tokens, no content** (runaway reasoning over unusable pool tools) | PASS (root cause found) | |
 | G16-fixed | 2026-12-02T15:59:53Z–16:00:17Z | 2856890 | hosted (Workers AI binding) | 3 interactive assessments (BONK, PYUSD, JUP) after the fixes (satisfiable tools only, PLAN skipped when none, 800-token cap, repair attempts, 4 s hedge) | AI inside the 20 s target | EXPLAIN ok 2,246 / 3,510 / 2,896 ms; end to end 5.99 / 7.52 / 6.73 s. PLAN skipped with `NO_USABLE_TOOL_NOTE` (no CoinGecko access). 3 budget units, no hedge needed | PASS | chain coverage still limited by public RPC refusals (JUP 0/7 at 16:00:17Z) |
 | G36-ui-full | 2026-12-02T16:19:50Z | 7039975 | hosted (external Chromium via Playwright) | open `#/`, `#/watch`, `#/lab`, `#/developers`; Assess JUP $250 through the UI; Verify receipt in the browser | full UI with SRI-checked lazy chunks; honest decision; in-browser verifier refuses a non-ALLOW | all 4 screens render with no console errors; every static file fetched exactly once (app.js/app.css/index.html `no-cache`); decision REVIEW after 7.4 s, coverage 3/7, AI OK (gpt-oss-20b, PLAN skipped with `NO_USABLE_TOOL_NOTE`); browser consumer REFUSE [NOT_ALLOW] with schema/alg/environment/keyset/issuer checks PASS | PASS | screenshots in the session scratchpad (not committed) |
+| AUDIT-1 | 2026-12-02T17:09Z | ed61a2b | build container | `pnpm audit --prod`; `pnpm audit --json` | no known vulnerabilities in shipped dependencies | `--prod`: "No known vulnerabilities found". Full tree: high `bigint-buffer` and moderate `uuid`/`stream-json` ×3 via `@solana/spl-token` (devDependency used only to cross-check the mint decoder in tests); high `ws` via `miniflare` (test runner). None are in the Worker bundle or the web assets | PASS (documented) | |

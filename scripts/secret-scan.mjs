@@ -20,13 +20,15 @@ const RULES = [
   { id: 'slack-token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g },
   { id: 'solana-secret-key-array', re: /\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g },
   { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
+  // Keyed provider URLs (e.g. a keyed Solana RPC: https://host/?api-key=<uuid>); the documented "…" placeholder never matches.
+  { id: 'keyed-url', re: /https:\/\/[^\s"'<>]+[?&](?:api[-_]?key|apikey|token|key)=[A-Za-z0-9_-]{16,}/gi },
 ];
 const ALLOW_FILES = [/^scripts\/secret-scan\.mjs$/];
 // Documented convention: obvious test placeholders must contain "not-real" (or be the proxy placeholder) to be exempt.
 const PLACEHOLDER = /not-real|proxy-injected/i;
 const fp = (s) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const findings = [];
-const extraLiterals = [process.env.COINGECKO_API_KEY].filter((v) => typeof v === 'string' && v.length >= 12 && v !== 'proxy-injected');
+const extraLiterals = [process.env.COINGECKO_API_KEY, process.env.SOLANA_RPC_URL].filter((v) => typeof v === 'string' && v.length >= 12 && v !== 'proxy-injected');
 
 function scanText(where, text) {
   if (ALLOW_FILES.some((r) => r.test(where.replace(/^[^:]+:/, '')))) return;

@@ -1,6 +1,6 @@
 # STATUS: MEKU SENTINEL (kept current; used to resume work)
 
-Updated 2026-12-02 16:25 UTC by the lead. Development happens on branch `integration`, where every lane plus all review fixes are
+Updated 2026-12-02 17:15 UTC by the lead. Development happens on branch `integration`, where every lane plus all review fixes are
 merged. `main` is merged from `integration` at release.
 
 ## Hosted
@@ -26,8 +26,11 @@ merged. `main` is merged from `integration` at release.
   Playwright 50/50; strict web size budget; secret scan clean.
 
 ## In progress
-- Final release review, workflow wf_b2ffd435-0f3: security, decision-path correctness, claims/licensing, hosted end-to-end.
-  Each dimension is checked by a skeptic. The release candidate is `38f9727`, in worktree /home/user/wt/review.
+- Fixing the release-review findings, in three lanes each followed by an independent verifier:
+  - verification-matrix families `watch_race`, `authorization` and `budget` (150 cases)
+  - hosted operations and security: quotas per IP prefix, budget shares, retention, SSE resume, error envelopes
+  - decision-path correctness: kill switch in flight, WebSocket fusion, revision ordering by evidence time, dormant transfer hook
+- Docs and claims are corrected to the observed state, and every acceptance gate has a status in docs/EVIDENCE_LEDGER.md.
 
 ## Blockers (founder actions; docs/FOUNDER_STEPS.md)
 1. CoinGecko key. As a container network secret it unblocks G03/G04/G06 live market runs. As the Worker secret `COINGECKO_API_KEY`

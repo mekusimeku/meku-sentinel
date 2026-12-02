@@ -52,8 +52,8 @@ export const AI_PROVIDER_ID = 'cloudflare-workers-ai';
  * 2026-12-02 ~14:17-14:20 UTC: PLAN 3.0-3.4 s, EXPLAIN 2.1-3.5 s, 21-39 Neurons per request (gpt-oss-120b measured
  * 10.3 s / 11.9 s at the same time, above the 9 s per-call cap). Fitted rates for 20b: ~0.0182 Neurons per input
  * token and ~0.0272 per output token. Worst case per request at these bounds (prompt <= ~14,900 characters with
- * the system prompt and schema, at most 1,900 output tokens): ~121-127 Neurons at the measured ~3.6 characters
- * per token (~3,800-4,100 input tokens), ~187 Neurons at a pessimistic 2 characters per token (base58-dense).
+ * the system prompt and schema, at most 800 output tokens = 450 + 350 reasoning allowance): ~97 Neurons at the measured
+ * ~3.6 characters per token (~4,100 input tokens), ~157 Neurons at a pessimistic 2 characters per token (base58-dense).
  */
 export const DEFAULT_AI_MODEL = '@cf/openai/gpt-oss-20b';
 
@@ -62,12 +62,13 @@ export const DEFAULT_AI_MODEL = '@cf/openai/gpt-oss-20b';
  * The worker enforces it through its BudgetGate (provider WORKERS_AI, one unit per model request, applied with
  * withAiBudget); this constant is documentation and a default, not the enforcement point. The cap is shared by
  * every user of one deployment, and AI runs only for interactive assessments (background re-checks pass no
- * provider). One AI-assisted assessment uses 2 requests typically (PLAN + EXPLAIN) and at most 5 (two PLAN
- * rounds, each with one repair attempt, plus EXPLAIN), so 50 requests cover roughly 10 to 25 AI-assisted
- * assessments per day; after that the AI status is BUDGET_EXHAUSTED and assessments stay deterministic.
- * Neurons at the cap: ~6,100-6,400 worst case at the measured token ratio and ~9,350 at the pessimistic ratio, both
- * under the docs-stated (unverified) 10,000 per day free allocation; ~1,100-2,000 at the measured typical cost.
- * The worker clamps any configured value to at most 53 (53 x 187 = 9,911).
+ * provider). One assessment uses 1 request (EXPLAIN only, when no optional tool can run) or typically 2 (PLAN +
+ * EXPLAIN); the theoretical maximum is 12 (two PLAN rounds and EXPLAIN, each with one repair attempt, each request
+ * possibly hedged once), far fewer under the deadlines. Every request counts. After the cap the AI status is
+ * BUDGET_EXHAUSTED and assessments stay deterministic.
+ * Neurons at the cap: ~4,850 worst case at the measured token ratio and ~7,850 at the pessimistic ratio, both under
+ * the docs-stated (unverified) 10,000 per day free allocation; ~1,100-2,000 at the measured typical cost.
+ * The worker clamps any configured value to at most 53 (53 x 157 = 8,321).
  */
 export const AI_DAILY_REQUEST_CAP = 50;
 

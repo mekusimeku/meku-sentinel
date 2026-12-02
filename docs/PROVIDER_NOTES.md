@@ -48,7 +48,7 @@ build container's network policy does not allow docs.coingecko.com).
 ## Solana
 - Program ids and Token-2022 extension discriminators are cross-checked in tests against the official `@solana/spl-token` package.
 - Mainnet genesis hash `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d` is required; no devnet fallback.
-- The build container cannot reach Solana RPC; live chain evidence is produced only by the hosted Worker.
+- The build container reached public Solana RPC for the live probes below (12:50Z) and for G05; the hosted Worker produces chain evidence through its own endpoints, where keyless public RPCs often refuse data methods (see the ledger).
 - LIVE calibration sample 2 (2026-12-02 12:39–12:46 UTC; 25 calls): JUP's top pool (Meteora) + the first 3 pools of
   `/onchain/networks/solana/trending_pools`, newest-trade age at fetch, 6 rounds 60 s apart. n=24: p50 25.7 s, p90 563 s, max 689.9 s;
   16/24 ≤ 60 s, 18/24 ≤ 120 s. Three trending pools stayed fresh (5–82 s). JUP's Meteora pool aged monotonically 372 s → 690 s (no newer

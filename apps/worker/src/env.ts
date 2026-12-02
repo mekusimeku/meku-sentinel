@@ -74,7 +74,7 @@ export function settings(env: Env, environment: Environment): Settings {
     restDailyCap: int(env.COINGECKO_REST_DAILY_CAP, 5000, 0, 20000),
     restRpmCap: int(env.COINGECKO_REST_RPM_CAP, 60, 0, 400),
     rpcRpmCap: int(env.SOLANA_RPC_RPM_CAP, 120, 0, 600),
-    aiDailyCap: int(env.AI_DAILY_CALL_CAP, 50, 0, 53), // 53 x ~187 Neurons (pessimistic worst case) = 9,911 < 10,000/day free allocation
+    aiDailyCap: int(env.AI_DAILY_CALL_CAP, 50, 0, 53), // 53 x ~157 Neurons (pessimistic worst case, 800-token cap) = ~8,300 < 10,000/day free allocation
     maxWatches: int(env.SENTINEL_MAX_WATCHES, 10, 0, 25),
     maxWatchesPerSession: 2,
     coingeckoBase: 'https://pro-api.coingecko.com/api/v3',

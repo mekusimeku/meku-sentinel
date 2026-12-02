@@ -26,7 +26,9 @@ test('developer panel: credential-free curl, MCP setup, CLI, build SHA and polic
   await expect(main).toContainText('node packages/client/src/cli.ts verify');
   await expect(main).toContainText('0123456789abcdef0123456789abcdef01234567');
   await expect(main).toContainText(w.policyHash);
-  await expect(main.locator('a[href="https://github.com/mekusimeku/meku-sentinel"]')).toHaveCount(1);
+  // The repository is not public yet: the page says so and links nowhere (re-enable the link when it is published).
+  await expect(main).toContainText('github.com/mekusimeku/meku-sentinel (publication pending)');
+  await expect(main.locator('a[href="https://github.com/mekusimeku/meku-sentinel"]')).toHaveCount(0);
   await expect(main).toContainText('no tracking, no analytics, no cookies');
   await expect(main).toContainText('Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.');
   await expect(page.locator('.code .btn-copy').first()).toBeVisible();

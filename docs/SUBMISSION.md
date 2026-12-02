@@ -18,12 +18,12 @@ the build agent.
 | MCP endpoint | https://meku-sentinel.mekusi-team.workers.dev/mcp (guest session; see docs/MCP.md) |
 
 ## One-line description (≤ 140 chars)
-SENTINEL is a decision firewall for AI agents on Solana: live CoinGecko + chain evidence, signed short-lived verdicts, autonomous revocation.
+SENTINEL: a decision firewall for Solana AI agents. CoinGecko + chain evidence, signed short-lived verdicts, autonomous revocation.
 
 ## Short description (≈ 120 words)
 Before an AI agent spends, SENTINEL checks what it is about to do. The agent states a hypothetical intent: acquire this exact
-Solana mint for this amount. SENTINEL gathers live CoinGecko onchain market evidence (pools, trades, OHLCV, token info) and Solana
-mainnet mint evidence. It decodes Token-2022 extensions itself. A bounded AI planner challenges that evidence with read-only checks. A
+Solana mint for this amount. SENTINEL gathers CoinGecko onchain market evidence (pools, trades, OHLCV, token info) and Solana
+mainnet mint evidence. It decodes Token-2022 extensions itself. A bounded AI planner challenges that evidence with read-only CoinGecko checks. A
 published, deterministic policy decides ALLOW, REVIEW or BLOCK, and every number links to its source. The result is an Ed25519-signed
 receipt valid for at most 30 seconds. SENTINEL keeps watching and revokes the receipt when the evidence turns adverse or stale, and an
 independent verifier refuses anything that is not a current live ALLOW. It is available through the web UI, REST and MCP. No custody,
@@ -35,7 +35,7 @@ no trading, no wallets.
   - `/onchain/networks/solana/pools/{pool}/trades`: the timestamped price of the exact mint, in two independent pools.
   - `/onchain/networks/solana/pools/{pool}/ohlcv/minute`: the 5-minute return.
   - `/onchain/networks/solana/tokens/{mint}/info`: issuer context, the honeypot flag and the top-20 holder distribution.
-- WebSocket `OnchainSimpleTokenPrice`: watched mints are rechecked early on price moves.
+- WebSocket `OnchainSimpleTokenPrice`: watched mints are rechecked early on price moves (implemented; live verification pending the key).
 - The AI planner can call extra CoinGecko read tools (cross-pool price check, token-info authority cross-check, hourly OHLCV).
 - Budgets are enforced per minute and per day. Attribution is shown next to every market number.
 
@@ -44,7 +44,8 @@ Mainnet, read-only RPC, with genesis proof per endpoint before any data is read:
 - `getAccountInfo`: SENTINEL's own SPL / Token-2022 decoder reads authorities and every TLV extension (permanent delegate, transfer
   hook, transfer fee, default-frozen, pausable, and so on).
 - `getTokenSupply`: supply cross-check.
-- `getTokenLargestAccounts`: top-20 account concentration.
+- `getTokenLargestAccounts`: top-20 account concentration. Keyless public RPCs often refuse this method from Cloudflare's network; a
+  keyed RPC fixes that, and CoinGecko holder data is the defined fallback.
 
 Slots are recorded. No transactions or wallets are involved. The Token-2022 capability model separates legitimate issuer administration
 (for example PYUSD's permanent delegate) from malicious patterns. It uses CoinGecko issuer context to choose REVIEW or BLOCK, and
@@ -55,8 +56,11 @@ The repository was created on 2026-12-02. All ⟨N⟩ commits are new. No MEKU S
 in NOTICE.md.
 
 ## Verified results (fill from the ledger at release)
-- Test suites: `pnpm test:all` ⟨1715+⟩ pass, including the 1,000-case verification matrix (policy 600, numeric 50, provider-fault 50,
-  receipt, environment and agent families). Playwright ⟨21⟩/21.
+- Test suites: `pnpm test:all` ⟨count at the release commit⟩ pass, including the verification matrix: ⟨executed⟩ of 1,000 cases across
+  ⟨n⟩ of 9 families (policy 600, numeric 50, provider-fault 50, receipt-mutation 50, environment 50, agent-fault 50; watch-race,
+  authorization and budget being added). Playwright ⟨50⟩/50.
+- Only state the live CoinGecko, WebSocket and AI-tool results once the hosted ledger rows exist at the release commit. Until the key is
+  installed, those gates are BLOCKED (docs/EVIDENCE_LEDGER.md gate table).
 - Hosted:
   - autonomous watch with 20 rechecks across 3 redeploys, then revoked on expiry
   - Challenge Lab revocation and live-verifier refusal

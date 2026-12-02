@@ -7,11 +7,11 @@
 An AI agent states a **hypothetical** intent, for example "acquire Solana mint X for $250". SENTINEL then:
 
 1. **Identifies** the exact mint.
-2. **Gathers** live **CoinGecko** onchain market evidence and **Solana mainnet** mint evidence.
-3. **Challenges** the evidence with a bounded AI planner that chooses extra read-only checks.
+2. **Gathers** **CoinGecko** onchain market evidence and **Solana mainnet** mint evidence.
+3. **Challenges** the evidence with a bounded AI planner that chooses extra read-only checks (CoinGecko-backed tools).
 4. **Applies** a published, deterministic policy.
 5. **Returns** a short-lived, **Ed25519-signed receipt**: `ALLOW`, `REVIEW` or `BLOCK`. Every number in it links to the evidence behind it.
-6. **Keeps watching** through scheduled rechecks in a Cloudflare Durable Object, with CoinGecko WebSocket price triggers.
+6. **Keeps watching** through scheduled rechecks in a Cloudflare Durable Object, plus CoinGecko WebSocket price triggers when the key is installed.
 7. **Revokes** the receipt when the evidence turns adverse, goes stale, or the watch stops.
 
 An independent verifier refuses to act on anything that is not a current, valid, live `ALLOW`.
@@ -19,13 +19,20 @@ An independent verifier refuses to act on anything that is not a current, valid,
 SENTINEL never executes trades, holds keys, connects wallets, signs transactions or moves funds. `ALLOW` means only *"passes this
 configured policy at this instant"*. It is not financial advice, not a guarantee of executable liquidity, and not a spending permission.
 
+> **Current hosted state (read this first).** The CoinGecko API key is **not yet installed** on the hosted Worker. Until it is,
+> the hosted app has no market data: no pools, prices or holder data, no WebSocket triggers, and no AI PLAN or optional tools (only
+> EXPLAIN runs). Every hosted decision is therefore `REVIEW` or `BLOCK`, with the reasons stated. Keyless public Solana RPCs also refuse
+> many calls from Cloudflare's network, so chain coverage varies. Everything else runs live: chain reads when the RPC answers, the policy,
+> signed receipts, watches and revocation, SSE, the Challenge Lab, MCP and the in-browser verifier. `GET /api/v1/health` shows each
+> provider's state (`DISABLED` when the key is missing).
+
 | | |
 |---|---|
 | Live app | https://meku-sentinel.mekusi-team.workers.dev |
 | Deployed commit | shown live at `GET /api/v1/health` → `buildSha` (and in the UI footer) |
 | Track | Long Tail: AI Agents with CoinGecko Data (CoinGecko × Superteam, Solana) |
 | New work | Repository created 2026-12-02. Every commit is new hackathon work (`git log`); no MEKU SI history or code is included |
-| Evidence | [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md): every claim below has a dated, SHA-pinned row |
+| Evidence | [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md): the dated, commit-pinned evidence behind each verified claim, and the status of every acceptance gate (PASS / BLOCKED / NOT_RUN) |
 
 ## 30-second quickstart (hosted)
 ```bash
@@ -33,27 +40,37 @@ BASE=https://meku-sentinel.mekusi-team.workers.dev
 TOKEN=$(curl -s -X POST $BASE/api/v1/sessions -H 'content-type: application/json' -d '{}' | jq -r .sessionToken)   # guest session, no signup
 curl -s -X POST $BASE/api/v1/assessments -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"chain":"solana","mint":"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN","side":"ACQUIRE","usdNotional":"250","policyId":"demo-conservative-v1","requestId":"demo_req_0001"}' \
-  | jq '.assessment | {decision, coverage, reasons: [.reasons[].code], ai: .agent.status, receipt: .receipt.payload.receiptId}'
+  > assessment.json
+jq '.assessment | {decision, coverage, reasons: [.reasons[].code], ai: .agent.status, receipt: .receipt.payload.receiptId}' assessment.json
+jq '.assessment.receipt' assessment.json > receipt.json
+jq '.assessment.intent' assessment.json > intent.json
+POLICY_HASH=$(curl -s $BASE/api/v1/policies/demo-conservative-v1 | jq -r .hash)
 ```
-Then verify the receipt independently (exit code 0 = proceed, 1 = refuse, 2 = usage or environment error):
+Then verify the receipt independently, within its 30 s lifetime (exit code 0 = proceed, 1 = refuse, 2 = usage or environment error):
 ```bash
-node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.json --origin $BASE   # Node >= 22.18
+node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.json --origin $BASE \
+  --policy-hash "$POLICY_HASH" --max-ttl-sec 30   # Node >= 22.18
 ```
+SENTINEL issues receipts valid for at most 30 s. `--max-ttl-sec` is the verifier's own bound on a receipt's lifetime: the CLI defaults
+to 300 s and the hosted verifier info advertises 60 s, so pin 30 if you want to accept only what SENTINEL actually issues.
 
 ## What works today (actual, not planned)
+The Evidence column names the test suite and the hosted ledger rows, with the commit they were observed at. Hosted rows observed before the
+deployed commit are re-run at the release commit before submission.
+
 | Capability | Where it lives | Evidence |
 |---|---|---|
-| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix; live chain reads (G05) |
+| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix. Live chain reads (G05, container and hosted). **CoinGecko REST live runs are BLOCKED until the key is installed** (G04/G06) |
 | Own SPL Token / Token-2022 mint decoder with TLV extensions | `packages/evidence/src/mint-decoder.ts` | cross-checked against `@solana/spl-token`; live PYUSD (8 extensions) |
 | Deterministic policy kernel, exact bigint rationals, no floats | `packages/policy` | 600-case policy matrix and 50-case numeric matrix; independent review applied |
 | Explainable, context-aware Token-2022 capability model (administrative authority ≠ allegation) | `packages/policy/src/capabilities.ts`, [docs/TOKEN_CAPABILITIES.md](docs/TOKEN_CAPABILITIES.md) | unit and property tests; live PYUSD |
-| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix; hosted `gpt-oss-20b` PLAN ≈ 2–3 s, EXPLAIN ≈ 2–3 s |
-| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted G13 / G12 |
-| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI runs |
-| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted 10-minute watch: 20 rechecks across 3 redeploys, then revoked on expiry |
-| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted: injected change revokes the ALLOW; live verifier refuses replay receipts |
-| MCP server: hosted Streamable HTTP (2025-03-26 … 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras |
-| Judge-facing web UI (no framework, strict CSP, text-node DOM only) | `apps/web` | 21 Playwright tests, 25 web unit tests |
+| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` EXPLAIN 2.2–3.6 s (2856890, 7039975). Hosted PLAN was observed at fd42751 (2.2–2.7 s), before planning was gated on usable tools; **PLAN and tool results are BLOCKED on the CoinGecko key**, because every optional tool reads CoinGecko data |
+| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted G13 (c608177) and G12 (c608177 → e67aabb) |
+| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI runs (7039975 in-browser, fd42751 CLI) |
+| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted 10-minute watch: 20 rechecks across 3 redeploys, then revoked on expiry (c608177 → e67aabb); SSE (fd42751) |
+| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted (fd42751): injected change revokes the ALLOW; live verifier refuses replay receipts |
+| MCP server: hosted Streamable HTTP (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras (e67aabb) |
+| Judge-facing web UI (no framework, strict CSP, text-node DOM only, SRI on every script and stylesheet) | `apps/web` | 50 Playwright tests, 58 web unit tests; hosted full-UI flow (7039975) |
 
 ## How the AI agent works (and what it cannot do)
 - **PLAN.** The model sees the evidence summary, the provisional policy result and a catalog of read-only tools (price cross-check
@@ -63,25 +80,30 @@ node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.js
   rejects any upgrade.
 - **EXPLAIN.** The model writes at most 6 plain-English sentences, each citing evidence ids. Sentences that contain digits, advice
   words, unknown ids or another decision word are rejected. Every number shown is written by the server, never by the model.
-- **Bounded.** A 20 s interactive budget from the start of the assessment, with 5 s of extra time for EXPLAIN, one bounded repair attempt for a malformed plan, and a daily cap of 50 model requests
-  (≤ 9,350 Neurons even in the pessimistic worst case). The trace records every model call, tool, rejection, timing and model id, and the UI and API
-  show it.
+- **Bounded.** A 20 s interactive budget from the start of the assessment, with 5 s of extra time for EXPLAIN. One bounded repair
+  attempt is allowed per phase for an empty or malformed output. A slow call gets one budget-gated hedged duplicate after 4 s. PLAN is
+  skipped when no tool could run. The daily cap is 50 model requests, ≤ ~7,850 Neurons a day even in the pessimistic worst case. The trace
+  records every model call, tool, rejection, timing and model id, and the UI and API show it.
 - **Honest degradation.** If the model times out, is over budget or returns invalid output, the deterministic decision stands, the
   trace says so, and only server sentences are shown.
 
 ## How CoinGecko API is used
-Analyst plan, server-side only (header `x-cg-pro-api-key`; the key is a Worker secret and never reaches the browser, logs or this repo).
-Details and sampled latencies are in [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md).
+Analyst plan, server-side only (header `x-cg-pro-api-key`). The key is read from the Worker secret `COINGECKO_API_KEY` **once it is
+installed (not yet, see the status box above)**. It never reaches the browser, logs or this repo. Details and sampled latencies (measured
+from the build container with the key) are in [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md).
 | Endpoint / channel | Used for |
 |---|---|
 | `GET /onchain/networks/solana/tokens/{mint}?include=top_pools` | token identity and candidate pools. Only pools against recognized counterparts (WSOL, USDC, USDT) that traded in the last hour are eligible. The largest reported reserve among them is primary, the next is the cross-check, and excluded pools are counted in facts |
 | `GET /onchain/networks/solana/pools/{pool}/trades` | timestamped price of the exact mint in the selected pool and in a second pool (cross-check) |
 | `GET /onchain/networks/solana/pools/{pool}/ohlcv/minute?include_empty_intervals=true` | 5-minute return (volatility guard, informational) |
 | `GET /onchain/networks/solana/tokens/{mint}/info` | issuer context (listed, GeckoTerminal-verified, honeypot flag) and top-20 holder distribution (beta) |
-| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour` | AI tool `ohlcv_context_1h` (context only) |
+| `GET /onchain/networks/solana/trending_pools` | demo catalog: one long-tail sample selected by a fixed, outcome-blind rule |
+| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks. Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
 
 Budgets: 60 REST calls per minute and 5,000 per day, with background work capped at 80 %. WebSocket messages are accounted at 0.1 credit each. A 401/403 opens a 10-minute circuit. Attribution
-("On-chain data provided by GeckoTerminal · Powered by CoinGecko API") appears next to every market number, with GeckoTerminal pool links.
+("On-chain data provided by GeckoTerminal · Powered by CoinGecko API") appears with the market evidence in each result, with GeckoTerminal
+pool links, and in the page footer.
 
 ## How Solana is used
 Mainnet only, read-only, with no wallets and no transactions.
@@ -124,20 +146,25 @@ Tools: `sentinel_assess`, `sentinel_get_assessment`, `sentinel_receipt_verify`, 
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-pnpm test:all     # unit + 1,000-case verification matrix + integration + workerd + web unit (synthetic providers, no network)
+pnpm test:all     # unit + verification matrix + integration + workerd + web unit (synthetic providers, no network)
 pnpm test:ui      # strict web build + Playwright (Chromium)
 pnpm build        # dist/worker.js + deploy manifest (git SHA, bundle and chunk hashes)
 pnpm scan:secrets # tree, history, dist
 ```
-`.env.example` lists every variable, with values left blank. Live provider tests are opt-in (`SENTINEL_LIVE_TESTS=1`) and need your own key.
+`.env.example` lists every variable the Worker reads: secrets left blank, non-secret defaults shown. Live provider tests are opt-in
+(`SENTINEL_LIVE_TESTS=1`) and need your own key.
 
 ## Limitations (read before relying on it)
+- **The hosted deployment has no CoinGecko key yet.** Market data, WebSocket triggers, holder data, issuer context, AI PLAN and AI tools
+  are unavailable, so hosted decisions are `REVIEW` or `BLOCK`. These paths are implemented and tested against fakes and earlier live
+  container probes, but are not live-verified on the hosted app (G04/G06/G10/G11 BLOCKED).
 - Hosted chain evidence depends on RPC access. From Cloudflare's shared egress, keyless public RPCs often refuse data methods
   (429/403). SENTINEL then fails closed (`REVIEW`, with reasons) instead of guessing. A keyed RPC removes this
   ([docs/FOUNDER_STEPS.md](docs/FOUNDER_STEPS.md)).
 - Reserve, price and holder data are provider observations, not proof of executable liquidity or market truth. Exposure is not price impact.
-- Both prices come from one provider family (CoinGecko onchain). This is stated in every result as `SINGLE_PROVIDER_FAMILY`.
-- Revocation reaches verifiers only when they check status. A receipt is valid for at most 30 s, and the verifier accepts status no more than 5 s old.
+- Both prices come from one provider family (CoinGecko onchain). Whenever both prices are present, the result states this as `SINGLE_PROVIDER_FAMILY`.
+- Revocation reaches verifiers only when they check status. SENTINEL issues receipts valid for at most 30 s, and the verifier accepts
+  status no more than 5 s old.
 - The demo guest sessions, quotas and caps are sized for judging, not for production traffic.
 
 ## Architecture and security

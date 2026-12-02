@@ -18,7 +18,9 @@ build if trading, transaction, wallet or key-generation identifiers appear in `s
 }
 ```
 
-Generated kids look like `live-yyyymmdd-xxxxxxxx`. An operator-provisioned key may use any `live-` + 4..64 URL-safe suffix.
+Kids have exactly one form: `${environment}-YYYYMMDD-` followed by 8 base64url characters (for example `live-20261202-O5c5_NNW`). An
+operator-provisioned key gets a kid derived from its own public key, in the same form. A live keyset containing any other kid is refused
+whole (`KEYSET_UNAVAILABLE`).
 The receipt never names a key URL. The verifier resolves `kid` only in the keyset it fetched from the configured
 origin (`/.well-known/sentinel-keys.json`). Replay (Challenge Lab) receipts use `environment: "replay"`, issuer
 `<origin>/replay` and `replay-` kids. A live consumer always refuses them.
