@@ -1,0 +1,203 @@
+// Integration tests: real Worker + SentinelCore Durable Object in local workerd (Miniflare). Providers are SYNTHETIC fakes
+// (test/fake-providers.mjs) — these are NOT live results.
+import { describe, expect, it, beforeEach } from 'vitest';
+import { exports } from 'cloudflare:workers';
+import { env, runInDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
+import { verifyForAction } from '@sentinel/client';
+import { normalizeIntent, type Assessment, type KeySet } from '@sentinel/contracts';
+
+const ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
+const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const SELF = (exports as unknown as { default: Fetcher }).default;
+const call = (path: string, init: RequestInit = {}) => SELF.fetch(`${ORIGIN}${path}`, init);
+const jsonInit = (method: string, body: unknown, token?: string, extra: Record<string, string> = {}): RequestInit => ({
+  method, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra },
+});
+const scenario = (s: Record<string, unknown>) => fetch('https://fake-control.test/scenario', { method: 'POST', body: JSON.stringify(s) });
+let n = 0;
+const intent = (o: Record<string, unknown> = {}) => ({ chain: 'solana', mint: MINT, side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1', requestId: `req_test_${Date.now()}_${n++}`, ...o });
+
+async function session(): Promise<string> {
+  const r = await call('/api/v1/sessions', { method: 'POST' });
+  expect(r.status).toBe(201);
+  return ((await r.json()) as { sessionToken: string }).sessionToken;
+}
+
+beforeEach(async () => { await scenario({ scenario: 'healthy', reserve1: '1646298.18', reserve2: '498020.30' }); });
+
+describe('health, headers, keys', () => {
+  it('health reports build sha and policy without secrets', async () => {
+    const r = await call('/api/v1/health');
+    expect(r.status).toBe(200);
+    const text = await r.text();
+    expect(text).not.toContain('test-key-not-real');
+    expect(text).not.toContain('test-admin-token');
+    const h = JSON.parse(text);
+    expect(h.buildSha).toBe('abc1234');
+    expect(h.policy.id).toBe('demo-conservative-v1');
+    expect(r.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(r.headers.get('x-request-id')).toMatch(/^req_/);
+  });
+  it('publishes only public keys; live and replay keys are distinct namespaces', async () => {
+    const live = (await (await call('/.well-known/sentinel-keys.json')).json()) as KeySet;
+    const replay = (await (await call('/replay/.well-known/sentinel-keys.json')).json()) as KeySet;
+    expect(live.environment).toBe('live');
+    expect(replay.environment).toBe('replay');
+    expect(JSON.stringify(live)).not.toMatch(/"d"\s*:/);
+    expect(live.keys[0]!.kid.startsWith('live-')).toBe(true);
+    expect(replay.keys[0]!.kid.startsWith('replay-')).toBe(true);
+    expect(replay.issuer).toBe(`${ORIGIN}/replay`);
+  });
+});
+
+describe('REST contract', () => {
+  it('requires auth, enforces content type, size, schema', async () => {
+    expect((await call('/api/v1/assessments', jsonInit('POST', intent()))).status).toBe(401);
+    const t = await session();
+    expect((await call('/api/v1/assessments', { method: 'POST', body: '{}', headers: { authorization: `Bearer ${t}`, 'content-type': 'text/plain' } })).status).toBe(415);
+    expect((await call('/api/v1/assessments', jsonInit('POST', { ...intent(), pad: 'x'.repeat(9000) }, t))).status).toBe(413);
+    expect((await call('/api/v1/assessments', jsonInit('POST', { ...intent(), extra: true }, t))).status).toBe(400);
+    expect((await call('/api/v1/assessments', jsonInit('POST', intent({ usdNotional: 'NaN' }), t))).status).toBe(400);
+    const bad = await call('/api/v1/assessments', { method: 'POST', body: '{not json', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' } });
+    expect(bad.status).toBe(400);
+    const body = (await bad.json()) as { error: { code: string; requestId: string; retryable: boolean } };
+    expect(body.error.code).toBe('INVALID_REQUEST');
+    expect(Object.keys(body.error).sort()).toEqual(['code', 'message', 'requestId', 'retryable']);
+    expect((await call('/api/v1/assessments', jsonInit('POST', intent(), t, { origin: 'https://evil.example' }))).status).toBe(403);
+    expect((await call('/api/v1/health', { method: 'DELETE' })).status).toBe(405);
+    expect((await call('/api/v1/nope')).status).toBe(404);
+  });
+
+  it('assesses with synthetic providers, signs a receipt the independent client can verify, and is idempotent', async () => {
+    const t = await session();
+    const i = intent();
+    const r = await call('/api/v1/assessments', jsonInit('POST', i, t));
+    expect(r.status).toBe(201);
+    const a = ((await r.json()) as { assessment: Assessment }).assessment;
+    expect(['ALLOW', 'REVIEW', 'BLOCK']).toContain(a.decision);
+    expect(a.receipt.payload.environment).toBe('live');
+    expect(a.receipt.payload.decision).toBe(a.decision);
+    expect(a.evidence.facts.length).toBeGreaterThan(5);
+    expect(a.agent.status).not.toBe('OK'); // no AI binding locally => deterministic fallback, never claimed as AI
+    expect(JSON.stringify(a)).not.toContain('test-key-not-real');
+    // independent consumer, through the public endpoints only
+    const fetchVia: typeof fetch = (u, init) => SELF.fetch(String(u), init);
+    const v = await verifyForAction(a.receipt, normalizeIntent(i as never), {
+      issuer: ORIGIN, audience: 'sentinel-consumer-v1', keysetUrl: `${ORIGIN}/.well-known/sentinel-keys.json`,
+      statusUrl: (id) => `${ORIGIN}/api/v1/receipts/${id}/status`, fetch: fetchVia as never, clock: { now: () => Date.now() },
+      expectedPolicyHash: a.policy.hash, maxTtlSec: 60,
+    });
+    if (a.decision === 'ALLOW') expect(v.proceed).toBe(true);
+    else { expect(v.proceed).toBe(false); expect(v.refusals).toContain('NOT_ALLOW'); }
+    // idempotency
+    const again = await call('/api/v1/assessments', jsonInit('POST', i, t));
+    expect(again.status).toBe(200);
+    expect(again.headers.get('idempotent-replay')).toBe('true');
+    expect(((await again.json()) as { assessment: Assessment }).assessment.assessmentId).toBe(a.assessmentId);
+    const conflict = await call('/api/v1/assessments', jsonInit('POST', { ...i, usdNotional: '251' }, t));
+    expect(conflict.status).toBe(409);
+    // owner scoping
+    const other = await session();
+    expect((await call(`/api/v1/assessments/${a.assessmentId}`, { headers: { authorization: `Bearer ${other}` } })).status).toBe(404);
+    expect((await call(`/api/v1/assessments/${a.assessmentId}`, { headers: { authorization: `Bearer ${t}` } })).status).toBe(200);
+  });
+
+  it('provider failure yields REVIEW (never ALLOW) and an honest provider call log', async () => {
+    await scenario({ scenario: 'cg401' });
+    const t = await session();
+    const a = ((await (await call('/api/v1/assessments', jsonInit('POST', intent(), t))).json()) as { assessment: Assessment }).assessment;
+    expect(a.decision).not.toBe('ALLOW');
+    expect(a.providerCalls.some((c) => c.httpStatus === 401)).toBe(true);
+  });
+
+  it('a verified BLOCK holds (reserve below minimum)', async () => {
+    await scenario({ scenario: 'healthy', reserve1: '40000', reserve2: '10000' });
+    const t = await session();
+    const a = ((await (await call('/api/v1/assessments', jsonInit('POST', intent(), t))).json()) as { assessment: Assessment }).assessment;
+    expect(a.decision).toBe('BLOCK');
+    expect(a.reasons.map((r) => r.code)).toContain('RESERVE_BELOW_MINIMUM');
+  });
+});
+
+describe('watches, revocation, expiry', () => {
+  it('starts a watch, rechecks on alarm with a higher revision, stop revokes and is idempotent', async () => {
+    const t = await session();
+    const r = await call('/api/v1/watches', jsonInit('POST', { intent: intent(), durationSec: 120 }, t));
+    expect(r.status).toBe(201);
+    const { watch, assessment } = (await r.json()) as { watch: { watchId: string; revision: number }; assessment: Assessment };
+    expect(watch.revision).toBe(1);
+    const id = env.SENTINEL_CORE.idFromName('sentinel-live-v1');
+    const stub = env.SENTINEL_CORE.get(id);
+    await runInDurableObject(stub, (_i, state) => { state.storage.sql.exec('UPDATE watches SET next_check_at = 0 WHERE id = ?', watch.watchId); });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const g = (await (await call(`/api/v1/watches/${watch.watchId}`, { headers: { authorization: `Bearer ${t}` } })).json()) as { watch: { revision: number; currentReceiptId: string }; events: Array<{ type: string; seq: number }> };
+    expect(g.watch.revision).toBe(2);
+    const seqs = g.events.map((e) => e.seq);
+    expect([...seqs].sort((x, y) => x - y)).toEqual(seqs);
+    const first = (await (await call(`/api/v1/receipts/${assessment.receipt.payload.receiptId}/status`)).json()) as { state: string };
+    expect(['SUPERSEDED', 'REVOKED']).toContain(first.state);
+    // cross-owner cannot stop
+    const other = await session();
+    expect((await call(`/api/v1/watches/${watch.watchId}`, { method: 'DELETE', headers: { authorization: `Bearer ${other}` } })).status).toBe(404);
+    const s1 = await call(`/api/v1/watches/${watch.watchId}`, { method: 'DELETE', headers: { authorization: `Bearer ${t}` } });
+    const s2 = await call(`/api/v1/watches/${watch.watchId}`, { method: 'DELETE', headers: { authorization: `Bearer ${t}` } });
+    expect(s1.status).toBe(200);
+    expect(s2.status).toBe(200);
+    const st = (await (await call(`/api/v1/receipts/${g.watch.currentReceiptId}/status`)).json()) as { state: string; revokedReason: string };
+    expect(st.state).toBe('REVOKED');
+  });
+
+  it('receipt expiry is logical (read time), no scheduler tick needed', async () => {
+    const t = await session();
+    const a = ((await (await call('/api/v1/assessments', jsonInit('POST', intent(), t))).json()) as { assessment: Assessment }).assessment;
+    const stub = env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName('sentinel-live-v1'));
+    await runInDurableObject(stub, (_i, state) => { state.storage.sql.exec('UPDATE receipts SET expires_at = ? WHERE id = ?', Date.now() - 1, a.receipt.payload.receiptId); });
+    const s = (await (await call(`/api/v1/receipts/${a.receipt.payload.receiptId}/status`)).json()) as { state: string };
+    expect(s.state).toBe('EXPIRED');
+  });
+
+  it('enforces watch quotas and duration bounds', async () => {
+    const t = await session();
+    expect((await call('/api/v1/watches', jsonInit('POST', { intent: intent(), durationSec: 3601 }, t))).status).toBe(400);
+    expect((await call('/api/v1/watches', jsonInit('POST', { intent: intent(), durationSec: 120 }, t))).status).toBe(201);
+    expect((await call('/api/v1/watches', jsonInit('POST', { intent: intent(), durationSec: 120 }, t))).status).toBe(201);
+    expect((await call('/api/v1/watches', jsonInit('POST', { intent: intent(), durationSec: 120 }, t))).status).toBe(429);
+  });
+});
+
+describe('replay / challenge lab isolation', () => {
+  it('baseline passes, injected lower reserve revokes the favorable replay receipt, live verifier refuses replay receipts', async () => {
+    const t = await session();
+    const r = await call('/api/v1/replay/watches', jsonInit('POST', { scenario: 'baseline-pass' }, t));
+    expect(r.status).toBe(201);
+    const { watch, assessment } = (await r.json()) as { watch: { watchId: string }; assessment: Assessment };
+    expect(assessment.environment).toBe('replay');
+    expect(assessment.receipt.payload.issuer).toBe(`${ORIGIN}/replay`);
+    expect(assessment.decision).toBe('ALLOW');
+    const inj = await call(`/api/v1/replay/watches/${watch.watchId}/inject`, jsonInit('POST', { change: 'LOWER_RESERVE' }, t));
+    expect(inj.status).toBe(200);
+    const j = (await inj.json()) as { assessment: Assessment; previousReceiptStatus: { state: string } };
+    expect(j.assessment.decision).toBe('BLOCK');
+    expect(j.previousReceiptStatus.state).toBe('REVOKED');
+    // live status endpoint does not know replay receipts
+    expect((await call(`/api/v1/receipts/${assessment.receipt.payload.receiptId}/status`)).status).toBe(404);
+    const fetchVia: typeof fetch = (u, init) => SELF.fetch(String(u), init);
+    const v = await verifyForAction(assessment.receipt, assessment.intent, {
+      issuer: ORIGIN, audience: 'sentinel-consumer-v1', keysetUrl: `${ORIGIN}/.well-known/sentinel-keys.json`,
+      statusUrl: (id) => `${ORIGIN}/api/v1/receipts/${id}/status`, fetch: fetchVia as never, clock: { now: () => Date.now() }, expectedPolicyHash: null, maxTtlSec: 60,
+    });
+    expect(v.proceed).toBe(false);
+    expect(v.refusals).toContain('NOT_LIVE');
+  });
+});
+
+describe('admin kill switch', () => {
+  it('requires the admin secret and forces REVIEW-only behavior', async () => {
+    expect((await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: true }, 'wrong-token-wrong-token-xx'))).status).toBe(403);
+    const ok = await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: true }, 'test-admin-token-not-real-000000'));
+    expect(ok.status).toBe(200);
+    const t = await session();
+    expect((await call('/api/v1/assessments', jsonInit('POST', intent(), t))).status).toBe(503);
+    expect((await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: false }, 'test-admin-token-not-real-000000'))).status).toBe(200);
+  });
+});
