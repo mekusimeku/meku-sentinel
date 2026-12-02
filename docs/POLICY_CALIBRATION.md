@@ -11,3 +11,9 @@ are made from non-cherry-picked live samples and recorded here; any change after
 
 All other values are the handoff defaults (min reserve $50,000; exposure ≤ 0.005; divergence ≤ 0.05; |5m return| ≤ 0.15 when available;
 top-20 share ≤ 0.75; RPC max age 90 s; receipt TTL ≤ 30 s; skew 5 s; notional cap $10,000).
+
+C2 source facts (DOCS https://docs.coingecko.com/reference/token-info-contract-address.md, read 2026-12-02): `holders` data is in **Beta**;
+`distribution_percentage` "is based on total supply and includes all wallet types (CEX, treasury, etc.)"; Solana buckets are `top_10`,
+`11_20`, `21_40`, `rest`. SENTINEL's holder share = (`top_10` + `11_20`) / 100, labeled "top-20 holders (CoinGecko holders data, beta;
+includes CEX/treasury wallets)". Errors doc: every request counts toward the per-minute limit, including 4xx/5xx — SENTINEL's budget counts
+every attempt including retries.
