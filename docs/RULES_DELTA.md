@@ -25,3 +25,9 @@ winner announcement by December 22, 2026.
 - Handoff said deadline Dec 15 23:59 UTC; listing countdown at read time is consistent with that. Winner announcement Dec 22 confirmed.
 - Handoff described first prize correctly ($3,000 USDC + Lite plan). The page headline "$8,988" is total value, not cash.
 - The listing FAQ allows agents that move funds; SENTINEL deliberately does not (design choice, not a rule).
+
+## Attribution (G31) — https://brand.coingecko.com/resources/attribution-guide (read 2026-12-02 via Browser Rendering)
+On-chain data must be attributed next to where it is shown, e.g. "On-chain data provided by GeckoTerminal" or "Powered by CoinGecko API",
+linked to https://www.geckoterminal.com or https://www.coingecko.com/en/api (optional `?utm_source=<project>&utm_medium=referral`).
+No claims of partnership, collaboration or endorsement. SENTINEL uses text attribution (no logo files) in API responses
+(`evidence.attribution`), beside every market number in the UI, in the README and in the demo video.

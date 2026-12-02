@@ -201,10 +201,10 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
         facts,
         digest,
         attribution: {
-          text: 'Market data provided by CoinGecko (GeckoTerminal onchain DEX API). Chain data from Solana mainnet RPC.',
+          text: 'On-chain data provided by GeckoTerminal · Powered by CoinGecko API. Mint/supply data from Solana mainnet RPC.',
           links: [
-            { label: 'CoinGecko API', url: 'https://www.coingecko.com/en/api' },
-            { label: 'GeckoTerminal', url: 'https://www.geckoterminal.com/solana/pools' },
+            { label: 'GeckoTerminal', url: 'https://www.geckoterminal.com?utm_source=meku-sentinel&utm_medium=referral' },
+            { label: 'CoinGecko API', url: 'https://www.coingecko.com/en/api?utm_source=meku-sentinel&utm_medium=referral' },
           ],
         },
       },
