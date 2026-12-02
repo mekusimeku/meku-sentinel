@@ -163,7 +163,7 @@ export function keyValidAt(entry: PublicKeyEntry, t: number): boolean {
  * Verifies the Ed25519 signature of a receipt against a keyset the caller obtained independently.
  * Pins alg Ed25519; the key is selected only by `kid` from the supplied keyset (receipts can never point at keys).
  * 'retiring' keys still verify (rotation overlap); 'revoked' keys never do. Key validity must cover both `nowMs`
- * and the receipt's `issuedAt`. Does NOT check issuer/audience/intent/expiry/status — that is the consumer's job.
+ * and the receipt's `issuedAt`. Does NOT check issuer/audience/intent/expiry/status - that is the consumer's job.
  */
 export async function verifyReceiptSignature(r: SignedReceipt, keyset: KeySet, nowMs: number): Promise<{ ok: boolean; reason: SignatureFailure | null }> {
   const fail = (reason: SignatureFailure) => ({ ok: false, reason });
