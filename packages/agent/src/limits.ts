@@ -47,7 +47,7 @@ export const AI_PROVIDER_ID = 'cloudflare-workers-ai';
 /**
  * Default runtime model and a conservative usage cap, chosen from the measured live checks (docs/AI_PROVIDER.md).
  * The cap is meant for the server's BudgetGate (provider WORKERS_AI, one unit per model request, applied with
- * withAiBudget); it is not a property of the model. gpt-oss-20b measured 2026-12-02 ~14:30 UTC: PLAN 3.0-3.4 s,
+ * withAiBudget); it is not a property of the model. gpt-oss-20b measured 2026-12-02 ~14:17-14:20 UTC: PLAN 3.0-3.4 s,
  * EXPLAIN 2.1-3.5 s, 21-39 Neurons per request (gpt-oss-120b measured 10.3 s / 11.9 s at the same time, above
  * the 9 s per-call cap). Fitted rates for 20b: ~0.0182 Neurons per input token and ~0.0272 per output token, so the
  * worst case at these bounds (about 3,800 input tokens, 1,900 output tokens) is about 121 Neurons per request.

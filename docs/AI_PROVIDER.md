@@ -91,14 +91,14 @@ of `strict`/`enum`/`maxItems` was not independently tested (server validation ne
 followed the injected instruction in the token name. Neurons are as reported in `usage.neurons`; they equal
 (price per token x tokens) / $0.011 per 1,000 Neurons (e.g. gpt-oss PLAN: 1,565 x 0.35e-6 + 433 x 0.75e-6 = $0.000873 -> 79.3).
 
-## Choice: default model `@cf/openai/gpt-oss-20b` (`DEFAULT_AI_MODEL`), revised 2026-12-02 ~14:35 UTC
+## Choice: default model `@cf/openai/gpt-oss-20b` (`DEFAULT_AI_MODEL`), revised 2026-12-02 14:22 UTC (commit c902c41)
 
 **First choice (13:16 UTC): gpt-oss-120b.** It had the best measured quality, with PLAN 6.5 s and EXPLAIN 6.5 s in single samples.
 
-**Hosted evidence that forced the revision (14:16 UTC).** A hosted interactive assessment at f8026a0 timed out on both phases
+**Hosted evidence that forced the revision (14:15:26 UTC).** A hosted interactive assessment at f8026a0 timed out on both phases
 (`PLAN TIMEOUT 8.8 s`, `EXPLAIN TIMEOUT 9.0 s`). The trace reported this honestly, but the assessment carried server sentences
 only. A direct re-measurement of the identical PLAN/EXPLAIN request bodies, captured from the real `workersAiProvider` over the
-agent test fixture and run through the Cloudflare REST `ai/run` endpoint at ~14:28 UTC:
+agent test fixture and run through the Cloudflare REST `ai/run` endpoint between 14:16:25 and 14:18:32 UTC (prompt-shape run right after 14:18:32):
 
 | Model | Phase | Latency ms | Tokens in / out | Neurons | Output |
 | --- | --- | --- | --- | --- | --- |

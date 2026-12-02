@@ -22,7 +22,7 @@ Never paste the key into chat, code, screenshots or commit messages.
 7. Tell the agent "Cloudflare secret added" — it verifies via `/api/v1/health` (`coingeckoRest: OK`) without ever seeing the key.
 
 ## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
-Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 ~14:45 UTC:
+Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:
 PublicNode answered `getGenesisHash` but returned 429/403 for `getAccountInfo`, `getTokenSupply` and `getTokenLargestAccounts`;
 OnFinality and Omnia returned 429 and the Solana Foundation endpoint returned 403. SENTINEL then correctly fails closed (REVIEW),
 but most chain evidence is missing. A free keyed endpoint fixes this.
