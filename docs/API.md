@@ -32,6 +32,11 @@ Subject ordering: the session's assessments and watches of one intent share a su
 ordered by evidence time, not commit time: an assessment whose evidence is older than the current decision's (e.g. it awaited the
 model while a watch re-check committed) collects the mandatory evidence again before signing (the AI trace note says so) instead of
 superseding newer evidence; a second such race in one request gives `409 CONFLICT` (retryable).
+Kill switch (Admin below; response `{ live: { killSwitch, revoked } }`, live environment only): turning it on revokes, in the same
+transaction, **every** current unexpired ALLOW receipt (interactive assessments included, not only watch receipts) and every active
+watch's current receipt (`revokedReason: KILL_SWITCH`, `RECEIPT_REVOKED` on the watches). While it is on no ALLOW can be committed: an
+assessment already in flight re-reads the conditions before signing and the commit itself refuses an ALLOW, so it signs REVIEW (release
+review CORRECTNESS-1). Receipts revoked by it stay revoked when it is turned off.
 
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
@@ -70,11 +75,7 @@ Replay receipts have `environment: "replay"`, issuer `<origin>/replay`, kid pref
 
 ## Admin
 `POST /api/v1/admin/kill-switch` body `{ enabled: boolean }` with `Authorization: Bearer <SENTINEL_ADMIN_TOKEN>` (server secret; if unset, admin is disabled).
--> `{ live: { killSwitch, revoked } }`. Applies to the live environment. Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`) and stops provider
-calls. Turning it on revokes, in the same transaction, **every** current unexpired ALLOW receipt (interactive assessments included) and
-every active watch's current receipt (`revokedReason: KILL_SWITCH`, `RECEIPT_REVOKED` on the watches). While it is on no ALLOW can be
-committed: an assessment already in flight re-reads the conditions before signing and the commit itself refuses an ALLOW, so it signs
-REVIEW. Receipts revoked by it stay revoked when it is turned off.
+Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revokes current watch receipts.
 
 ## MCP (Streamable HTTP)
 `POST /mcp` JSON-RPC 2.0. Supports `initialize` (protocol versions 2025-03-26, 2025-06-18, 2025-11-25; negotiated), `notifications/initialized`,
