@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { toRfc3339 } from '@sentinel/contracts';
-import { generateSigningKey, publicKeyEntry } from '@sentinel/receipts';
+import { generateSigningKey, importSigningKey, publicKeyEntry } from '@sentinel/receipts';
 import {
   CLOCK_SKEW_MS,
   REFUSAL_CODES,
@@ -338,6 +338,20 @@ describe('TOCTOU window + endpoints', () => {
     expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['UNKNOWN_KID']);
     w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, publicKeyEntry(key, 'active', w.clock.now() - 1000, w.clock.now() + DAY)] };
     expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
+  });
+
+  it('operator-provisioned live kids (live-<suffix>) are trusted; malformed kids never are', async () => {
+    const w = await makeWorld();
+    const g = await generateSigningKey('live', w.clock.now() - DAY);
+    const op = await importSigningKey(g.privateJwk, 'live-secret-20261202', 'live', g.key.createdAt);
+    const r = await w.issue({ key: op });
+    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['UNKNOWN_KID']);
+    const entry = publicKeyEntry(op, 'active', w.clock.now() - DAY, w.clock.now() + DAY);
+    w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, entry] };
+    expect((await verifyForAction(r, INTENT, w.cfg())).proceed).toBe(true);
+    // Same key material published under a kid with illegal characters is ignored (never trusted).
+    w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, { ...entry, kid: 'live-secret 2026' }] };
+    expect((await verifyForAction(r, INTENT, w.cfg())).refusals).toEqual(['UNKNOWN_KID']);
   });
 
   it('AUDIENCE constant used by the harness matches the CLI default', async () => {

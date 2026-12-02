@@ -38,7 +38,7 @@ function input(key: SigningKey, over: Partial<Parameters<typeof buildReceiptPayl
   return {
     receiptId: 'rct_AAAAAAAAAAAAAAAAAAAAAA',
     issuer: ISSUER,
-    audience: 'sentinel-consumer',
+    audience: 'sentinel-consumer-v1',
     environment: key.environment,
     intentHash: H('a'),
     policyHash: H('b'),
@@ -94,8 +94,11 @@ describe('signing keys', () => {
     await expect(importSigningKey({ ...privateJwk, kty: 'EC' }, key.kid, 'live', key.createdAt)).rejects.toThrow();
     await expect(importSigningKey({ ...privateJwk, d: `${privateJwk.d}A` }, key.kid, 'live', key.createdAt)).rejects.toThrow();
     await expect(importSigningKey(privateJwk, key.kid, 'replay', key.createdAt)).rejects.toThrow(); // kid bound to live
-    await expect(importSigningKey(privateJwk, 'live-20261302-AAAAAAAA', 'live', key.createdAt)).rejects.toThrow(); // month 13
-    await expect(importSigningKey(privateJwk, 'k1', 'live', key.createdAt)).rejects.toThrow();
+    for (const badKid of ['k1', 'live-', 'live-abc', 'live-bad kid!', `live-${'a'.repeat(65)}`, 'LIVE-20261202-AAAAAAAA', 'replay-20261202-AAAAAAAA']) {
+      await expect(importSigningKey(privateJwk, badKid, 'live', key.createdAt), badKid).rejects.toThrow();
+    }
+    // Operator-provisioned live key with its own suffix is accepted (prefix still binds the environment).
+    expect((await importSigningKey(privateJwk, 'live-secret-20261202', 'live', key.createdAt)).kid).toBe('live-secret-20261202');
     await expect(importSigningKey(privateJwk, key.kid, 'live', 'yesterday')).rejects.toThrow();
   });
 

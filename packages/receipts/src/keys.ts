@@ -14,8 +14,13 @@ export interface SigningKey {
   createdAt: string;
 }
 
-/** `${environment}-${yyyymmdd}-${8 base64url chars}`. Live and replay kids can never share a prefix. */
-export const KID_RE = /^(live|replay)-(\d{4})(\d{2})(\d{2})-[A-Za-z0-9_-]{8}$/;
+/** Generation format produced by generateSigningKey: `${environment}-${yyyymmdd}-${8 base64url chars}`. */
+export const KID_RE = /^(live|replay)-\d{8}-[A-Za-z0-9_-]{8}$/;
+/**
+ * Accepted on import and in keysets: the environment prefix plus 4..64 URL-safe characters, so operator-provisioned
+ * keys (e.g. a live key supplied as a secret) can keep their own suffix. Live and replay kids can never share a prefix.
+ */
+export const KID_ACCEPT_RE = /^(live|replay)-[A-Za-z0-9_-]{4,64}$/;
 
 const ED25519 = { name: 'Ed25519' } as const;
 
@@ -31,17 +36,11 @@ export function decodeCanonicalB64u(s: unknown, expectedBytes: number): Uint8Arr
   }
 }
 
-/** True when `kid` is well formed AND bound to `environment`. */
+/** True when `kid` is well formed AND bound to `environment` by its prefix. */
 export function isKidFor(kid: unknown, environment: Environment): kid is string {
   if (typeof kid !== 'string') return false;
-  const m = KID_RE.exec(kid);
-  if (!m || m[1] !== environment) return false;
-  const y = Number(m[2]);
-  const mo = Number(m[3]);
-  const d = Number(m[4]);
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
-  const check = new Date(Date.UTC(y, mo - 1, d));
-  return check.getUTCFullYear() === y && check.getUTCMonth() === mo - 1 && check.getUTCDate() === d;
+  const m = KID_ACCEPT_RE.exec(kid);
+  return m !== null && m[1] === environment;
 }
 
 function newKid(environment: Environment, nowMs: number): string {
@@ -73,7 +72,7 @@ export async function generateSigningKey(environment: Environment, nowMs: number
  */
 export async function importSigningKey(privateJwk: JsonWebKey, kid: string, environment: Environment, createdAt: string): Promise<SigningKey> {
   assertEnvironment(environment);
-  if (!isKidFor(kid, environment)) throw new TypeError(`kid must match ${environment}-yyyymmdd-xxxxxxxx`);
+  if (!isKidFor(kid, environment)) throw new TypeError(`kid must be ${environment}- followed by 4..64 URL-safe characters`);
   if (parseRfc3339(createdAt) === null) throw new TypeError('createdAt must be RFC3339');
   const j = privateJwk as Record<string, unknown>;
   if (typeof j !== 'object' || j === null || j.kty !== 'OKP' || j.crv !== 'Ed25519') throw new TypeError('private JWK must be an OKP Ed25519 key');

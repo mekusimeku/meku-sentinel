@@ -21,7 +21,7 @@ import { buildReceiptPayload, generateSigningKey, publicKeyEntry, signReceipt, t
 import { liveEndpoints, type VerifierConfig } from '@sentinel/client';
 
 export const ORIGIN = 'https://sentinel.test';
-export const AUDIENCE = 'sentinel-consumer';
+export const AUDIENCE = 'sentinel-consumer-v1';
 export const DAY = 86_400_000;
 export const BASE_MS = Date.UTC(2026, 11, 2, 12, 0, 0);
 /** Synthetic intent (a syntactically valid mainnet address; no market data is involved in receipt tests). */

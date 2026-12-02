@@ -21,7 +21,7 @@ export interface TrustedKey {
 }
 
 /** Live kids only. A replay key can never be trusted by a live consumer, even if it appears in a live keyset. */
-export const LIVE_KID_RE = /^live-\d{8}-[A-Za-z0-9_-]{8}$/;
+export const LIVE_KID_RE = /^live-[A-Za-z0-9_-]{4,64}$/;
 
 export function canonicalB64u(s: unknown, bytes: number): Uint8Array | null {
   if (typeof s !== 'string' || s.length === 0 || s.length > 200) return null;
