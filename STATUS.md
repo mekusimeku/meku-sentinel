@@ -1,45 +1,43 @@
 # STATUS: MEKU SENTINEL (kept current; used to resume work)
 
-Updated 2026-12-02 14:40 UTC by the lead. Branches: `integration` is where development happens (all lanes merged, reviews being applied). `main` is the lead docs hub, merged from `integration` at release.
+Updated 2026-12-02 16:25 UTC by the lead. Development happens on branch `integration`, where every lane plus all review fixes are
+merged. `main` is merged from `integration` at release.
 
 ## Hosted
-- Deployed `fd42751` (full system, no slice fallbacks) at https://meku-sentinel.mekusi-team.workers.dev. `/api/v1/health` reports `buildSha`.
+- Deployed `7039975`: the full system, no slice fallbacks, every lane merged, at https://meku-sentinel.mekusi-team.workers.dev.
+  `/api/v1/health` reports `buildSha`.
+- Policy `demo-conservative-v1`, hash `d2eb236c…815e`. This hash comes after the canonical-USDT correction.
 - Verified on hosted (docs/EVIDENCE_LEDGER.md):
-  - security headers and UI
-  - receipts, with independent CLI refusals
-  - G12 autonomous watch and expiry revocation
+  - full UI with SRI-checked lazy screens and no console errors
+  - an assessment through the UI, with in-browser verification refusing NOT_ALLOW
+  - receipts and independent CLI refusals
+  - G12 autonomous watch, then expiry revocation
   - G13 read-time expiry
-  - G22 official MCP client, both protocol eras
+  - G22 official MCP client in both eras
   - Challenge Lab revocation
   - SSE delivery
-  - Workers AI gpt-oss-20b PLAN and EXPLAIN in about 2–3 s each
+  - Workers AI gpt-oss-20b EXPLAIN in 2.2–3.6 s after the runaway-reasoning and hedging fixes
   - fail-closed behaviour on RPC refusals
 
 ## Done
-- All lanes merged: contracts, policy, evidence, receipts, client, agent, web, MCP and worker.
-- Independent reviews applied for policy (7 findings) and receipts-client (5 findings).
-- AI model revised from 120b to 20b after hosted timeouts, with measurements in docs/AI_PROVIDER.md.
-- Test gates: `pnpm test:all` 1715 pass + 4 opt-in live skipped (unit, matrix, integration, workerd, web). Playwright 21/21.
+- All lanes reviewed independently and fixed: policy, receipts-client, evidence, agent, web (2 rounds), MCP. Each fix was
+  re-verified by a separate adversarial agent before merging.
+- Test gates at `7039975`: `pnpm test:all` 1,900 pass + 4 opt-in live tests skipped (unit, matrix, integration, workerd, web);
+  Playwright 50/50; strict web size budget; secret scan clean.
 
 ## In progress
-- Workflow wf_ba747a31-e2a fixes the web, mcp, agent and evidence review findings in worktrees `/home/user/wt/fix-*` (branches
-  `fix/*`), each followed by an adversarial verifier. Then: merge into `integration`, redeploy and recheck on hosted.
-- Lead follow-ups after the merges:
-  - `prove()` should not retry 429s.
-  - The EXPLAIN prompt must attribute the decision only to reasons of matching severity.
+- Final release review, workflow wf_b2ffd435-0f3: security, decision-path correctness, claims/licensing, hosted end-to-end.
+  Each dimension is checked by a skeptic. The release candidate is `38f9727`, in worktree /home/user/wt/review.
 
-## Blockers (founder actions; see docs/FOUNDER_STEPS.md)
+## Blockers (founder actions; docs/FOUNDER_STEPS.md)
 1. CoinGecko key. As a container network secret it unblocks G03/G04/G06 live market runs. As the Worker secret `COINGECKO_API_KEY`
-   it unblocks hosted market data, the WebSocket (G10/G11), holder concentration, issuer context and AI tool calls.
+   it unblocks hosted market data, the WebSocket (G10/G11), holder concentration, issuer context, the AI's optional tools and the
+   10-attempt performance sample.
 2. Keyed Solana RPC as the Worker secret `SOLANA_RPC_URL` (recommended). Public RPCs refuse data methods from Cloudflare egress.
-3. GitHub repository `mekusimeku/meku-sentinel` plus Claude GitHub App access, needed to push, run CI and publish.
+3. GitHub repository `mekusimeku/meku-sentinel` plus Claude GitHub App access, needed to push, run CI, publish and tag.
 
 ## Next
-Merge the fix lanes, then:
-- deploy
-- run the hosted re-check
-- once the keys are in: live market runs, a 10-attempt performance sample, screenshots and video script
-- final independent review on the release SHA
-- secret scan of the tree, history, dist and the deployed bundle
-- README release status and SUBMISSION.md
-- push, publish and tag (after GitHub access)
+1. Apply the release-review findings, then redeploy and re-check hosted.
+2. Once the keys are in: live market runs, the performance sample (`scripts/perf-sample.mjs`), screenshots, final README release status
+   and SUBMISSION numbers.
+3. Merge into `main`, then push, publish and tag the deployed SHA once GitHub access exists.
