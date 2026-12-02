@@ -22,6 +22,8 @@ const RULES = [
   { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
 ];
 const ALLOW_FILES = [/^scripts\/secret-scan\.mjs$/];
+// Documented convention: obvious test placeholders must contain "not-real" (or be the proxy placeholder) to be exempt.
+const PLACEHOLDER = /not-real|proxy-injected/i;
 const fp = (s) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const findings = [];
 const extraLiterals = [process.env.COINGECKO_API_KEY].filter((v) => typeof v === 'string' && v.length >= 12 && v !== 'proxy-injected');
@@ -31,7 +33,10 @@ function scanText(where, text) {
   for (const r of RULES) {
     r.re.lastIndex = 0;
     let m;
-    while ((m = r.re.exec(text))) findings.push({ where, rule: r.id, fingerprint: fp(m[0]) });
+    while ((m = r.re.exec(text))) {
+      if (r.id === 'assigned-secret' && PLACEHOLDER.test(m[0] + text.slice(m.index + m[0].length, m.index + m[0].length + 24))) continue;
+      findings.push({ where, rule: r.id, fingerprint: fp(m[0]) });
+    }
   }
   for (const lit of extraLiterals) if (text.includes(lit)) findings.push({ where, rule: 'exact-configured-key', fingerprint: fp(lit) });
 }
