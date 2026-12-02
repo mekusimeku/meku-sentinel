@@ -1,0 +1,263 @@
+# SENTINEL MCP interface
+
+MEKU SENTINEL exposes its decision firewall to AI agents through the Model Context Protocol (MCP) in two ways:
+
+| Surface | Where | Built with | Talks to |
+| --- | --- | --- | --- |
+| Hosted Streamable HTTP endpoint | `POST <origin>/mcp` | Hand-rolled, dependency-free (`apps/worker/src/mcp/`) | `SentinelService` inside the Worker |
+| Local stdio server | `packages/mcp-stdio` | Official SDK `@modelcontextprotocol/server` 2.4.0 | The hosted REST API (`SENTINEL_BASE_URL`) |
+
+Every tool works on a **hypothetical** intent ("acquire Solana mint X for USD Y"). There is no signing, trading,
+swap, transfer or wallet tool, and SENTINEL never holds keys or moves funds. The AI planner never decides; the
+deterministic, versioned policy `demo-conservative-v1` does.
+
+## Hosted endpoint
+
+* URL: `https://meku-sentinel.mekusi-team.workers.dev/mcp` once the lead wires the handler into the Worker router
+  (this lane delivers and tests the handler; it did not verify the hosted deployment).
+* Transport: MCP Streamable HTTP, **POST only**. Each request is answered with a single `application/json` object
+  (the only SSE response is the `subscriptions/listen` acknowledgement, see below). `GET`, `DELETE` and other
+  methods get `405` with `Allow: POST`: there is no standalone SSE stream and no session to delete.
+* Stateless: the server never issues `Mcp-Session-Id` and ignores one if sent. `tools/list` and `tools/call` are
+  accepted without a prior `initialize` (the protocol version comes from the `MCP-Protocol-Version` header).
+* Request checks, in order: `Origin` (if present) must be in `allowedOrigins`, else `403`; method must be `POST`;
+  `Content-Type: application/json` (charset, if given, UTF-8), else `415`; `Accept` must allow `application/json`
+  (absent Accept is accepted), else `406`; body at most `maxBodyBytes` (recommended 32 KiB), else `413`;
+  invalid UTF-8 or JSON gives `400` / `-32700`; a message that is not a JSON-RPC 2.0 request, notification or
+  response gives `400` / `-32600` (ids must be strings or integers, never `null`).
+* Notifications (`notifications/initialized`, `notifications/cancelled`, ...) get `202` with no body.
+  JSON-RPC responses posted by legacy clients are accepted (`202`) and ignored (this server sends no requests).
+* No CORS headers are emitted: browsers can call the endpoint only from the same origin.
+
+Wiring (lead-owned router; shown for reference):
+
+```ts
+import { createMcpHttpHandler } from './mcp/handler';
+const mcp = createMcpHttpHandler(service, authenticate, {
+  serverName: 'meku-sentinel',
+  serverVersion: buildSha,
+  allowedOrigins: [publicOrigin],
+  maxBodyBytes: 32 * 1024,
+  verifyReceipt: (receipt, intent) => verifyForAction(receipt, intent, verifierConfig), // @sentinel/client
+});
+if (url.pathname === '/mcp') return mcp(request);
+```
+
+## Protocol versions
+
+Verified against the specification sources (`modelcontextprotocol/modelcontextprotocol`,
+`docs/specification/{2025-03-26,2025-06-18,2025-11-25,2026-07-28}`) and against the official TypeScript SDK
+client 2.4.0 in local integration tests.
+
+| Version | Era | How it is selected | Notes |
+| --- | --- | --- | --- |
+| `2025-11-25` | legacy | `initialize` / `MCP-Protocol-Version` header | latest legacy; answer to `initialize` with an unsupported version |
+| `2025-06-18` | legacy | same | `outputSchema`, `structuredContent`, `title`; no batching |
+| `2025-03-26` | legacy | same; also assumed when the header is absent | no `outputSchema`/`structuredContent`: result JSON is sent as a second text item; JSON-RPC batches accepted (max 8, no `initialize` inside) |
+| `2026-07-28` | modern | per-request `_meta` envelope | no handshake; `server/discover`; header/body cross-checks |
+
+Legacy era: `initialize` returns `protocolVersion` (the requested one if supported, else `2025-11-25`),
+`capabilities: { tools: { listChanged: false } }`, `serverInfo` and `instructions`. Supported methods: `initialize`,
+`ping`, `tools/list`, `tools/call`. A non-initialize request with an `MCP-Protocol-Version` header naming an
+unknown version gets `400` / `-32022` with `data: { supported, requested }`. Batches under `2025-06-18` or later
+get `400` / `-32600` (batching was removed in 2025-06-18).
+
+Modern era (2026-07-28, body-primary classification): a request whose `params._meta` carries
+`io.modelcontextprotocol/protocolVersion` is served statelessly according to that version.
+
+* `MCP-Protocol-Version` must be present and equal to the envelope version, `Mcp-Method` must equal `method`, and
+  `tools/call` needs `Mcp-Name` equal to `params.name` (the `=?base64?...?=` form is decoded): otherwise
+  `400` / `-32020` (HeaderMismatch).
+* `io.modelcontextprotocol/clientCapabilities` is required (`400` / `-32602` when missing); a header naming
+  2026-07-28 without an envelope is also `400` / `-32602`; an unknown envelope version is `400` / `-32022`.
+* Methods: `server/discover` (supported versions, capabilities, instructions, `ttlMs: 300000`,
+  `cacheScope: "public"`), `tools/list` (same cache hints), `tools/call`, and `subscriptions/listen`, which is
+  answered over SSE with `notifications/subscriptions/acknowledged` carrying an empty filter (this server emits
+  no change notifications) followed by the graceful-closure result. Every result carries `resultType: "complete"`
+  and `_meta["io.modelcontextprotocol/serverInfo"]`. Unknown or removed methods (including `ping`) get
+  `404` / `-32601`. Clients must not POST responses (`400`).
+
+### Error codes
+
+| Situation | HTTP | JSON-RPC |
+| --- | --- | --- |
+| Bad JSON / UTF-8 | 400 | -32700 |
+| Not a JSON-RPC message, batching not allowed, bad batch | 400 | -32600 |
+| Origin not allowed / wrong media type / not acceptable / too large | 403 / 415 / 406 / 413 | -32600 (no id) |
+| Unknown method | 200 legacy, 404 modern | -32601 |
+| Bad params, unknown tool, arguments over 8 KiB | 200 | -32602 |
+| Header mismatch (2026-07-28) | 400 | -32020 |
+| Unsupported protocol version | 400 | -32022 |
+| `tools/call` without a valid session | 401 + `WWW-Authenticate: Bearer realm="sentinel"` | -31401 (application-defined, outside the reserved range) |
+| Unexpected internal failure | 500 | -32603 (no details) |
+
+## Authentication
+
+`tools/call` always requires `Authorization: Bearer <sessionToken>`, the same guest session the REST API uses
+(`POST /api/v1/sessions` returns `{ sessionToken, expiresAt, limits }`, TTL 60 minutes, rate-limited).
+`initialize`, `server/discover`, `ping`, `tools/list` and notifications are unauthenticated so clients can connect
+and discover tools first. A missing token yields `WWW-Authenticate: Bearer realm="sentinel"`, an invalid or expired
+one adds `error="invalid_token"`. Tokens are never put in URLs, logs or tool results.
+
+This is a custom bearer scheme permitted by the MCP base protocol; the OAuth 2.1 based MCP Authorization
+specification (Protected Resource Metadata, dynamic client registration) is **not** implemented.
+
+## Tools
+
+All input schemas are strict JSON Schema 2020-12 objects (`additionalProperties: false`), mirroring
+`docs/handoff/intent.schema.json` and `receipt.schema.json`. The service re-validates everything.
+
+| Tool | Input | Annotations (readOnly / destructive / idempotent / openWorld) | Service call |
+| --- | --- | --- | --- |
+| `sentinel_assess` | `{ intent: Intent }` | false / false / true / true | `assess` |
+| `sentinel_get_assessment` | `{ assessmentId }` | true / false / true / false | `getAssessment` (owner only) |
+| `sentinel_watch_start` | `{ intent: Intent, durationSec?: 60..3600 }` | false / false / false / true | `startWatch` |
+| `sentinel_watch_status` | `{ watchId }` | true / false / true / false | `getWatch` (owner only) |
+| `sentinel_watch_stop` | `{ watchId }` | false / **true** / true / false | `stopWatch` (revokes the watch receipt) |
+| `sentinel_receipt_verify` | `{ receipt: SignedReceipt, intent: Intent without requestId }` | true / false / true / false | injected `verifyReceipt` (`@sentinel/client` `verifyForAction` semantics) |
+
+`Intent` = `{ chain: "solana", mint: <base58 32-byte mint>, side: "ACQUIRE", usdNotional: "<decimal string>",
+policyId: "demo-conservative-v1", requestId: "<8-80 [A-Za-z0-9_-]>" }`. `requestId` is the idempotency key:
+repeating a call with the same arguments returns the stored assessment. Ids (`assessmentId`, `watchId`) must match
+`^[A-Za-z0-9_-]{8,128}$`; ids belonging to another session return `NOT_FOUND`.
+
+Results (`2025-06-18` and later):
+
+* `structuredContent` (validated by clients against each tool's `outputSchema`):
+  * assess / get: `{ assessment: Assessment, provenance }`
+  * watch start: `{ watch: WatchState, assessment, provenance }`
+  * watch status: `{ watch, currentReceipt: SignedReceipt | null, events: WatchEvent[] (last 25), provenance }`
+  * watch stop: `{ watch, provenance }`
+  * verify: `{ proceed, refusals[], checkedAt, receiptId, decision, details[] }`
+  * `provenance = { note, environment, factSources: { CG_REST, CG_WS, SOLANA_RPC, DERIVED, REPLAY_FIXTURE }, disclaimer }`
+    where `factSources` counts the facts actually present in the assessment.
+* exactly one `text` content item: a short server-generated summary with the decision, receipt id, revision and
+  expiry, blocking/review reason codes, and the provenance note
+  "Market data: CoinGecko onchain API; chain data: Solana mainnet RPC" plus the no-trading disclaimer. The summary
+  never echoes third-party text (token or pool names); the full JSON is in `structuredContent` only (the
+  specification's "SHOULD also return the serialized JSON in a TextContent block" is deliberately not followed, to
+  keep model context small and free of hostile text).
+* `2025-03-26` has no `structuredContent`: the same JSON is sent as a second text item.
+
+Errors:
+
+* Protocol errors (`-32602`): unknown tool, `arguments` not an object, `arguments` larger than 8 KiB (UTF-8 JSON).
+* Tool execution errors: `isError: true`, one text item `SENTINEL error <CODE>: <message>`, and
+  `structuredContent: { error: { code, message, retryable, retryAfterSec, details[] } }` with the REST `ApiErrorCode`
+  set (`INVALID_REQUEST`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `PROVIDER_UNAVAILABLE`,
+  `BUDGET_EXHAUSTED`, `KILL_SWITCH`, `INTERNAL`, ...). Argument validation failures are tool errors so models can
+  self-correct. Unknown exceptions become `INTERNAL` / "Internal error" with no stack or message. Error results are
+  exempt from `outputSchema` validation (official SDK behavior).
+* Data gaps are not errors: they come back as `REVIEW` assessments.
+
+### Receipt verification
+
+`sentinel_receipt_verify` is fail-closed: `proceed` is `true` only when the injected verifier returns
+`proceed: true` with no refusals. A structurally invalid receipt returns `proceed: false, refusals: ["SCHEMA"]`
+without calling the verifier. If no verifier is wired the tool returns a `PROVIDER_UNAVAILABLE` tool error; if the
+verifier throws, an `INTERNAL` tool error that says not to act. The lead wires `@sentinel/client`'s
+`verifyForAction` (signature against the published live keyset, issuer, audience, environment, intent and policy
+hash, validity window and live status). For fully independent verification an executor should run
+`@sentinel/client` itself.
+
+## Local stdio server (`packages/mcp-stdio`)
+
+Built on the official SDK (`McpServer` + `serveStdio`, zod v4 schemas via `zod/v4`), exact-pinned dependencies:
+`@modelcontextprotocol/server@2.4.0`, `zod@4.6.7`. It registers the same six tools with the same annotations and
+input properties (checked by an integration test) and forwards them to the REST API:
+`POST /api/v1/assessments`, `GET /api/v1/assessments/:id`, `POST /api/v1/watches`, `GET|DELETE /api/v1/watches/:id`.
+`sentinel_receipt_verify` is delegated to the hosted `/mcp` endpoint (stateless `2025-11-25` `tools/call`), so it is
+as trustworthy as the hosted verifier, not independent. Serves both legacy and 2026-07-28 clients (SDK default).
+
+Environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SENTINEL_BASE_URL` | `https://meku-sentinel.mekusi-team.workers.dev` | Bare origin; `https` required (`http` only for localhost) because a bearer token is attached |
+| `SENTINEL_SESSION_TOKEN` | unset | Use this session; when unset a guest session is created on the first call (and renewed once on `401`) |
+| `SENTINEL_TIMEOUT_MS` | `30000` | Per-request timeout (1000..120000) |
+
+Build and run (Node >= 22.12):
+
+```sh
+pnpm install
+pnpm --filter @sentinel/mcp-stdio build          # -> packages/mcp-stdio/dist/server.mjs (SDK and zod stay external)
+node packages/mcp-stdio/dist/server.mjs            # stdio; diagnostics on stderr, never the token
+```
+
+The source is a single self-contained file, so Node's TypeScript type stripping can also run it directly
+(`node packages/mcp-stdio/src/server.ts`), which the integration test does. It type-checks under the root
+`tsconfig.json` (no separate tsconfig).
+
+Claude Code (placeholders: replace `<SESSION_TOKEN>` and the path; check `claude mcp add --help` for your version):
+
+```sh
+# hosted endpoint over Streamable HTTP
+claude mcp add --transport http meku-sentinel https://meku-sentinel.mekusi-team.workers.dev/mcp \
+  --header "Authorization: Bearer <SESSION_TOKEN>"
+
+# local stdio bridge (guest session created automatically when SENTINEL_SESSION_TOKEN is omitted)
+claude mcp add --transport stdio --env SENTINEL_SESSION_TOKEN=<SESSION_TOKEN> meku-sentinel-stdio \
+  -- node /absolute/path/to/meku-sentinel/packages/mcp-stdio/dist/server.mjs
+```
+
+Claude Desktop / other hosts (`mcpServers` JSON):
+
+```json
+{
+  "mcpServers": {
+    "meku-sentinel": {
+      "command": "node",
+      "args": ["/absolute/path/to/meku-sentinel/packages/mcp-stdio/dist/server.mjs"],
+      "env": { "SENTINEL_SESSION_TOKEN": "<SESSION_TOKEN>" }
+    }
+  }
+}
+```
+
+## Client transcript script
+
+`scripts/mcp-client-transcript.mjs` drives any SENTINEL MCP endpoint with the official
+`@modelcontextprotocol/client` (`Client` + `StreamableHTTPClientTransport`) and prints a JSON transcript of every
+step and every HTTP exchange (allow-listed headers; `Authorization` and the token value are redacted everywhere):
+
+```sh
+SENTINEL_SESSION_TOKEN=<SESSION_TOKEN> node scripts/mcp-client-transcript.mjs \
+  https://meku-sentinel.mekusi-team.workers.dev/mcp --mint <MINT> --notional 100 [--era legacy|auto|2026-07-28]
+# or let it create a guest session:
+node scripts/mcp-client-transcript.mjs <mcpUrl> --mint <MINT> --create-session
+```
+
+Steps: connect (`initialize`, or the `server/discover` probe with `--era auto`), `tools/list`, `sentinel_assess`,
+`sentinel_receipt_verify`, `sentinel_watch_start`, `sentinel_watch_status`, `sentinel_watch_stop`, and a
+post-stop `sentinel_receipt_verify` (expected to refuse). Each run creates real assessments and a short watch on the
+target deployment (consuming its provider budget); intents remain hypothetical.
+
+## Tests
+
+| File | Environment | What it proves |
+| --- | --- | --- |
+| `apps/worker/test/mcp.test.ts` | unit (Web `Request`/`Response`, synthetic fake service) | transport checks, both eras, negotiation, batching, auth, every tool, error mapping, owner scoping |
+| `tests/integration/mcp-official-client.test.ts` | local integration (node:http on 127.0.0.1, synthetic fake service; not hosted) | official SDK client interop in legacy, auto/modern and pinned 2026-07-28 modes, client-side `outputSchema` validation (with a negative control), 2025-03-26 downgrade, 401, the transcript script, and the stdio bridge spawned via the official `StdioClientTransport` |
+
+`apps/worker/test/mcp-fake-service.ts` is the shared synthetic test double (no network, fake signatures).
+The root `vitest.config.ts` projects currently include neither `apps/*/test/**` nor `tests/integration/**`; the
+lead needs to add them (for example `apps/worker/test/**/*.test.ts` to `unit` and an `integration` project for
+`tests/integration/**`). The integration test spawns Node child processes and must run in a Node environment.
+
+## Limitations
+
+* MCP registry listing was **NOT** done (no submission to the MCP Registry or any directory).
+* The hosted `/mcp` endpoint was not exercised by this lane: all interop evidence is local (the transcript script is
+  ready to capture hosted evidence once deployed).
+* No OAuth-based MCP authorization; guest bearer sessions only (60-minute TTL). MCP calls go through the same
+  `SentinelService` as REST, so the service-side quotas and rate limits apply to them as well.
+* No resources, prompts, completions, logging, progress notifications or tasks; `tools.listChanged` is `false`.
+* No SSE streaming of results; `subscriptions/listen` is acknowledged with an empty filter and closed immediately.
+* `tools/call` responses are synchronous; an assessment can take several seconds while evidence is collected.
+* Watch events are delivered by polling `sentinel_watch_status`; live streaming is the REST SSE endpoint
+  `GET /api/v1/watches/:id/events`.
+* Results contain untrusted third-party text (token and pool names, AI explanations) in `structuredContent`;
+  hosts should treat it as data. The server instructions say so.
+* Size: the MCP modules are about 27 KB minified; the handler bundle including the `@sentinel/contracts` helpers it
+  imports is about 33 KB minified / 12 KB gzip (measured with esbuild).
