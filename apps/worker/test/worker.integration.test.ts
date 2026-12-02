@@ -229,3 +229,27 @@ describe('deploy staging relay (content-addressed, manifest-authorized)', () => 
     expect((await call(`/__stage/${h}`, { method: 'GET' })).status).toBe(405);
   });
 });
+
+describe('MCP over the real service (workerd)', () => {
+  const rpc = async (t: string, body: unknown) => {
+    const r = await call('/mcp', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${t}`, 'mcp-protocol-version': '2025-11-25' } });
+    return { status: r.status, json: (await r.json()) as { result?: { isError?: boolean; structuredContent?: Record<string, unknown>; content?: Array<{ text: string }> }; error?: unknown } };
+  };
+  it('initialize, tools/list and tools/call sentinel_assess + sentinel_receipt_verify against the real service', async () => {
+    const t = await session();
+    const init = await rpc(t, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    expect(init.status).toBe(200);
+    const list = await rpc(t, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    expect(JSON.stringify(list.json)).toContain('sentinel_assess');
+    const i = intent();
+    const a = await rpc(t, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sentinel_assess', arguments: { intent: i } } });
+    expect(a.json.result?.isError, JSON.stringify(a.json).slice(0, 600)).not.toBe(true);
+    const sc = a.json.result!.structuredContent as { assessment?: { receipt: unknown; intent: unknown; decision: string } };
+    expect(['ALLOW', 'REVIEW', 'BLOCK']).toContain(sc.assessment!.decision);
+    const v = await rpc(t, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'sentinel_receipt_verify', arguments: { receipt: sc.assessment!.receipt, intent: i } } });
+    expect(v.json.result?.isError, JSON.stringify(v.json).slice(0, 600)).not.toBe(true);
+    const vr = v.json.result!.structuredContent as { proceed: boolean; refusals: string[] };
+    if (sc.assessment!.decision === 'ALLOW') expect(vr.proceed).toBe(true);
+    else expect(vr.refusals).toContain('NOT_ALLOW');
+  });
+});

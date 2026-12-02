@@ -138,7 +138,6 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   }],
 ];
 
-let mcpHandler: ((req: Request) => Promise<Response>) | null = null;
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -148,7 +147,8 @@ export default {
     try {
       if (url.pathname === '/mcp') {
         const svc = service(env);
-        const handler = (mcpHandler ??= createMcpHttpHandler(svc, (r) => authenticate(env, r), {
+        // Built per request: Durable Object stubs are request-scoped I/O objects in Workers and must not be reused across requests.
+        const handler = createMcpHttpHandler(svc, (r) => authenticate(env, r), {
           serverName: 'meku-sentinel', serverVersion: env.BUILD_SHA ?? 'dev', allowedOrigins: [originOf(env)], maxBodyBytes: 16_384,
           // Same independent verifier as the external CLI; its two public reads are answered in-process from the live service.
           verifyReceipt: async (receipt, intent) => {
@@ -171,7 +171,7 @@ export default {
             });
             return { proceed: r.proceed, refusals: [...r.refusals], checkedAt: r.checkedAt };
           },
-        }));
+        });
         return withHeaders(await handler(req), requestId);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
