@@ -452,8 +452,15 @@ export interface WatchState {
   createdAt: string;
   expiresAt: string;
   revision: number;
+  /** The subject's latest receipt, whatever its state (see currentReceiptState). */
   currentReceiptId: string | null;
+  /** Non-null only while the watch is ACTIVE and currentReceiptState is CURRENT: never a revoked, superseded or expired receipt's decision. */
   currentDecision: Decision | null;
+  /**
+   * Additive (release review CORRECTNESS-6): read-time state of currentReceiptId, same rule as GET /receipts/:id/status
+   * (null when the subject has no receipt yet). Always sent by this Worker.
+   */
+  currentReceiptState?: 'CURRENT' | 'SUPERSEDED' | 'REVOKED' | 'EXPIRED' | null;
   currentReceiptExpiresAt: string | null;
   lastCheckAt: string | null;
   nextCheckAt: string | null;

@@ -209,6 +209,32 @@ describe('admin kill switch', () => {
     expect((await call('/api/v1/assessments', jsonInit('POST', intent(), t))).status).toBe(503);
     expect((await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: false }, 'test-admin-token-not-real-000000'))).status).toBe(200);
   });
+
+  // Release review CORRECTNESS-1 / CORRECTNESS-6: the sweep revokes every current live ALLOW, interactive ones included; a
+  // watch that stays ACTIVE no longer reports the revoked receipt as its current decision.
+  it('turning it on revokes every current ALLOW (interactive and watch) and the watch reports no current decision', async () => {
+    const t = await session();
+    const a = ((await (await call('/api/v1/assessments', jsonInit('POST', intent(), t))).json()) as { assessment: Assessment }).assessment;
+    expect(a.decision).toBe('ALLOW');
+    const w = (await (await call('/api/v1/watches', jsonInit('POST', { intent: intent({ usdNotional: '240' }), durationSec: 120 }, t))).json()) as { watch: { watchId: string }; assessment: Assessment };
+    expect(w.assessment.decision).toBe('ALLOW');
+    const before = (await (await call(`/api/v1/watches/${w.watch.watchId}`, { headers: { authorization: `Bearer ${t}` } })).json()) as { watch: Record<string, unknown>; currentReceipt: unknown };
+    expect(before.watch).toMatchObject({ lifecycle: 'ACTIVE', currentDecision: 'ALLOW', currentReceiptState: 'CURRENT' });
+    expect(before.currentReceipt).not.toBeNull();
+    const ks = await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: true }, 'test-admin-token-not-real-000000'));
+    expect(ks.status).toBe(200);
+    expect(((await ks.json()) as { live: { revoked: number } }).live.revoked).toBeGreaterThanOrEqual(2);
+    for (const r of [a.receipt, w.assessment.receipt]) {
+      const st = (await (await call(`/api/v1/receipts/${r.payload.receiptId}/status`)).json()) as { state: string; revokedReason: string };
+      expect(st).toMatchObject({ state: 'REVOKED', revokedReason: 'KILL_SWITCH' });
+    }
+    const after = (await (await call(`/api/v1/watches/${w.watch.watchId}`, { headers: { authorization: `Bearer ${t}` } })).json()) as { watch: Record<string, unknown>; currentReceipt: unknown; events: Array<{ type: string; data: Record<string, unknown> }> };
+    expect(after.watch).toMatchObject({ lifecycle: 'ACTIVE', currentDecision: null, currentReceiptState: 'REVOKED', currentReceiptId: w.assessment.receipt.payload.receiptId });
+    expect(after.currentReceipt).toBeNull();
+    expect(after.events.some((e) => e.type === 'RECEIPT_REVOKED' && e.data.reason === 'KILL_SWITCH')).toBe(true);
+    expect((await call('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: false }, 'test-admin-token-not-real-000000'))).status).toBe(200);
+    await call(`/api/v1/watches/${w.watch.watchId}`, { method: 'DELETE', headers: { authorization: `Bearer ${t}` } });
+  });
 });
 
 describe('deploy staging relay (content-addressed, manifest-authorized)', () => {
@@ -290,14 +316,14 @@ describe('MCP over the real service (workerd)', () => {
     }
     const ga = await tool(other, 'sentinel_get_assessment', { assessmentId: st.structuredContent.assessment.assessmentId });
     expect(ga.structuredContent.error.code).toBe('NOT_FOUND');
-    // stop revokes; the real service keeps the last decision on the stopped watch, the MCP text must not call it current
+    // stop revokes; the real service keeps naming the receipt (REVOKED) on the stopped watch but reports no decision for it
     const stop = await tool(t, 'sentinel_watch_stop', { watchId });
-    expect(stop.structuredContent.watch).toMatchObject({ lifecycle: 'STOPPED', currentDecision: 'ALLOW', currentReceiptId: receipt.payload.receiptId });
-    expect(stop.content[0]!.text).not.toMatch(/Current decision/);
+    expect(stop.structuredContent.watch).toMatchObject({ lifecycle: 'STOPPED', currentDecision: null, currentReceiptState: 'REVOKED', currentReceiptId: receipt.payload.receiptId });
+    expect(stop.content[0]!.text).not.toMatch(/Current decision /);
     expect(stop.content[0]!.text).toContain('is NOT current');
     const status = await tool(t, 'sentinel_watch_status', { watchId });
     expect(status.structuredContent.currentReceipt).toBeNull();
-    expect(status.content[0]!.text).not.toMatch(/Current decision/);
+    expect(status.content[0]!.text).not.toMatch(/Current decision /);
     const after = await tool(t, 'sentinel_receipt_verify', { receipt, intent: expected });
     expect(after.structuredContent.proceed).toBe(false);
     expect(after.structuredContent.refusals).toContain('STATUS_NOT_CURRENT');

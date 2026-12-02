@@ -34,10 +34,24 @@ export type Row = Record<string, SqlStorageValue>;
 export class Db {
   constructor(readonly sql: SqlStorage, readonly storage: DurableObjectStorage) {}
 
+  /**
+   * Additive column migrations (SQLite has no ADD COLUMN IF NOT EXISTS): [table, column, declaration]. Existing rows get
+   * NULL, which every reader treats as "unknown".
+   * - subjects.evidence_at: evidence time of the subject's current decision (release review CORRECTNESS-3).
+   */
+  static readonly ADDED_COLUMNS: ReadonlyArray<readonly [string, string, string]> = [['subjects', 'evidence_at', 'INTEGER']];
+
   migrate(): void {
     for (const s of SCHEMA) this.sql.exec(s);
+    for (const [table, column, decl] of Db.ADDED_COLUMNS) {
+      if (!this.hasColumn(table, column)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+    }
     const v = this.getMeta('schema_version');
     if (v === null) this.setMeta('schema_version', String(SCHEMA_VERSION));
+  }
+
+  hasColumn(table: string, column: string): boolean {
+    return this.all<{ name: string }>(`PRAGMA table_info(${table})`).some((r) => r.name === column);
   }
 
   all<T extends Row = Row>(q: string, ...b: SqlStorageValue[]): T[] {
