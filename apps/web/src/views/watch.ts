@@ -1,15 +1,15 @@
 /** Screen 2 — Autonomous watch: real rechecks, receipt status and a streamed event timeline. */
-import { POLICY_ID, parseRfc3339, randomId, type ReceiptStatus, type SignedReceipt, type WatchEvent, type WatchState } from '@sentinel/contracts';
-import { ApiFailure } from '../api';
-import { bindWatch, normalize, sameIntent } from '../bind';
-import { runConsumer, type AppCtx } from '../context';
-import { h, type El } from '../dom';
-import { fmtAge, fmtCountdown, fmtDuration, fmtTime, fmtUsd, safeText } from '../format';
-import { readWatchEvent } from '../guards';
+import type { ReceiptStatus, SignedReceipt, WatchEvent, WatchState } from '@sentinel/contracts';
+import type { AppCtx } from '../context';
+import type { El } from '../dom';
+// Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
+import {
+  ApiFailure, POLICY_ID, announce, bindWatch, button, copyable, errorBox, fmtAge, fmtCountdown, fmtDuration, fmtTime, fmtUsd, h,
+  intentForm, kv, normalize, notice, num, parseRfc3339, randomId, readWatchEvent, runConsumer, safeText, sameIntent, sectionHead, setBusy, tag,
+} from '../shared';
 import { abortableSleep, consumeEventStream, type StreamState } from '../sse';
-import { announce, button, copyable, errorBox, kv, notice, num, sectionHead, setBusy, tag, type Scope } from '../ui';
+import type { Scope } from '../ui';
 import { renderAssessment, renderReport, retireDecision, statusLine } from './assessment';
-import { intentForm } from './intentForm';
 
 /** Human label for an event type: NO_CHANGE is spelled out so it is never confused with "no data". */
 export const eventText = (t: string): string =>

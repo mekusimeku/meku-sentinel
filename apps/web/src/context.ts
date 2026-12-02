@@ -52,7 +52,7 @@ export async function consumerPins(origin: string, env: Environment, pol: { conf
  * submitted and `env` the environment of the screen — never values taken from the response.
  */
 export async function runConsumer(ctx: AppCtx, receipt: SignedReceipt, intent: NormalizedIntent | null, env: Environment, consumer: string): Promise<VerificationReport> {
-  const [{ verifyReceiptInBrowser }, pol] = await Promise.all([lazy('verify', () => import('./verify')), ctx.policy()]);
+  const [{ verifyReceiptInBrowser }, pol] = await Promise.all([lazy('verify'), ctx.policy()]);
   return verifyReceiptInBrowser(receipt, {
     consumer,
     environment: env,

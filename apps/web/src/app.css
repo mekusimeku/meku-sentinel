@@ -194,6 +194,9 @@ summary { cursor: pointer; font-weight: 700; }
 .dec-BLOCK { background: var(--ink); color: #fff; padding: 0 4px; }
 
 .plain li { padding: 4px 0; overflow-wrap: anywhere; }
+/* Static note in index.html that app.js replaces at boot; it appears only if that has not happened after a moment. */
+#boot-note { animation: boot-note 0s 1.2s both; }
+@keyframes boot-note { from { visibility: hidden; } to { visibility: visible; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

@@ -13,9 +13,9 @@ import { judgeView } from './views/judge';
 type View = (ctx: AppCtx, scope: Scope, id: string | null) => El;
 /** Screens other than Judge mode are separate chunks, fetched with Subresource Integrity on first use (lazy.ts). */
 const LAZY_VIEWS: Record<'watch' | 'lab' | 'developers', () => Promise<View>> = {
-  watch: () => lazy('watch', () => import('./views/watch')).then((m) => m.watchView),
-  lab: () => lazy('lab', () => import('./views/lab')).then((m) => m.labView),
-  developers: () => lazy('developers', () => import('./views/developers')).then((m) => m.developersView),
+  watch: () => lazy('watch').then((m) => m.watchView),
+  lab: () => lazy('lab').then((m) => m.labView),
+  developers: () => lazy('developers').then((m) => m.developersView),
 };
 
 export type Route = { name: 'judge' | 'lab' | 'developers' | 'watch'; id: string | null };

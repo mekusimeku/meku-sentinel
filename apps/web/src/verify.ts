@@ -6,12 +6,11 @@
  * and the browser's WebCrypto Ed25519. A receipt is accepted for a hypothetical action only when
  * every check passes; network failures, unsupported crypto and malformed documents fail closed.
  */
+import type { Clock, Environment, FetchLike, KeySet, NormalizedIntent, PublicKeyEntry, ReceiptStatus, SignedReceipt } from '@sentinel/contracts';
+// Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
 import {
-  base64UrlDecode, canonicalize, intentHash, parseRfc3339, toRfc3339, utf8,
-  type Clock, type Environment, type FetchLike, type KeySet, type NormalizedIntent, type PublicKeyEntry, type ReceiptStatus, type SignedReceipt,
-} from '@sentinel/contracts';
-import { canonDecimal, safeText } from './format';
-import { readKeySet, readReceipt, readReceiptStatus } from './guards';
+  base64UrlDecode, canonDecimal, canonicalize, intentHash, parseRfc3339, readKeySet, readReceipt, readReceiptStatus, safeText, toRfc3339, utf8,
+} from './shared';
 
 export { canonDecimal };
 

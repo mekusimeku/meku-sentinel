@@ -1,10 +1,11 @@
 /** Screen 3 — Challenge Lab: labeled REPLAY / CONTROLLED TEST of supersede, revoke and refusal. */
 import type { Assessment, NormalizedIntent, ReceiptStatus } from '@sentinel/contracts';
-import { ApiFailure, type ReplayChange } from '../api';
-import { bindAssessment, normalize, sameIntent } from '../bind';
-import { runConsumer, type AppCtx } from '../context';
-import { h, type El } from '../dom';
-import { button, errorBox, fromTemplate, notice, sectionHead, setBusy, tag, type Scope } from '../ui';
+import type { ReplayChange } from '../api';
+import type { AppCtx } from '../context';
+import type { El } from '../dom';
+// Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
+import { ApiFailure, bindAssessment, button, errorBox, fromTemplate, h, normalize, notice, runConsumer, sameIntent, sectionHead, setBusy, tag } from '../shared';
+import type { Scope } from '../ui';
 import { renderAssessment, renderReport, statusLine } from './assessment';
 
 const CHANGES: Array<[ReplayChange, string, string]> = [

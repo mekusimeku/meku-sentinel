@@ -3,7 +3,7 @@
  * review probes: the page binds results to the intent it submitted and to the screen's environment
  * (P2, P8), headlines the signed decision (P1), retires expired decisions (P4), degrades a single
  * malformed fact (P5), labels evidence honestly (P6), binds links to their purpose, and refuses to
- * run lazy code that fails Subresource Integrity.
+ * run lazy code that fails Subresource Integrity (every file: tests/ui/sri.spec.ts).
  */
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
@@ -140,19 +140,23 @@ test('the Lab holds injected receipts to the pinned baseline intent', async ({ p
 });
 
 test('lazy screens refuse to run when a file fails Subresource Integrity', async ({ page }) => {
+  // Every JS file, initial and lazy, is tampered in turn in tests/ui/sri.spec.ts; this keeps the original Lab case.
   const manifest = JSON.parse(readFileSync(`${DIST}web-manifest.json`, 'utf8')) as { lazy: Record<string, string[]> };
   const labJs = manifest.lazy.lab!.filter((f) => f.endsWith('.js')).at(-1)!;
-  const tampered = await startStatic((file, body) => (file === labJs ? Buffer.concat([body, Buffer.from('\nglobalThis.__tampered = 1;\n')]) : body));
+  const tampered = await startStatic((file, body) => (file === labJs ? Buffer.concat([Buffer.from('globalThis.__tampered = 1;\n'), body]) : body));
   try {
     await mockApi(page, w);
     await page.goto(`${tampered.url}/#/lab`);
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Screen unavailable');
+    // Explicit page states only (no sleeps), with a generous bound for a loaded machine.
+    await expect(page.locator('#main h1')).toHaveText('Screen unavailable', { timeout: 20_000 });
     await expect(page.getByRole('alert')).toContainText('LOAD_FAILED');
+    expect(tampered.requests.get(labJs)).toBe(1);
     expect(await page.evaluate('globalThis.__tampered')).toBeUndefined();
     await expect(page.getByRole('button', { name: 'Start controlled replay' })).toHaveCount(0);
     // The untampered screens still work from the same page.
     await page.goto(`${tampered.url}/#/developers`);
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Wire SENTINEL into an agent.');
+    await expect(page.locator('#main h1')).toHaveText('Wire SENTINEL into an agent.', { timeout: 20_000 });
+    expect(await page.evaluate('globalThis.__tampered')).toBeUndefined();
   } finally {
     await tampered.close();
   }

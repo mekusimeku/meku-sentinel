@@ -1,10 +1,14 @@
 /** Renders a full Assessment: decision, reasons, receipt, server timeline, AI trace and evidence. */
-import { parseRfc3339, type AgentTrace, type Assessment, type CapabilityAssessment, type Decision, type DerivedMetric, type NormalizedFact, type Reason, type ReceiptStatus } from '@sentinel/contracts';
+import type { AgentTrace, Assessment, CapabilityAssessment, Decision, DerivedMetric, NormalizedFact, Reason, ReceiptStatus } from '@sentinel/contracts';
 import type { Expect } from '../bind';
-import { PIN, runConsumer, type AppCtx } from '../context';
-import { extLink, h, prefersReducedMotion, safeExternalUrl, type Child, type DetailsEl, type El } from '../dom';
-import { fmtCountdown, fmtDuration, fmtFactValue, fmtTime, fmtUsd, fmtUtc, safeText, shortHash } from '../format';
-import { announce, button, copyable, kv, label, mono, num, sectionHead, setBusy, tag, type Scope } from '../ui';
+import type { AppCtx } from '../context';
+import type { Child, DetailsEl, El } from '../dom';
+// Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
+import {
+  PIN, announce, button, copyable, extLink, fmtCountdown, fmtDuration, fmtFactValue, fmtTime, fmtUsd, fmtUtc, h, kv, label, mono, num,
+  parseRfc3339, prefersReducedMotion, runConsumer, safeExternalUrl, safeText, sectionHead, setBusy, shortHash, tag,
+} from '../shared';
+import type { Scope } from '../ui';
 import type { VerificationReport } from '../verify';
 
 export const ALLOW_MEANING = 'ALLOW means only: passes this configured policy at this instant — not advice, not a guarantee, not a spending permission.';

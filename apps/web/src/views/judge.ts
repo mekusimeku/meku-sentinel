@@ -10,7 +10,7 @@ import { button, errorBox, fromTemplate, sectionHead, setBusy, type Scope } from
 import { intentForm } from './intentForm';
 
 /** The result renderer is only needed once a decision arrives; it loads (with SRI) while the request runs. */
-const loadRenderer = () => lazy('assessment', () => import('./assessment')).then((m) => m.renderAssessment);
+const loadRenderer = () => lazy('assessment').then((m) => m.renderAssessment);
 
 export const elapsedText = (ms: number): string => (ms < 60_000 ? `${(Math.floor(ms / 100) / 10).toFixed(1)} s` : fmtDuration(ms));
 const scrollOpts = (): { behavior: 'auto' | 'smooth'; block: 'start' } => ({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });

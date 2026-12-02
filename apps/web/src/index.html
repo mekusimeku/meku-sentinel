@@ -12,7 +12,6 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/app.css" integrity="%CSS_SRI%">
 <meta name="sentinel-lazy" content="%LAZY%">
-%PRELOAD%
 <script type="module" src="/app.js" integrity="%JS_SRI%"></script>
 </head>
 <body>
@@ -22,7 +21,7 @@
 <nav class="nav" aria-label="Primary"><a href="#/" data-route="judge">Assess</a><a href="#/watch" data-route="watch">Watch</a><a href="#/lab" data-route="lab">Challenge Lab</a><a href="#/developers" data-route="developers">Developers</a></nav>
 <div class="badge-wrap" role="status" aria-live="polite"><span class="badge badge-UNKNOWN" id="live-badge" title="Health not confirmed"><span class="badge-dot" aria-hidden="true"></span><span class="badge-text">UNKNOWN</span></span></div>
 </div></header>
-<main id="main" tabindex="-1"><noscript><div class="view"><p>The SENTINEL interface needs JavaScript. The REST API and its documentation are in the public repository; service health is at /api/v1/health.</p></div></noscript></main>
+<main id="main" tabindex="-1"><div class="view" id="boot-note"><p class="muted">Starting the interface… If this message stays, the interface did not start: JavaScript is off, or a file failed its integrity check and nothing was executed.</p></div><noscript><div class="view"><p>The SENTINEL interface needs JavaScript. The REST API and its documentation are in the public repository; service health is at /api/v1/health.</p></div></noscript></main>
 <footer class="site-footer"><div class="wrap footer-inner">
 <p><strong>MEKU SI · SENTINEL</strong> — a decision firewall. It never trades, holds keys, signs transactions or moves funds. Not financial advice.</p>
 <p class="small">On-chain data provided by GeckoTerminal · Powered by CoinGecko API. Chain data: Solana mainnet RPC. Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.</p>
