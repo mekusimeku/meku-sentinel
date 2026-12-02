@@ -137,6 +137,13 @@ export interface TopAccountsInput {
   slot: string | null;
 }
 
+/** CoinGecko holders distribution (beta): share of total supply held by the top-20 holders (all wallet types). Calibration C2. */
+export interface HolderConcentrationInput {
+  top20SharePct: string; // decimal percent string, e.g. "71.0616" (= top_10 + 11_20)
+  holdersCount: string | null;
+  lastUpdated: string; // provider timestamp (also EvidenceField.observedAt)
+}
+
 /** Downgrade-only challenge produced by an optional (planner-selected) read tool. */
 export interface ChallengeFinding {
   code: 'CHALLENGE_DISCREPANCY';
@@ -150,6 +157,8 @@ export interface PolicyEvidence {
   mintAccount: EvidenceField<MintAccountInfo>;
   supplyCheck: EvidenceField<{ supplyRaw: string; decimals: number; slot: string | null }>;
   topAccounts: EvidenceField<TopAccountsInput>;
+  /** Optional alternative concentration source (calibration C2). Undefined/not OK => not available. */
+  holderConcentration?: EvidenceField<HolderConcentrationInput>;
   pool: EvidenceField<PoolSelection>;
   pricePrimary: EvidenceField<PricePoint>;
   priceSecondary: EvidenceField<PricePoint>;
@@ -233,7 +242,8 @@ export interface PolicyConfig {
   return5mToleranceSec: number;
   maxTopAccountShare: string;
   topAccountsSample: number;
-  requireTopAccounts: boolean;
+  requireTopAccounts: boolean; // concentration evidence required (chain top accounts OR CoinGecko holders, see C2)
+  holderConcentrationMaxAgeSec?: number; // C2: max age of CoinGecko holders data (provider last_updated)
   requirePriceCrossCheck: boolean;
   marketPriceMaxAgeSec: number;
   marketSnapshotMaxAgeSec: number;
