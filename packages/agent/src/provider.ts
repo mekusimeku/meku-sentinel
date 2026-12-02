@@ -43,8 +43,9 @@ const PROFILES: Readonly<Record<string, ModelProfile>> = {
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast': { format: 'legacy', extra: {}, reasoningTokenAllowance: 0 },
   '@cf/mistralai/mistral-small-3.1-24b-instruct': { format: 'legacy', extra: {}, reasoningTokenAllowance: 0 },
   '@cf/openai/gpt-oss-120b': { format: 'chat', extra: { reasoning_effort: 'low' }, reasoningTokenAllowance: 600 },
-  // 20b at ~127 tokens/s: PLAN 450 + 450 = 900 tokens (~7 s worst case), EXPLAIN 600 + 450 = 1,050 (~8.3 s).
-  '@cf/openai/gpt-oss-20b': { format: 'chat', extra: { reasoning_effort: 'low' }, reasoningTokenAllowance: 450 },
+  // 20b at ~127 tokens/s: PLAN and EXPLAIN 450 + 350 = 800 tokens (~6.3 s worst case, a runaway included), so a
+  // runaway ends inside the 9 s call cap and the bounded repair attempt can still run. Normal: 174-359 tokens.
+  '@cf/openai/gpt-oss-20b': { format: 'chat', extra: { reasoning_effort: 'low' }, reasoningTokenAllowance: 350 },
   '@cf/qwen/qwen3.8-27b': { format: 'chat', extra: { chat_template_kwargs: { enable_thinking: false } }, reasoningTokenAllowance: 0 },
 };
 

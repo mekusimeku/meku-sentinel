@@ -295,8 +295,14 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
         calls.push({ provider: 'WORKERS_AI', route: `AI.run ${provider.model.replace(/[^A-Za-z0-9@/._:-]/g, '').slice(0, 96)}`, at: toRfc3339(t0), ms, httpStatus: null, outcome: callOutcome(failure, invalid) });
       };
       if (failure !== null || text === null) {
-        record(false, failure ?? 'EMPTY_OUTPUT', false);
-        trace.status = worseStatus(trace.status, statusForFailure(failure ?? 'EMPTY_OUTPUT'));
+        const code = failure ?? 'EMPTY_OUTPUT';
+        record(false, code, code === 'EMPTY_OUTPUT');
+        // An empty output (e.g. a length-capped runaway of hidden reasoning) is a malformed output: repair once.
+        if (code === 'EMPTY_OUTPUT') {
+          invalidSeen = true;
+          continue;
+        }
+        trace.status = worseStatus(trace.status, statusForFailure(code));
         break;
       }
       const parsed = parseModelJson(text);

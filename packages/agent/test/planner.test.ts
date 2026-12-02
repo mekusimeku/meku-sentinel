@@ -242,10 +242,21 @@ describe('runPlanner: disabled / failing provider', () => {
       expect(tools.calls).toEqual([]);
     }
   });
-  it('empty output => INVALID_OUTPUT', async () => {
-    const provider = { provider: 'p', model: 'm', complete: async () => ({ text: null as unknown as string, inputTokens: null, outputTokens: null }) };
+  it('empty output twice (first try and the repair attempt) => INVALID_OUTPUT, two recorded calls', async () => {
+    let n = 0;
+    const provider = { provider: 'p', model: 'm', complete: async () => (n++, { text: null as unknown as string, inputTokens: null, outputTokens: null }) };
     const out = await runPlanner(provider, fakeTools(), await input());
     expect(out.trace.status).toBe('INVALID_OUTPUT');
+    expect(n).toBe(2);
+    expect(out.trace.modelCalls.map((m) => m.error)).toEqual(['EMPTY_OUTPUT', 'EMPTY_OUTPUT']);
+  });
+  it('an empty first output (length-capped runaway) is repaired once and the valid plan runs', async () => {
+    let n = 0;
+    const provider = { provider: 'p', model: 'm', complete: async () => (n++ === 0 ? { text: null as unknown as string, inputTokens: 1, outputTokens: 800 } : { text: JSON.stringify(validPlan()), inputTokens: 1, outputTokens: 200 }) };
+    const tools = fakeTools();
+    const out = await runPlanner(provider, tools, await input({ maxRounds: 1 }));
+    expect(out.trace.status).toBe('OK');
+    expect(tools.calls).toEqual([{ tool: 'pool_price_crosscheck', args: { pool: POOL_B } }]);
   });
 });
 

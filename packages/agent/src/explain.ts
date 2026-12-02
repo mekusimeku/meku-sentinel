@@ -82,57 +82,78 @@ export async function explain(provider: ModelProvider | null, a: ExplainInput): 
     trace.status = worseStatus(trace.status, 'TIMEOUT');
     return trace;
   }
-  const timeoutMs = Math.min(AGENT_LIMITS.explainCallCapMs, left);
   const listed = a.facts.slice(0, 64);
   const known = new Set(a.facts.map((f) => f.id));
-  const t0 = clock.now();
-  let text: string | null = null;
+  // One bounded repair attempt, as in PLAN: an empty (e.g. length-capped runaway reasoning), malformed or
+  // schema-invalid output is re-requested once if the deadline still allows a model call. Every attempt is
+  // recorded; a timeout or provider error is never retried.
+  let v: Record<string, unknown> | null = null;
+  let ms = 0;
   let tokens = { inputTokens: null as number | null, outputTokens: null as number | null };
-  let failure: ReturnType<typeof failureCode> | null = null;
-  try {
-    const c = await raceTimeout(
-      attempt(() =>
-        provider.complete({
-          system: explainSystemPrompt(a.result.decision),
-          user: buildExplainUser({ intent: a.intent, result: a.result, facts: a.facts }),
-          jsonSchema: explainSchema(listed.map((f) => f.id)),
-          maxTokens: AGENT_LIMITS.explainMaxTokens,
-          timeoutMs,
-        }),
-      ),
-      timeoutMs,
-    );
-    text = typeof c?.text === 'string' ? c.text : null;
-    tokens = { inputTokens: c?.inputTokens ?? null, outputTokens: c?.outputTokens ?? null };
-  } catch (e) {
-    failure = failureCode(e);
+  for (let tryNo = 1; tryNo <= 2 && v === null; tryNo++) {
+    const tryLeft = remainingMs(clock, deadline);
+    if (tryLeft < AGENT_LIMITS.minModelCallMs) {
+      if (tryNo === 1) trace.status = worseStatus(trace.status, 'TIMEOUT');
+      break;
+    }
+    const timeoutMs = Math.min(AGENT_LIMITS.explainCallCapMs, tryLeft);
+    const t0 = clock.now();
+    let text: string | null = null;
+    tokens = { inputTokens: null, outputTokens: null };
+    let failure: ReturnType<typeof failureCode> | null = null;
+    try {
+      const c = await raceTimeout(
+        attempt(() =>
+          provider.complete({
+            system: explainSystemPrompt(a.result.decision),
+            user: buildExplainUser({ intent: a.intent, result: a.result, facts: a.facts }),
+            jsonSchema: explainSchema(listed.map((f) => f.id)),
+            maxTokens: AGENT_LIMITS.explainMaxTokens,
+            timeoutMs,
+          }),
+        ),
+        timeoutMs,
+      );
+      text = typeof c?.text === 'string' ? c.text : null;
+      tokens = { inputTokens: c?.inputTokens ?? null, outputTokens: c?.outputTokens ?? null };
+    } catch (e) {
+      failure = failureCode(e);
+    }
+    if (failure === null && text === null) failure = 'EMPTY_OUTPUT';
+    ms = Math.max(0, clock.now() - t0);
+    if (failure !== null || text === null) {
+      const code = failure ?? 'EMPTY_OUTPUT';
+      trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: code });
+      if (code === 'EMPTY_OUTPUT' && tryNo === 1) continue;
+      trace.status = worseStatus(trace.status, statusForFailure(code));
+      return trace;
+    }
+    const parsed = parseModelJson(text);
+    if (!parsed.ok) {
+      trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'INVALID_JSON' });
+      reject({ kind: 'SCHEMA', detail: `explanation${tryNo > 1 ? ' (repair attempt)' : ''}: ${parsed.detail}` });
+      if (tryNo > 1) trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+      continue;
+    }
+    if (!Array.isArray(parsed.value.sentences)) {
+      trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'SCHEMA' });
+      reject({ kind: 'SCHEMA', detail: `explanation${tryNo > 1 ? ' (repair attempt)' : ''}: sentences missing or not an array` });
+      if (tryNo > 1) trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+      continue;
+    }
+    v = parsed.value;
   }
-  if (failure === null && text === null) failure = 'EMPTY_OUTPUT';
-  if (failure !== null || text === null) {
-    const code = failure ?? 'EMPTY_OUTPUT';
-    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms: Math.max(0, clock.now() - t0), ...tokens, error: code });
-    trace.status = worseStatus(trace.status, statusForFailure(code));
+  if (v === null) {
+    // Malformed first output and no time for the repair attempt, or both attempts unusable.
+    if (trace.modelCalls.some((m) => m.phase === 'EXPLAIN' && (m.error === 'INVALID_JSON' || m.error === 'SCHEMA' || m.error === 'EMPTY_OUTPUT'))) {
+      trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
+    }
     return trace;
   }
-  const ms = Math.max(0, clock.now() - t0);
-  const parsed = parseModelJson(text);
-  if (!parsed.ok) {
-    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'INVALID_JSON' });
-    reject({ kind: 'SCHEMA', detail: `explanation: ${parsed.detail}` });
-    trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
-    return trace;
-  }
-  const v = parsed.value;
   for (const k of Object.keys(v)) {
     if (k === 'sentences') continue;
     reject(isForbiddenKey(k) ? { kind: 'POLICY_OVERRIDE', detail: `explanation field ${safeLabel(k, 32)} ignored` } : { kind: 'SCHEMA', detail: `unexpected explanation field ${safeLabel(k, 32)} ignored` });
     for (const p of findForbiddenKeys(v[k], `$.${safeLabel(k, 32)}`)) reject({ kind: 'POLICY_OVERRIDE', detail: `nested field ${p} ignored` });
-  }
-  if (!Array.isArray(v.sentences)) {
-    trace.modelCalls.push({ phase: 'EXPLAIN', ok: false, ms, ...tokens, error: 'SCHEMA' });
-    reject({ kind: 'SCHEMA', detail: 'explanation: sentences missing or not an array' });
-    trace.status = worseStatus(trace.status, 'INVALID_OUTPUT');
-    return trace;
   }
   trace.modelCalls.push({ phase: 'EXPLAIN', ok: true, ms, ...tokens, error: null });
   const accepted: AgentSentence[] = [];

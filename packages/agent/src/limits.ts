@@ -42,7 +42,7 @@ export const AGENT_LIMITS = Object.freeze({
    * inside the per-call cap so the bounded repair attempt can still run.
    */
   planMaxTokens: 450,
-  explainMaxTokens: 600,
+  explainMaxTokens: 450,
 });
 
 export const AI_PROVIDER_ID = 'cloudflare-workers-ai';

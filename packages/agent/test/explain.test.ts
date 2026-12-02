@@ -186,7 +186,30 @@ describe('explain', () => {
     expect(t1.status).toBe('INVALID_OUTPUT');
     const t2 = await explain(fakeProvider([{ sentences: 'text' }]), await args());
     expect(t2.status).toBe('INVALID_OUTPUT');
-    expect(traceKinds(t2)).toEqual(['SCHEMA']);
+    expect(traceKinds(t2)).toEqual(['SCHEMA', 'SCHEMA']); // first output and the one repair attempt
+    expect(t2.modelCalls.map((m) => m.error)).toEqual(['SCHEMA', 'SCHEMA']);
+  });
+  it('a malformed first output is repaired once: the valid second output is used and both calls are recorded', async () => {
+    const provider = fakeProvider(['not json', validExplanation()]);
+    const t = await explain(provider, await args());
+    expect(provider.requests).toHaveLength(2);
+    expect(t.status).toBe('OK');
+    expect(t.modelCalls.map((m) => [m.ok, m.error])).toEqual([[false, 'INVALID_JSON'], [true, null]]);
+    expect(t.explanation.some((x) => x.origin === 'MODEL')).toBe(true);
+  });
+  it('an empty first output (length-capped runaway reasoning) is repaired once', async () => {
+    let n = 0;
+    const provider = { provider: 'p', model: 'm', requests: [] as unknown[], complete: async () => (n++ === 0 ? { text: null as unknown as string, inputTokens: 1, outputTokens: 800 } : { text: JSON.stringify(validExplanation()), inputTokens: 1, outputTokens: 200 }) };
+    const t = await explain(provider as never, await args());
+    expect(n).toBe(2);
+    expect(t.status).toBe('OK');
+    expect(t.modelCalls.map((m) => m.error)).toEqual(['EMPTY_OUTPUT', null]);
+  });
+  it('a timeout or provider error is never retried', async () => {
+    const provider = fakeProvider([new Error('down'), validExplanation()]);
+    const t = await explain(provider, await args());
+    expect(provider.requests).toHaveLength(1);
+    expect(t.status).toBe('DEGRADED');
   });
   it('keeps a worse planner status and does not mutate the input trace', async () => {
     const base: AgentTrace = { ...newTrace(fakeProvider([])), status: 'TIMEOUT', rejected: [{ kind: 'UNKNOWN_TOOL', detail: 'x' }] };

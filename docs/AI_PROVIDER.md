@@ -182,9 +182,11 @@ After the switch, hosted PLAN calls at 678e28b timed out again: 8.5–8.9 s, 3 o
   - The planner offers only tools whose arguments can be satisfied (pool tools need at least one eligible pool), and skips PLAN
     entirely when nothing usable remains. The trace then carries `NO_USABLE_TOOL_NOTE`, with no model call and no budget spent.
   - The worker offers no optional tools without CoinGecko access.
-  - Output caps were lowered so that a runaway ends inside the per-call cap and the bounded repair attempt can still run. PLAN is now
-    450 + 450 reasoning tokens (≈ 7 s worst case at ~127 tokens/s) and EXPLAIN 600 + 450 (≈ 8.3 s). Measured normal completions are
-    174–359 tokens in total.
+  - Output caps were lowered so that a runaway ends inside the per-call cap. PLAN and EXPLAIN are each 450 + 350 reasoning tokens:
+    800 in total, ≈ 6.3 s worst case at ~127 tokens/s. Measured normal completions are 174–359 tokens in total. The first try, at
+    1,050 for EXPLAIN, still let a hosted PYUSD EXPLAIN reach the 9 s cap at 15:51:52 UTC.
+  - Both PLAN and EXPLAIN now make one bounded repair attempt after an empty, malformed or schema-invalid output, when time allows.
+    A length-capped runaway returns no content, so it counts as an empty output. Timeouts and provider errors are never retried.
 
 ## Time budget (`AGENT_LIMITS`)
 
