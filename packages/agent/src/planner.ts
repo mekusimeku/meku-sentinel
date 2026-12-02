@@ -60,7 +60,7 @@ function traceArgs(args: unknown): Record<string, string> {
   if (!isObj(args)) return {};
   const out: Record<string, string> = {};
   for (const k of Object.keys(args).slice(0, 4)) {
-    if (isForbiddenKey(k)) continue; // recorded as POLICY_OVERRIDE / BAD_ARGS; never echoed as a field
+    if (isForbiddenKey(k) || k === '__proto__' || k === 'constructor' || k === 'prototype') continue; // never echoed as a field
     const v = args[k];
     out[safeLabel(k, 32)] = typeof v === 'string' ? safeLabel(v, MAX_ARG_VALUE_CHARS) : '?';
   }
@@ -217,7 +217,7 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
       if (!spec) return rejectCall(round, name, item.args, 'UNKNOWN_TOOL', `tool ${safeLabel(name, 48)} is not in the catalog`);
       if (isObj(item.args)) {
         for (const k of Object.keys(item.args)) {
-          if (!(k in spec.args) && isForbiddenKey(k)) reject({ kind: 'POLICY_OVERRIDE', detail: `tool_calls[${i}].args.${safeLabel(k, 32)} ignored` });
+          if (!Object.hasOwn(spec.args, k) && isForbiddenKey(k)) reject({ kind: 'POLICY_OVERRIDE', detail: `tool_calls[${i}].args.${safeLabel(k, 32)} ignored` });
         }
       }
       const a = checkArgs(spec, item.args, pools);

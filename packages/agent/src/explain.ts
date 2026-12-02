@@ -38,10 +38,11 @@ export function serverSentences(result: PolicyResult, facts: NormalizedFact[]): 
     if (m.value === null || m.status === 'UNAVAILABLE') {
       text = `${label}: unavailable (inputs missing, stale or invalid).`;
     } else {
+      const unit = m.name.endsWith('Sec') ? ' s' : '';
       const approx = m.approximate ? ' (approximate)' : '';
-      const vs = m.threshold !== null ? ` vs ${boundWord(m.comparator)} ${m.threshold}` : '';
+      const vs = m.threshold !== null ? ` vs ${boundWord(m.comparator)} ${m.threshold}${unit}` : '';
       const verdict = m.status === 'VIOLATION' ? 'outside the policy limit' : 'within the policy limit';
-      text = `${label} is ${m.value}${approx}${vs}: ${verdict}.`;
+      text = `${label} is ${m.value}${unit}${approx}${vs}: ${verdict}.`;
     }
     out.push({ text, evidenceIds: ids(m.inputs), origin: 'SERVER' });
   }

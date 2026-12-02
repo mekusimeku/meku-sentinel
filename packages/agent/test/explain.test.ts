@@ -42,12 +42,12 @@ describe('serverSentences', () => {
       ...makeResult('BLOCK'),
       metrics: [
         metric('exposureRatio', '0.0061', '0.005', 'VIOLATION', ['ev:market.pool_reserve_usd', 'ev:not.present'], 'Exposure (notional / reported pool reserve)'),
-        { ...metric('priceAgeSec', '12.333333333333', '60', 'OK', ['ev:market.price_primary'], 'Price age (s)', '<'), approximate: true },
+        { ...metric('priceAgeSec', '12.333333333333', '60', 'OK', ['ev:market.price_primary'], 'Price age', '<'), approximate: true },
       ],
     };
     const out = serverSentences(r, await baseFacts());
     expect(out[1]).toEqual({ text: 'Exposure (notional / reported pool reserve) is 0.0061 vs maximum 0.005: outside the policy limit.', evidenceIds: ['ev:market.pool_reserve_usd'], origin: 'SERVER' });
-    expect(out[2]?.text).toBe('Price age (s) is 12.333333333333 (approximate) vs minimum 60: within the policy limit.');
+    expect(out[2]?.text).toBe('Price age is 12.333333333333 s (approximate) vs minimum 60 s: within the policy limit.');
   });
   it('is deterministic', async () => {
     const facts = await baseFacts();

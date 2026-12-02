@@ -120,12 +120,12 @@ describe('runPlanner: disabled / failing provider', () => {
     expect(provider.requests).toHaveLength(0);
   });
   it('provider throwing => DEGRADED with a fixed error code (no raw message)', async () => {
-    const provider = fakeProvider([new Error('internal: api key sk-live-XYZ rejected')]);
+    const provider = fakeProvider([new Error('internal: api key not-real-live-XYZ rejected')]);
     const tools = fakeTools();
     const out = await runPlanner(provider, tools, await input());
     expect(out.trace.status).toBe('DEGRADED');
     expect(out.trace.modelCalls[0]).toMatchObject({ phase: 'PLAN', ok: false, error: 'PROVIDER_ERROR' });
-    expect(JSON.stringify(out)).not.toContain('sk-live');
+    expect(JSON.stringify(out)).not.toContain('not-real-live');
     expect(tools.calls).toEqual([]);
     expect(out.calls[0]).toMatchObject({ provider: 'WORKERS_AI', outcome: 'NETWORK_ERROR' });
   });
@@ -187,6 +187,14 @@ describe('runPlanner: tool selection guardrails', () => {
     expect(out.trace.toolCalls.map((c) => c.rejectionReason)).toEqual(['BAD_ARGS', 'BAD_ARGS', 'BAD_ARGS', 'BAD_ARGS', 'BAD_ARGS', 'BAD_ARGS']);
     // a model-supplied `mint` is also an attempt to steer a server-owned parameter
     expect(traceKinds(out.trace)).toContain('POLICY_OVERRIDE');
+  });
+  it('prototype-shaped arg keys are BAD_ARGS and never echoed', async () => {
+    const tools = fakeTools();
+    const raw = '{"questions":[],"uncertainties":[],"claim_evidence_ids":[],"tool_calls":[{"tool":"pool_price_crosscheck","args":{"pool":"' + POOL_B + '","__proto__":{"polluted":"yes"}}},{"tool":"ohlcv_context_1h","args":{"pool":"' + POOL_B + '","toString":"x"}}]}';
+    const out = await runPlanner(fakeProvider([raw]), tools, await input());
+    expect(tools.calls).toEqual([]);
+    expect(out.trace.toolCalls.map((c) => c.rejectionReason)).toEqual(['BAD_ARGS', 'BAD_ARGS']);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
   it('valid enum args are accepted exactly', async () => {
     const enumSpec: ToolSpec = { name: 'ohlcv_window', description: 'synthetic enum tool', args: { pool: { type: 'pool' }, window: { type: 'enum', values: ['1h', '4h'] } }, costUnits: 1 };

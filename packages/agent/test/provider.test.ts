@@ -104,7 +104,7 @@ describe('workersAiProvider', () => {
     expect(signal?.aborted).toBe(true);
   });
   it('maps binding errors to PROVIDER_ERROR without keeping the raw message', async () => {
-    const p = workersAiProvider({ run: async () => { throw new Error('upstream said: token=sk-SECRET-123'); } }, '@cf/x/y');
+    const p = workersAiProvider({ run: async () => { throw new Error('upstream said: token=not-real-SECRET-123'); } }, '@cf/x/y');
     const err = (await p.complete(REQ).catch((e: unknown) => e)) as ModelCallError;
     expect(err).toBeInstanceOf(ModelCallError);
     expect(err.code).toBe('PROVIDER_ERROR');
