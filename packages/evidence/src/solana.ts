@@ -65,6 +65,7 @@ export async function rpcCall(
   id: number,
   maxBodyBytes: number,
   calls: ProviderCallRecord[],
+  opts: { failoverAvailable?: boolean } = {},
 ): Promise<RpcCallResult> {
   const r = await requestJson(
     env,
@@ -76,6 +77,7 @@ export async function rpcCall(
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       maxBodyBytes,
+      noRetryOn429: opts.failoverAvailable === true,
     },
     calls,
   );

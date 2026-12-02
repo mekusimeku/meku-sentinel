@@ -48,6 +48,8 @@ export interface HttpRequest {
   headers: Record<string, string>;
   body?: string;
   maxBodyBytes: number;
+  /** When another endpoint can be tried (RPC failover), a 429 fails fast instead of being retried here. */
+  noRetryOn429?: boolean;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
   exactNumbers?: boolean;
 }
@@ -262,7 +264,7 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     await safeReport(env, req.provider, r.outcome, r.httpStatus);
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
-    if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus)) return failure;
+    if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus) || (req.noRetryOn429 === true && r.httpStatus === 429)) return failure;
     const delay = backoffDelay(i, r.retryAfterMs, env.random);
     if (delay === null) return { ...failure, detail: `${r.detail}; Retry-After beyond ${RETRY_CAP_MS} ms` };
     await env.sleep(delay);

@@ -127,7 +127,7 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     let last: RpcCallResult | null = null;
     for (const url of urls) {
       if (!(await prove(url))) continue;
-      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls);
+      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: true });
       if (r.ok) return r;
       last = r;
     }
