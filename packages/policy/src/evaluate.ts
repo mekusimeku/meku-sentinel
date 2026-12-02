@@ -708,8 +708,15 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
   }
 
   if (holder !== null) {
+    // Holder data may stand in for chain accounts that are unavailable, never for chain accounts that are inconsistent:
+    // an INVALID answer (e.g. decimals or amounts that contradict the mint) is a data-integrity signal => REVIEW.
+    const topRaw = isPlainObject(e.topAccounts) ? (e.topAccounts as Record<string, unknown>).status : null;
+    const topInvalid = !topF.required && (topRaw === 'INVALID' || (topRaw === 'OK' && !topF.parsed));
+    if (topInvalid) {
+      R.add('REQUIRED_EVIDENCE_INVALID', 'topAccounts', 'Chain top-account evidence is inconsistent with the mint, so holder data cannot replace it.', topF.factIds);
+    }
     if (!topF.parsed) {
-      R.add('CONCENTRATION_FROM_HOLDERS', 'holderConcentration', 'Chain top-20 token accounts were unavailable; concentration uses CoinGecko top-20 holders data (beta; includes CEX, treasury and pool wallets).', holder.factIds);
+      R.add('CONCENTRATION_FROM_HOLDERS', 'holderConcentration', `Chain top-20 token accounts were ${topInvalid ? 'inconsistent' : 'unavailable'}; concentration uses CoinGecko top-20 holders data (beta; includes CEX, treasury and pool wallets).`, holder.factIds);
       ev.metric(measured('topAccountShare', '(holders.top_10 + holders.11_20) / 100 (CoinGecko holders data)', 'Supply share held by the top 20 holders (CoinGecko holders data, beta; not token accounts)', holder.share, c.maxShare, holder.factIds));
     }
     if (holder.share.gt(c.maxShare)) {

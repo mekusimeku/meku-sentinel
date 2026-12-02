@@ -6,6 +6,7 @@
 import {
   ApiError,
   isPlainObject,
+  isSolanaAddress,
   normalizeIntent,
   validateIntent,
   validateSignedReceiptShape,
@@ -351,13 +352,30 @@ function withheldAgent(agent: unknown): Record<string, unknown> {
   return { status: agent.status, provider: agent.provider, model: agent.model, rounds: agent.rounds, note: agent.note, explanation, withheld: WITHHELD };
 }
 
+function withheldExtension(e: unknown): unknown {
+  if (!isPlainObject(e)) return e;
+  const detail = isPlainObject(e.detail)
+    ? Object.fromEntries(Object.entries(e.detail).map(([k, v]) => [k, typeof v === 'string' && !isSolanaAddress(v) ? WITHHELD : v]))
+    : e.detail;
+  return { ...e, name: typeof e.name === 'string' && /^[A-Za-z0-9]{1,48}$/.test(e.name) ? e.name : WITHHELD, detail };
+}
+
 function withheldAssessment(a: unknown): unknown {
   if (!isPlainObject(a)) return a;
   const out: Record<string, unknown> = { ...a };
   if (isPlainObject(a.evidence) && Array.isArray(a.evidence.facts)) {
     out.evidence = {
       ...a.evidence,
-      facts: a.evidence.facts.map((f) => (isPlainObject(f) && isPlainObject(f.value) && f.value.type === 'text' ? { ...f, value: { type: 'text', value: WITHHELD } } : f)),
+      facts: a.evidence.facts.map((f) => {
+        if (!isPlainObject(f) || !isPlainObject(f.value)) return f;
+        if (f.value.type === 'text') return { ...f, value: { type: 'text', value: WITHHELD } };
+        // Token-2022 extension details carry on-chain strings written by the issuer (e.g. TokenMetadata name, symbol,
+        // uri): keep numbers, booleans and well-formed addresses, withhold every other string.
+        if (f.value.type === 'extensions' && Array.isArray(f.value.value)) {
+          return { ...f, value: { type: 'extensions', value: f.value.value.map(withheldExtension) } };
+        }
+        return f;
+      }),
     };
   }
   if ('agent' in a) out.agent = withheldAgent(a.agent);

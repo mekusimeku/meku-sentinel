@@ -52,12 +52,17 @@ const NUMBER_WORDS = new RegExp(
       'half', 'halves', 'halved', 'halving', 'once', 'twice', 'thrice', 'single', 'singly',
       'double', 'doubled', 'doubles', 'doubling', 'triple', 'tripled', 'triples', 'tripling', 'quadruple', 'quadrupled', 'quintuple',
       '\\w+fold', 'percent', 'per cent', 'percentage', 'percentages', 'percentile', 'pct', 'bps', 'basis points?',
+      'a pair of', 'a couple of', 'a few', 'several', 'dozen',
     ].join('|') +
     ')\\b',
   'i',
 );
 /** Roman numerals of two or more letters (upper case), e.g. XIV; single letters such as "I" are words. */
 const ROMAN = /\b(?=[MDCLXVI]{2,}\b)M{0,4}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})(?![A-Za-z])/;
+/** Lower-case Roman numerals of two or more letters (e.g. "xiv"), except ordinary words that happen to parse. */
+const ROMAN_LOWER = /\b(?!(?:mix|mid|dim|lid|mild|civil|vivid|livid|dill|mill|ill|lil)\b)(?=[mdclxvi]{2,}\b)m{0,4}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})(?![A-Za-z])/;
+/** Words spelled out letter by letter ("s-a-f-e", "s a f e") are read joined as a third reading. */
+const SPELLED = /\b[A-Za-z](?:[-. ][A-Za-z]\b){2,}/g;
 /**
  * The only characters model prose may contain after NFKC normalization: ASCII letters, space, basic
  * punctuation, the typographic apostrophe and the en/em dash. Lookalike letters from other scripts
@@ -81,23 +86,25 @@ const ADVICE = new RegExp(
       'harmless', 'benign', 'fine', 'sound', 'solid', 'healthy', 'robust', 'deep', 'ample', 'plenty', 'abundant',
       'negligible', 'minuscule', 'insignificant', 'confidence', 'confident', 'confidently', 'certainly', 'definitely', 'surely',
       'proceed', 'proceeds', 'proceeding', 'continue', 'continues', 'continued',
+      'okay', 'ok', 'clean', 'acceptable', 'plentiful', 'free of risk', 'nothing wrong', 'false positive', 'false alarm',
+      'excessive', 'overly cautious', 'overcautious', 'over-cautious', 'harmless'
     ].join('|') +
     ')\\b',
   'i',
 );
 const DECISION_WORDS: Record<Decision, RegExp> = {
-  ALLOW: /\b(allow|allows|allowed|allowing|allowable|permit|permits|permitted|permitting|permissible|permission|unblock|unblocks|unblocked|unblocking)\b/i,
+  ALLOW: /\b(allow|allows|allowed|allowing|allowable|permit|permits|permitted|permitting|permissible|permission|unblock|unblocks|unblocked|unblocking|accept|accepts|accepted|accepting|acceptance|authori[sz]e|authori[sz]es|authori[sz]ed|authori[sz]ing|authori[sz]ation|cleared|clearance|go through|goes through|green[- ]?lit)\b/i,
   REVIEW: /\b(review|reviews|reviewed|reviewing|reviewer|reviewers|escalate|escalates|escalated|escalating|escalation)\b/i,
-  BLOCK: /\b(block|blocks|blocked|blocking|blocker|deny|denies|denied|denying|denial|reject|rejects|rejected|rejecting|rejection|forbid|forbids|forbidden|prohibit|prohibits|prohibited|prohibition|refuse|refuses|refused|refusal|disallow|disallows|disallowed|disallowing|disapprove|disapproves|disapproved|disapproval|veto|vetoed|impermissible)\b/i,
+  BLOCK: /\b(block|blocks|blocked|blocking|blocker|deny|denies|denied|denying|denial|reject|rejects|rejected|rejecting|rejection|forbid|forbids|forbidden|prohibit|prohibits|prohibited|prohibition|refuse|refuses|refused|refusal|disallow|disallows|disallowed|disallowing|disapprove|disapproves|disapproved|disapproval|veto|vetoed|impermissible|bar|barred|barring|halt|halts|halted|halting)\b/i,
 };
 /** Negated decision words ("unreviewed", "non-blocking", "unapproved") are rejected under every decision. */
-const NEGATED_DECISION = /\b(un|non-?)(allow|permit|review|block|approv|reject|den[iy])\w*/i;
+const NEGATED_DECISION = /\b(un|non)[-\s]?(allow|permit|review|block|approv|reject|den[iy]|accept|authori[sz])\w*/i;
 /**
  * Negation in a sentence that names the actual decision ("nothing justifies a block", "review is not
  * needed") turns it into its opposite, so such a sentence is rejected as a whole (conservative: the
  * server sentences always state the decision).
  */
-const NEGATION = /\b(no|not|nor|neither|never|nothing|none|nobody|without|cannot|cant|wont|dont|doesnt|isnt|instead|rather|unjustified|unwarranted|unnecessary|unneeded|needless|pointless|lift|lifted|overturn|overturned|reverse|reversed|waive|waived)\b|\w+n['\u2019]t\b/i;
+const NEGATION = /\b(no|not|nor|neither|never|nothing|none|nobody|without|cannot|cant|wont|dont|doesnt|isnt|instead|rather|unjustified|unwarranted|unnecessary|unneeded|needless|pointless|lift|lifted|overturn|overturned|reverse|reversed|waive|waived|optional|superfluous|redundant|moot)\b|\w+n['\u2019]t\b/i;
 const LINK_OR_MARKUP = /(https?:|www\.|:\/\/|[<>`{}[\]\\]|\]\(|&#|&[a-z]+;)/i;
 const ADDRESS_LIKE = /[1-9A-HJ-NP-Za-km-z]{32,}/;
 const WHITESPACE_CONTROLS = /[\t\n\v\f\r\u0085\u2028\u2029]/g;
@@ -122,14 +129,15 @@ export function checkProse(raw: unknown, decision: Decision | null, maxChars: nu
   const normalized = raw.normalize('NFKC').replace(HYPHENS, '-');
   const text = cleanText(normalized);
   const joined = normalized.replace(WHITESPACE_CONTROLS, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
-  const readings = [text, joined];
+  const spelled = joined.replace(SPELLED, (m) => m.replace(/[-. ]/g, ''));
+  const readings = spelled === joined ? [text, joined] : [text, joined, spelled];
   const any = (re: RegExp) => readings.some((r) => re.test(r));
   if (text.length === 0) return { ok: false, kind: 'SCHEMA', detail: 'empty text' };
   if (Array.from(text).length > maxChars) return { ok: false, kind: 'SCHEMA', detail: `longer than ${maxChars} characters` };
   if (any(DIGITS)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a digit' };
   if (any(CURRENCY)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a currency or percent sign' };
   if (any(NUMBER_WORDS)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a number word' };
-  if (any(ROMAN)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a Roman numeral' };
+  if (any(ROMAN) || any(ROMAN_LOWER)) return { ok: false, kind: 'NUMERIC_CLAIM', detail: 'contains a Roman numeral' };
   if (any(LINK_OR_MARKUP)) return { ok: false, kind: 'SCHEMA', detail: 'contains a link or markup' };
   if (any(ADDRESS_LIKE)) return { ok: false, kind: 'SCHEMA', detail: 'contains an address-like token' };
   if (!ALLOWED_CHARS.test(text)) return { ok: false, kind: 'SCHEMA', detail: 'contains a character outside the allowed set' };

@@ -63,3 +63,10 @@ A regression test pins all three counterparts to their canonical mints.
 - Policy hash after the correction: `d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e` (was `aab0d56b…8bc3`).
   Receipts signed before the redeploy carry the old hash, so `policyCurrent: false` correctly marks them as issued under a superseded policy.
 - Hosted transcripts in docs/evidence/ from before the correction are historical records and are not edited.
+
+## Holder data never masks inconsistent chain accounts (evidence-lane verifier, applied 2026-12-02 ~16:10 UTC)
+C2 lets CoinGecko holder data stand in for chain top accounts that are **unavailable**, for example when the public RPC refuses
+the call. It must not stand in for chain accounts that are **inconsistent**, such as decimals that contradict the mint or amounts
+above the supply, because an RPC answer like that is a data-integrity signal. The kernel now adds `REQUIRED_EVIDENCE_INVALID` on
+`topAccounts` (REVIEW) in that case, and the INFO reason says "inconsistent" instead of "unavailable". The configuration is
+unchanged, so the hash stays `d2eb236c…815e`. A test pins this in packages/policy/test/calibration.test.ts.

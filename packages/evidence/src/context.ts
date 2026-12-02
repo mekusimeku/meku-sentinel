@@ -52,7 +52,8 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
   }
   const timeoutMs = deps.limits?.timeoutMs !== undefined && deps.limits.timeoutMs > 0 ? Math.min(deps.limits.timeoutMs, 60_000) : DEFAULT_TIMEOUT_MS;
   const budgetMs = deps.limits?.collectionBudgetMs;
-  const deadlineAtMs = typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0 ? deps.clock.now() + Math.min(budgetMs, MAX_COLLECTION_BUDGET_MS) : null;
+  // Infinity (or any value above the cap) means the documented maximum, never "no deadline".
+  const deadlineAtMs = typeof budgetMs === 'number' && budgetMs > 0 && !Number.isNaN(budgetMs) ? deps.clock.now() + Math.min(budgetMs, MAX_COLLECTION_BUDGET_MS) : null;
   const cap = deps.limits?.maxBodyBytes;
   const env: HttpEnv = {
     fetch: deps.fetch,

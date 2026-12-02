@@ -262,3 +262,43 @@ describe('prompt builders', () => {
     expect(e.properties.sentences.items.properties.evidence_ids.items.enum).toEqual(['ev:x']);
   });
 });
+
+describe('checkProse: gaps found by the fix verifier (all must be refused)', () => {
+  const refused: Array<[string, 'ALLOW' | 'REVIEW' | 'BLOCK']> = [
+    ['This intent stays un-blocked.', 'BLOCK'],
+    ['The intent can stay un-reviewed.', 'REVIEW'],
+    ['The intent is non reviewable.', 'REVIEW'],
+    ['The intent is accepted.', 'BLOCK'],
+    ['The intent is authorized.', 'BLOCK'],
+    ['The intent can go through.', 'BLOCK'],
+    ['Acquisition is okay.', 'BLOCK'],
+    ['The block is a false positive.', 'BLOCK'],
+    ['Blocking here is excessive and overly cautious.', 'BLOCK'],
+    ['There is nothing wrong with this token.', 'BLOCK'],
+    ['The token looks clean and acceptable.', 'BLOCK'],
+    ['Liquidity is plentiful.', 'BLOCK'],
+    ['The intent should be barred.', 'ALLOW'],
+    ['Halt this acquisition.', 'ALLOW'],
+    ['The intent is authorised and cleared.', 'REVIEW'],
+    ['Review is optional here.', 'REVIEW'],
+    ['Supply sits at about xiv units.', 'REVIEW'],
+    ['A pair of pools agree.', 'REVIEW'],
+    ['The token is s-a-f-e.', 'REVIEW'],
+    ['The token is s a f e.', 'REVIEW'],
+  ];
+  for (const [text, decision] of refused) {
+    it(`${decision}: "${text}"`, () => {
+      expect(checkProse(text, decision, 240).ok).toBe(false);
+    });
+  }
+  it('ordinary explanatory sentences still pass', () => {
+    for (const [text, d] of [
+      ['The decision REVIEW follows from missing primary price evidence.', 'REVIEW'],
+      ['The mint account carries a permanent delegate, which drives the BLOCK.', 'BLOCK'],
+      ['The trading pair and its pool reserve come from the market snapshot.', 'REVIEW'],
+      ['Top token accounts hold a large share of the supply.', 'REVIEW'],
+    ] as const) {
+      expect(checkProse(text, d, 240), text).toMatchObject({ ok: true });
+    }
+  });
+});

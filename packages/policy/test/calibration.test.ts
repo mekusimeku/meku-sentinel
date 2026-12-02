@@ -34,6 +34,16 @@ describe('C2: CoinGecko holders as alternative concentration source', () => {
     expect(m?.value).toBe('0.4775');
     expect(m?.label).toMatch(/holders/i);
   });
+  it('holder data never stands in for chain top accounts that are INCONSISTENT (identity / amount mismatch) => REVIEW', () => {
+    const base = buildValidEvidence(NOW);
+    const invalidStatus = codes({ ...base, topAccounts: { ...base.topAccounts, status: 'INVALID', value: null }, holderConcentration: holders('47.75') });
+    expect(invalidStatus.decision).toBe('REVIEW');
+    expect(invalidStatus.reasons.some((x) => x.code === 'REQUIRED_EVIDENCE_INVALID' && x.field === 'topAccounts')).toBe(true);
+    expect(invalidStatus.reasons.find((x) => x.code === 'CONCENTRATION_FROM_HOLDERS')?.message).toMatch(/inconsistent/);
+    const overSupply = codes({ ...base, topAccounts: { ...base.topAccounts, value: { ...base.topAccounts.value!, rawAmounts: ['18446744073709551615'] } }, holderConcentration: holders('47.75') });
+    expect(overSupply.decision).toBe('REVIEW');
+    expect(overSupply.reasons.some((x) => x.code === 'REQUIRED_EVIDENCE_INVALID' && x.field === 'topAccounts')).toBe(true);
+  });
   it('holder share above 0.75 => REVIEW TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM; exactly 75 passes', () => {
     expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('75.0001') }).reasons.map((x) => x.code)).toContain('TOP_ACCOUNT_SHARE_ABOVE_MAXIMUM');
     expect(codes({ ...noChainTop(buildValidEvidence(NOW)), holderConcentration: holders('75') }).decision).toBe('ALLOW');
