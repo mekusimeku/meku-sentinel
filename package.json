@@ -11,14 +11,15 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --project unit",
-    "test:matrix": "vitest run --project matrix",
+    "test:matrix": "vitest run --project matrix --project matrix-worker && node scripts/matrix-total.mjs",
     "test:worker": "vitest run --project worker",
-    "test:all": "vitest run",
+    "test:all": "vitest run && node scripts/matrix-total.mjs",
     "build": "node scripts/build.mjs",
     "scan:secrets": "node scripts/secret-scan.mjs",
     "check": "pnpm typecheck && pnpm test:all && pnpm test:ui && pnpm build && pnpm scan:secrets",
     "test:web": "vitest run --project web",
-    "test:ui": "node apps/web/build.mjs --strict-budget && playwright test --config tests/ui/playwright.config.ts --trace off"
+    "test:ui": "node apps/web/build.mjs --strict-budget && playwright test --config tests/ui/playwright.config.ts --trace off",
+    "matrix:total": "node scripts/matrix-total.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261201.1",

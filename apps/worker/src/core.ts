@@ -24,6 +24,8 @@ export const STREAM_MATERIAL_CHANGE = '0.0025'; // 0.25 % price move vs. last ob
 export const DEFAULT_WATCH_SEC = 900;
 export const MIN_WATCH_SEC = 60;
 export const MAX_WATCH_SEC = 3600;
+/** CoinGecko WebSocket messages counted per UTC day (budget:cg_ws:day); the stream stays closed once they are spent. */
+export const WS_DAILY_MESSAGES = 20_000;
 export const REPLAY_BASELINE: SyntheticParams = { reserveUsd: '1000000', priceStale: false, unknownExtension: false, priceDivergence: '0', removePrice: false };
 export const REPLAY_CHANGES = ['LOWER_RESERVE', 'REMOVE_PRICE', 'STALE_PRICE', 'DIVERGE_PRICE', 'RESTORE'] as const;
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
@@ -53,6 +55,8 @@ export class SentinelCore extends DurableObject<Env> {
   private obs = new Map<string, StreamObservation>();
   private lastTriggerPrice = new Map<string, string>();
   private running: Promise<void> | null = null;
+  /** Interactive assessments in progress, by principal|requestId (in-memory: a restart aborts them anyway). */
+  private inflight = new Map<string, { intentHash: string; done: Promise<Assessment> }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -80,7 +84,7 @@ export class SentinelCore extends DurableObject<Env> {
     const cfg = this.cfg;
     this.budget = new SqlBudget(
       this.db,
-      { restMinute: cfg.restRpmCap, restDaily: cfg.restDailyCap, rpcMinute: cfg.rpcRpmCap, aiDaily: cfg.aiDailyCap, wsDailyMessages: 20_000 },
+      { restMinute: cfg.restRpmCap, restDaily: cfg.restDailyCap, rpcMinute: cfg.rpcRpmCap, aiDaily: cfg.aiDailyCap, wsDailyMessages: WS_DAILY_MESSAGES },
       () => Date.now(),
       (provider) => this.providerGate(provider),
     );
@@ -88,11 +92,13 @@ export class SentinelCore extends DurableObject<Env> {
       this.stream = new StreamSupervisor({
         url: cfg.coingeckoWsUrl,
         apiKey: () => this.env.COINGECKO_API_KEY ?? null,
-        allowed: () => this.providerGate('COINGECKO_WS') === null,
+        // The day's WebSocket message budget is part of "allowed": once it is spent the stream stays closed until the UTC day
+        // rolls over, instead of reconnecting (and receiving uncounted, billed messages) every backoff period.
+        allowed: () => this.providerGate('COINGECKO_WS') === null && this.budget!.usage().wsDailyMessages < WS_DAILY_MESSAGES,
         now: () => Date.now(),
         onObservation: (o) => this.onObservation(o),
         onStateChange: (s, reason) => this.onStreamState(s, reason),
-        countMessage: () => tryConsume(this.db, 'budget:cg_ws:day', 1, 20_000, Date.now(), DAY),
+        countMessage: () => tryConsume(this.db, 'budget:cg_ws:day', 1, WS_DAILY_MESSAGES, Date.now(), DAY),
       });
     }
   }
@@ -171,11 +177,24 @@ export class SentinelCore extends DurableObject<Env> {
         const a = this.store!.assessment(prior.assessment_id, p.sessionId);
         if (a) return { status: 200 as const, assessment: a };
       }
+      // A duplicate that arrives while the first request with this requestId is still being assessed (a client retry after a
+      // timeout) joins it: one assessment, one receipt, one quota unit. The idempotency row is only written after the commit.
+      const key = `${p.sessionId}|${v.value.requestId}`;
+      const running = this.inflight.get(key);
+      if (running) {
+        if (running.intentHash !== ih) throw new ApiError('CONFLICT', 'requestId was already used with a different intent');
+        return { status: 200 as const, assessment: await running.done };
+      }
       if (this.killSwitch()) throw new ApiError('KILL_SWITCH', 'SENTINEL is paused by its operator (kill switch)');
       if (!tryConsume(this.db, `rl:assess:${p.sessionId}`, 1, ASSESSMENTS_PER_SESSION_PER_HOUR, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'session assessment quota reached', 600);
-      const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null });
-      this.store!.recordIdempotency(p.sessionId, v.value.requestId, ih, assessment.assessmentId, Date.now());
-      return { status: 201 as const, assessment };
+      const done = runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null })
+        .then((a) => { this.store!.recordIdempotency(p.sessionId, v.value.requestId, ih, a.assessmentId, Date.now()); return a; });
+      this.inflight.set(key, { intentHash: ih, done });
+      try {
+        return { status: 201 as const, assessment: await done };
+      } finally {
+        this.inflight.delete(key);
+      }
     });
   }
 

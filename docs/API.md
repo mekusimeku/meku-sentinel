@@ -22,6 +22,8 @@ Coarse timestamps only; no keys, internal paths or raw provider errors. `GET /ap
 ## Assessments
 `POST /api/v1/assessments` (auth) body = `Intent` (contracts/intent schema). `requestId` is the idempotency key, scoped to the session:
 same requestId + same normalized intent -> 200 with the stored assessment (`idempotent-replay: true` header); different intent -> 409.
+This also holds while the first request is still running: a concurrent duplicate (e.g. a client retry after a timeout) waits for it and
+gets the same assessment with 200, so one requestId never yields two assessments, receipts or quota units.
 -> 201 `{ assessment: Assessment }`. Data gaps are returned as REVIEW assessments (not errors). 503 only when no safe envelope can be produced
 (e.g. kill switch, budget exhausted before any evidence).
 `GET /api/v1/assessments/:assessmentId` (auth, owner only; others get 404) -> `{ assessment }`.
@@ -56,6 +58,9 @@ then `RECEIPT_REVOKED` / `RECEIPT_SUPERSEDED` for the previous receipt; the firs
 `basis: EVIDENCE_UNAVAILABLE` means the new decision is a REVIEW with incomplete coverage: e.g. a BLOCK followed by such a REVIEW
 was **not re-verified** (the note says so); it is not a clearance, and REVIEW still bars autonomous action.
 `DELETE /api/v1/watches/:watchId` (auth, owner) -> 200 `{ watch }`; stops monitoring, revokes the current receipt, idempotent.
+WebSocket budget: the stream counts every price message against a daily cap (20,000 per UTC day). Once the day's budget is spent the
+stream closes and stays closed (no reconnects, `stream` is not `CONNECTED`, watches keep their `STREAM_DEGRADED` reason) until the next
+UTC day; re-checks continue every 30 s over REST.
 `GET /api/v1/watches/:watchId/events` (auth, owner) -> `text/event-stream`. Each event: `id: <seq>`, `event: <WatchEventType>`, `data: <WatchEvent JSON>`.
 Resume with `Last-Event-ID` header (or `?after=<seq>`). Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
 retained window the server sends `event: reset` and the client must re-fetch `GET /watches/:id`. Disconnecting does not stop the watch.
