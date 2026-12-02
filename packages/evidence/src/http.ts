@@ -1,0 +1,270 @@
+/**
+ * Bounded, allowlisted JSON-over-HTTPS helper shared by the CoinGecko and Solana RPC clients.
+ *
+ * Guarantees (per attempt, retries included):
+ *  - budget.reserve() is called BEFORE every attempt; a denial stops the request (no network call);
+ *  - only https URLs on allowlisted hosts; no credentials in URLs; redirects are never followed
+ *    (`redirect: 'manual'` + any non-2xx is an error — Workers reject `redirect: 'error'`);
+ *  - an AbortController timeout covers headers AND body; bodies are streamed with a hard byte cap;
+ *  - the CoinGecko key header may only be sent to pro-api.coingecko.com;
+ *  - at most 2 retries (full-jitter backoff, Retry-After honoured up to 4 s, never retried when the
+ *    server asks for longer); no retry on 4xx other than 408/429, nor on INVALID / TOO_LARGE;
+ *  - every attempt produces a ProviderCallRecord with a route TEMPLATE (never a URL, query or key)
+ *    and every outcome is reported to the budget gate.
+ */
+import { toRfc3339, type BudgetGate, type BudgetPriority, type Clock, type FetchLike, type ProviderCallRecord } from '@sentinel/contracts';
+import { parseJsonExact } from './json';
+
+export const COINGECKO_PRO_HOST = 'pro-api.coingecko.com';
+export const CG_API_KEY_HEADER = 'x-cg-pro-api-key';
+export const DEFAULT_TIMEOUT_MS = 8000;
+export const DEFAULT_CG_MAX_BODY_BYTES = 600 * 1024;
+export const DEFAULT_RPC_MAX_BODY_BYTES = 256 * 1024;
+export const MAX_RETRIES = 2;
+export const RETRY_BASE_MS = 250;
+export const RETRY_CAP_MS = 4000;
+
+export type HttpProvider = 'COINGECKO_REST' | 'SOLANA_RPC';
+export type CallOutcome = ProviderCallRecord['outcome'];
+export type FailureOutcome = Exclude<CallOutcome, 'OK'>;
+
+export interface HttpEnv {
+  fetch: FetchLike;
+  clock: Clock;
+  budget: BudgetGate;
+  priority: BudgetPriority;
+  allowedHosts: ReadonlySet<string>;
+  timeoutMs: number;
+  maxRetries: number;
+  sleep: (ms: number) => Promise<void>;
+  random: () => number;
+}
+
+export interface HttpRequest {
+  provider: HttpProvider;
+  route: string; // fixed template, e.g. 'GET /onchain/networks/solana/tokens/{mint}'
+  url: string;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+  maxBodyBytes: number;
+  /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
+  exactNumbers?: boolean;
+}
+
+export interface HttpSuccess {
+  ok: true;
+  data: unknown;
+  httpStatus: number;
+  fetchedAtMs: number;
+  attempts: number;
+}
+export interface HttpFailure {
+  ok: false;
+  outcome: FailureOutcome | 'CONFIG';
+  httpStatus: number | null;
+  detail: string; // server-generated, never provider text
+  fetchedAtMs: number | null;
+  attempts: number;
+}
+export type HttpResult = HttpSuccess | HttpFailure;
+
+export const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const defaultRandom = (): number => Math.random();
+
+export function clampRetries(n: number | undefined): number {
+  if (n === undefined || !Number.isFinite(n)) return MAX_RETRIES;
+  return Math.max(0, Math.min(MAX_RETRIES, Math.floor(n)));
+}
+
+/** Validates a URL against the allowlist. Returns a reason string when refused. */
+export function checkUrl(url: string, allowedHosts: ReadonlySet<string>): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return 'malformed URL';
+  }
+  if (u.protocol !== 'https:') return 'non-https URL refused';
+  if (u.username !== '' || u.password !== '') return 'credentials in URL refused';
+  if (!allowedHosts.has(u.hostname.toLowerCase())) return 'host not allowlisted';
+  if (u.port !== '' && u.port !== '443') return 'non-standard port refused';
+  return null;
+}
+
+/** Parses Retry-After (delta seconds or HTTP-date) to milliseconds from now. */
+export function parseRetryAfter(value: string | null, nowMs: number): number | null {
+  if (value === null) return null;
+  const v = value.trim();
+  if (/^\d{1,9}$/.test(v)) return Number(v) * 1000;
+  if (v.length > 64) return null;
+  const t = Date.parse(v);
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, t - nowMs);
+}
+
+/** Full-jitter backoff; returns null when the server's Retry-After exceeds the cap (do not retry). */
+export function backoffDelay(retryIndex: number, retryAfterMs: number | null, random: () => number): number | null {
+  if (retryAfterMs !== null && retryAfterMs > RETRY_CAP_MS) return null;
+  const ceiling = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (retryIndex + 1));
+  let r = random();
+  if (!(r >= 0 && r < 1)) r = 0.5;
+  const jitter = Math.floor(r * ceiling);
+  return Math.min(RETRY_CAP_MS, Math.max(jitter, retryAfterMs ?? 0));
+}
+
+export function isRetryable(outcome: CallOutcome, httpStatus: number | null): boolean {
+  if (outcome === 'TIMEOUT' || outcome === 'NETWORK_ERROR') return true;
+  if (outcome !== 'HTTP_ERROR' || httpStatus === null) return false;
+  return httpStatus === 408 || httpStatus === 429 || httpStatus === 500 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504;
+}
+
+interface AttemptResult {
+  outcome: CallOutcome;
+  httpStatus: number | null;
+  retryAfterMs: number | null;
+  data?: unknown;
+  detail: string;
+}
+
+async function discard(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    /* ignore */
+  }
+}
+
+async function readBounded(res: Response, maxBytes: number): Promise<Uint8Array | null> {
+  const body = res.body;
+  if (!body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    return buf.byteLength > maxBytes ? null : buf;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}
+
+async function attempt(env: HttpEnv, req: HttpRequest): Promise<AttemptResult> {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, env.timeoutMs);
+  try {
+    let res: Response;
+    try {
+      const init: RequestInit = { method: req.method, headers: req.headers, redirect: 'manual', signal: ctrl.signal };
+      if (req.body !== undefined) init.body = req.body;
+      res = await env.fetch(req.url, init);
+    } catch {
+      return { outcome: timedOut ? 'TIMEOUT' : 'NETWORK_ERROR', httpStatus: null, retryAfterMs: null, detail: timedOut ? 'timeout' : 'network error' };
+    }
+    const status = res.status;
+    if (status < 200 || status > 299) {
+      const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), env.clock.now());
+      await discard(res);
+      return { outcome: 'HTTP_ERROR', httpStatus: status, retryAfterMs, detail: `HTTP ${status}` };
+    }
+    const cl = res.headers.get('content-length');
+    if (cl !== null && /^\d{1,15}$/.test(cl.trim()) && Number(cl.trim()) > req.maxBodyBytes) {
+      await discard(res);
+      return { outcome: 'TOO_LARGE', httpStatus: status, retryAfterMs: null, detail: 'declared body exceeds cap' };
+    }
+    const bytes = await readBounded(res, req.maxBodyBytes);
+    if (bytes === null) return { outcome: 'TOO_LARGE', httpStatus: status, retryAfterMs: null, detail: 'body exceeds cap' };
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+    } catch {
+      return { outcome: 'INVALID', httpStatus: status, retryAfterMs: null, detail: 'body is not valid UTF-8' };
+    }
+    let data: unknown;
+    try {
+      data = req.exactNumbers ? parseJsonExact(text) : JSON.parse(text);
+    } catch {
+      return { outcome: 'INVALID', httpStatus: status, retryAfterMs: null, detail: 'body is not valid JSON' };
+    }
+    return { outcome: 'OK', httpStatus: status, retryAfterMs: null, data, detail: 'ok' };
+  } catch {
+    // Body stream aborted (timeout) or broken mid-read.
+    return { outcome: timedOut ? 'TIMEOUT' : 'NETWORK_ERROR', httpStatus: null, retryAfterMs: null, detail: timedOut ? 'timeout' : 'network error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOutcome, httpStatus: number | null): Promise<void> {
+  try {
+    await env.budget.report(provider, outcome, httpStatus);
+  } catch {
+    /* a failing budget store must never break evidence collection */
+  }
+}
+
+/**
+ * Performs the request with budget gating and bounded retries. Appends one ProviderCallRecord per attempt
+ * (including budget denials) to `calls`. Never throws for provider/network failures.
+ */
+export async function requestJson(env: HttpEnv, req: HttpRequest, calls: ProviderCallRecord[]): Promise<HttpResult> {
+  const refused = checkUrl(req.url, env.allowedHosts);
+  if (refused !== null) return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: refused, fetchedAtMs: null, attempts: 0 };
+  const host = new URL(req.url).hostname.toLowerCase();
+  for (const k of Object.keys(req.headers)) {
+    if (k.toLowerCase() === CG_API_KEY_HEADER && host !== COINGECKO_PRO_HOST) {
+      return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: 'API key header refused for non-CoinGecko host', fetchedAtMs: null, attempts: 0 };
+    }
+  }
+  const maxRetries = clampRetries(env.maxRetries);
+  let attempts = 0;
+  for (let i = 0; ; i++) {
+    let gate: { ok: true } | { ok: false; reason: string };
+    try {
+      gate = await env.budget.reserve(req.provider, 1, env.priority);
+    } catch {
+      gate = { ok: false, reason: 'DISABLED' };
+    }
+    const startedAt = env.clock.now();
+    if (!gate.ok) {
+      const outcome: FailureOutcome = gate.reason === 'CIRCUIT_OPEN' ? 'CIRCUIT_OPEN' : 'BUDGET_DENIED';
+      calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: 0, httpStatus: null, outcome });
+      await safeReport(env, req.provider, outcome, null);
+      return { ok: false, outcome, httpStatus: null, detail: `budget denied (${gate.reason})`, fetchedAtMs: null, attempts };
+    }
+    attempts++;
+    const r = await attempt(env, req);
+    const endedAt = env.clock.now();
+    calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
+    await safeReport(env, req.provider, r.outcome, r.httpStatus);
+    if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
+    const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
+    if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus)) return failure;
+    const delay = backoffDelay(i, r.retryAfterMs, env.random);
+    if (delay === null) return { ...failure, detail: `${r.detail}; Retry-After beyond ${RETRY_CAP_MS} ms` };
+    await env.sleep(delay);
+  }
+}
