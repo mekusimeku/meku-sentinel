@@ -1,5 +1,5 @@
 /**
- * Verification matrix, family agent_fault (50 cases). Environment: unit/fixture \u2014 the REAL runPlanner and
+ * Verification matrix, family agent_fault (50 cases). Environment: unit/fixture - the REAL runPlanner and
  * explain() from @sentinel/agent driven by a scripted fake ModelProvider and a fake AgentToolPort over
  * SYNTHETIC fixtures (no network, no live model). Invariant for every case: "never upgrade deterministic
  * decision". Per-case report: test-results/matrix-agent_fault.json.

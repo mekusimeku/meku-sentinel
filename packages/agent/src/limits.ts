@@ -14,6 +14,9 @@ export const AGENT_LIMITS = Object.freeze({
   maxOutputChars: 32_000,
   /** Facts summarized into the PLAN prompt (the rest are counted, not listed). */
   maxPromptFacts: 48,
+  /** Hard caps on the JSON user message (characters); evidence lines are dropped from the end to fit. */
+  maxPlanUserChars: 12_000,
+  maxExplainUserChars: 10_000,
   maxPromptPools: 8,
   /** Hostile display text (token name/symbol, pool names) is cut to this many code points. */
   maxHostileTextChars: 40,
@@ -43,11 +46,14 @@ export const AI_PROVIDER_ID = 'cloudflare-workers-ai';
 
 /**
  * Default runtime model and a conservative usage cap, chosen from the measured live check
- * (docs/AI_PROVIDER.md). The cap is enforced by the server's BudgetGate (provider WORKERS_AI,
- * one unit per model request) via withAiBudget; it is not a property of the model.
+ * (docs/AI_PROVIDER.md). The cap is meant for the server's BudgetGate (provider WORKERS_AI,
+ * one unit per model request, applied with withAiBudget); it is not a property of the model.
+ * Estimated worst case per gpt-oss-120b request at these prompt/token bounds is about 250 Neurons
+ * (largest allowed prompt, every output token used): 30 x 250 = 7,500, below the docs-stated
+ * (account-UNVERIFIED) 10,000 Neurons/day. Measured typical is about 80 Neurons per request.
  */
 export const DEFAULT_AI_MODEL = '@cf/openai/gpt-oss-120b';
-export const AI_DAILY_REQUEST_CAP = 60;
+export const AI_DAILY_REQUEST_CAP = 30;
 
 export const AGENT_NOTE =
   'The AI selects read-only evidence tools and writes explanations; it never decides. Decisions come from the deterministic policy.';

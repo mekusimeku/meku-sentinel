@@ -140,16 +140,44 @@ export function buildPlanUser(a: {
       tool: p.tool,
       args: p.args,
       outcome: p.outcome,
-      new_evidence: (p.result?.facts ?? []).slice(0, 12).map(factLine),
+      new_evidence: (p.result?.facts ?? []).slice(0, 4).map(factLine),
       summary_untrusted: Object.fromEntries(
         Object.entries(p.result?.summary ?? {})
-          .slice(0, 12)
+          .slice(0, 8)
           .map(([k, v]) => [dataText(k, 32) ?? '?', dataText(v, 80)]),
       ),
       challenge_findings: (p.result?.findings ?? []).length,
     }));
   }
-  return JSON.stringify(payload);
+  // Shrink order when over the cap: prior tool details, then evidence lines (counted), then extra pools.
+  return fitJson(payload, AGENT_LIMITS.maxPlanUserChars, [
+    () => {
+      const prior = payload.previous_tool_results as Array<Record<string, unknown>> | undefined;
+      if (!prior?.some((x) => 'new_evidence' in x)) return false;
+      for (const x of prior) { delete x.new_evidence; delete x.summary_untrusted; }
+      return true;
+    },
+    () => popFrom(payload, 'evidence', 'evidence_omitted'),
+    () => popFrom(payload, 'eligible_pools', null, 1),
+  ]);
+}
+
+/** Drop the last element of payload[key] (keeping at least `keep`), counting omissions. */
+function popFrom(payload: Record<string, unknown>, key: string, countKey: string | null, keep = 0): boolean {
+  const xs = payload[key];
+  if (!Array.isArray(xs) || xs.length <= keep) return false;
+  xs.pop();
+  if (countKey) payload[countKey] = (typeof payload[countKey] === 'number' ? (payload[countKey] as number) : 0) + 1;
+  return true;
+}
+
+/** Serialize, applying the shrink steps in order until the JSON fits `max` characters (bounded). */
+function fitJson(payload: Record<string, unknown>, max: number, steps: Array<() => boolean>): string {
+  let json = JSON.stringify(payload);
+  for (const step of steps) {
+    for (let guard = 0; json.length > max && guard < 256 && step(); guard++) json = JSON.stringify(payload);
+  }
+  return json;
 }
 
 const METRIC_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -180,7 +208,7 @@ export function metricDescription(name: string): string {
 export function buildExplainUser(a: { intent: NormalizedIntent; result: PolicyResult; facts: NormalizedFact[] }): string {
   const known = new Set(a.facts.map((f) => f.id));
   const ids = (xs: string[]) => xs.filter((x) => known.has(x)).slice(0, 12);
-  return JSON.stringify({
+  const payload: Record<string, unknown> = {
     task: 'explain a deterministic policy decision for a hypothetical intent',
     decision: a.result.decision,
     intent: { chain: a.intent.chain, side: a.intent.side, policy_id: a.intent.policyId },
@@ -198,5 +226,6 @@ export function buildExplainUser(a: { intent: NormalizedIntent; result: PolicyRe
       evidence_ids: ids(m.inputs),
     })),
     evidence: a.facts.slice(0, 64).map((f) => ({ id: f.id, metric: dataText(f.metric, 64), source: f.source, status: f.status })),
-  });
+  };
+  return fitJson(payload, AGENT_LIMITS.maxExplainUserChars, [() => popFrom(payload, 'evidence', null)]);
 }

@@ -272,7 +272,7 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
     const ms = Math.max(0, clock.now() - t0);
     const record = (ok: boolean, error: string | null, invalid: boolean) => {
       trace.modelCalls.push({ phase: 'PLAN', ok, ms, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens, error });
-      calls.push({ provider: 'WORKERS_AI', route: `AI.run ${safeLabel(provider.model, 96)}`, at: toRfc3339(t0), ms, httpStatus: null, outcome: callOutcome(failure, invalid) });
+      calls.push({ provider: 'WORKERS_AI', route: `AI.run ${provider.model.replace(/[^A-Za-z0-9@/._:-]/g, '').slice(0, 96)}`, at: toRfc3339(t0), ms, httpStatus: null, outcome: callOutcome(failure, invalid) });
     };
     if (failure !== null || text === null) {
       record(false, failure ?? 'EMPTY_OUTPUT', false);

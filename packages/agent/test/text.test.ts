@@ -6,7 +6,7 @@ import { checkProse, cleanText, dataText, buildPlanUser, buildExplainUser, planS
 import { findForbiddenKeys } from '../src/text';
 import { parseModelJson } from '../src/json';
 import { resolveDeadline } from '../src/deadline';
-import { INTENT, SPECS, baseFacts, makeBundle, makeResult } from './fixtures';
+import { INTENT, SPECS, baseFacts, fact, makeBundle, makeResult } from './fixtures';
 
 describe('cleanText / dataText', () => {
   it('strips control, format, bidi and zero-width characters and collapses whitespace', () => {
@@ -110,6 +110,19 @@ describe('prompt builders', () => {
     expect(user.intent.mint).toBeUndefined();
     expect(user.evidence.find((e: any) => e.id === 'ev:market.token_name').value.length).toBeLessThanOrEqual(AGENT_LIMITS.maxFactTextChars);
     expect(user.provisional_policy_result.decision).toBe('REVIEW');
+  });
+  it('PLAN/EXPLAIN user JSON never exceeds the character caps (evidence lines dropped and counted)', async () => {
+    const bundle = await makeBundle();
+    const many = await Promise.all(Array.from({ length: 60 }, (_, i) => fact({ id: `ev:market.${'long_metric_identifier_'.repeat(3)}${i}`, metric: `${'long_metric_name_'.repeat(3)}${i}`, value: { type: 'text', value: 'x'.repeat(300) } })));
+    bundle.facts = many;
+    const raw = buildPlanUser({ intent: INTENT, bundle, provisional: makeResult('REVIEW'), specs: SPECS, round: 1, toolCallsRemaining: 6, roundsRemaining: 1, prior: [] });
+    expect(raw.length).toBeLessThanOrEqual(AGENT_LIMITS.maxPlanUserChars);
+    const user = JSON.parse(raw);
+    expect(user.evidence.length + user.evidence_omitted).toBe(60);
+    expect(user.evidence_omitted).toBeGreaterThan(12);
+    const ex = buildExplainUser({ intent: INTENT, result: makeResult('REVIEW'), facts: [...many, ...many.map((f) => ({ ...f, id: `${f.id}_more_text_to_make_it_long` }))] });
+    expect(ex.length).toBeLessThanOrEqual(AGENT_LIMITS.maxExplainUserChars);
+    expect(() => JSON.parse(ex)).not.toThrow();
   });
   it('EXPLAIN user JSON has decision, reason codes, metric statuses and ids but no values', async () => {
     const facts = await baseFacts();

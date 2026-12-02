@@ -46,6 +46,7 @@ describe('runPlanner: valid plan', () => {
     expect(out.facts.map((f) => f.id)).toEqual(['ev:tool.pool_price_crosscheck.1']);
     expect(out.trace.modelCalls[0]).toMatchObject({ phase: 'PLAN', ok: true, inputTokens: 100, outputTokens: 50, error: null });
     expect(out.calls.filter((c) => c.provider === 'WORKERS_AI')).toHaveLength(out.trace.modelCalls.length);
+    expect(out.calls.find((c) => c.provider === 'WORKERS_AI')?.route).toBe('AI.run @cf/test/fake-model');
     expect(Object.keys(out).sort()).toEqual(['calls', 'facts', 'findings', 'trace']);
   });
   it('the PLAN request carries the fixed system prompt, a JSON schema and no secrets; the trace stores no prompt', async () => {
