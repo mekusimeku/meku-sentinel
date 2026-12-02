@@ -13,7 +13,7 @@ import {
 
 export const FIXTURE_LABEL = 'SYNTHETIC TEST FIXTURE';
 export const ISSUER = 'https://sentinel.example';
-export const AUDIENCE = 'sentinel-demo-consumers';
+export const AUDIENCE = 'sentinel-consumer-v1'; // the deployment's audience (apps/worker wrangler SENTINEL_AUDIENCE), pinned by the browser consumer
 export const HOSTILE_NAME = '<script>window.__pwned=1</script><img src=x onerror="window.__pwned=2">';
 
 async function addr(label: string): Promise<string> {

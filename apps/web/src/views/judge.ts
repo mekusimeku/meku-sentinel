@@ -1,11 +1,16 @@
 /** Screen 1 — Judge mode: state a hypothetical intent, get an evidence-backed signed decision. */
 import { POLICY_ID, randomId, type Intent } from '@sentinel/contracts';
+import { ApiFailure } from '../api';
+import { bindAssessment, bindWatch, normalize } from '../bind';
 import type { AppCtx } from '../context';
 import { h, prefersReducedMotion, type El, type InputEl } from '../dom';
 import { fmtDuration } from '../format';
+import { lazy } from '../lazy';
 import { button, errorBox, fromTemplate, sectionHead, setBusy, type Scope } from '../ui';
-import { renderAssessment } from './assessment';
 import { intentForm } from './intentForm';
+
+/** The result renderer is only needed once a decision arrives; it loads (with SRI) while the request runs. */
+const loadRenderer = () => lazy('assessment', () => import('./assessment')).then((m) => m.renderAssessment);
 
 export const elapsedText = (ms: number): string => (ms < 60_000 ? `${(Math.floor(ms / 100) / 10).toFixed(1)} s` : fmtDuration(ms));
 const scrollOpts = (): { behavior: 'auto' | 'smooth'; block: 'start' } => ({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
@@ -32,10 +37,25 @@ export function judgeView(ctx: AppCtx, scope: Scope): El {
       msg.textContent = text;
     };
     try {
-      const { assessment: a, replayed } = await ctx.api.assess(intent);
+      // Judge mode is the live screen; the response must bind the intent the user just submitted.
+      const expect = { intent: normalize(intent), env: 'live' as const };
+      const renderer = loadRenderer();
+      renderer.catch(() => undefined); // surfaced below if the request itself succeeds
+      const { assessment, replayed } = await ctx.api.assess(intent);
+      const a = await bindAssessment(assessment, expect);
+      const renderAssessment = await renderer.catch(() => {
+        throw new ApiFailure(0, 'LOAD_FAILED', 'The result view could not be loaded: a file failed its integrity check or the network failed.');
+      });
       if (scope.disposed) return stop();
-      done(`Decision received in ${fmtDuration(ctx.clock.localNow() - t0)}: ${a.decision} — ${a.reasons.length} reason(s).`);
-      result.append(renderAssessment(ctx, scope, a, { actions: [watchAction(ctx, scope, intent)], replayed }));
+      const d = a.receipt.payload.decision;
+      const took = fmtDuration(ctx.clock.localNow() - t0);
+      done(`Decision received in ${took}: ${d} — ${a.reasons.length} reason(s).`);
+      result.append(renderAssessment(ctx, scope, a, {
+        expect,
+        actions: [watchAction(ctx, scope, intent)],
+        replayed,
+        onVoid: (why) => (msg.textContent = `Decision ${d} received in ${took} is ${why} by server time and no longer applies. Re-assess.`),
+      }));
       const word = result.querySelector('.decision-word');
       word?.setAttribute('tabindex', '-1');
       word?.focus({ preventScroll: true });
@@ -72,10 +92,12 @@ function watchAction(ctx: AppCtx, scope: Scope, intent: Intent): El {
   const b = button('Watch this intent', 'btn-ghost', () => {
     setBusy(b, true, 'Starting watch…');
     out.replaceChildren();
+    const want = { intent: normalize(intent), env: 'live' as const };
     ctx.api
       .startWatch({ ...intent, requestId: randomId('req_') }, Number(sel.value))
+      .then((r) => bindWatch(r, want))
       .then(({ watch, assessment }) => {
-        ctx.watchAssessments.set(watch.watchId, assessment);
+        ctx.watches.remember(watch.watchId, want.intent, assessment);
         ctx.navigate(`#/watch/${watch.watchId}`);
       }, (e) => scope.disposed || out.replaceChildren(errorBox(e)))
       .finally(() => setBusy(b, false));

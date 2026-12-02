@@ -14,19 +14,21 @@ export const SHOTS = fileURLToPath(new URL('../../test-results/ui/', import.meta
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 export const SESSION_TOKEN = 'fixture-session-token-0123456789abcdef';
 
-const TYPES: Record<string, string> = { '/': 'text/html; charset=utf-8', '/index.html': 'text/html; charset=utf-8', '/app.js': 'text/javascript; charset=utf-8', '/app.css': 'text/css; charset=utf-8' };
+const TYPES: Record<string, string> = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
 
-export async function startStatic(): Promise<{ url: string; close(): Promise<void> }> {
+/** Serves dist/ like the Worker does: index.html, app.js/app.css and the content-hashed chunks. `tamper` lets a test alter one file. */
+export async function startStatic(tamper?: (file: string, body: Buffer) => Buffer): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
-    const type = TYPES[path];
-    if (!type) {
+    const file = path === '/' ? 'index.html' : path.slice(1);
+    const ext = /^[A-Za-z0-9_.-]+\.(html|js|css)$/.exec(file)?.[1];
+    if (!ext || file.includes('..')) {
       res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":{"code":"NOT_FOUND","message":"not found","requestId":"static","retryable":false}}');
       return;
     }
-    readFile(`${DIST}${path === '/' ? 'index.html' : path.slice(1)}`).then(
-      (buf) => res.writeHead(200, { 'content-type': type, 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }).end(buf),
-      () => res.writeHead(500).end(),
+    readFile(`${DIST}${file}`).then(
+      (buf) => res.writeHead(200, { 'content-type': TYPES[ext]!, 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }).end(tamper ? tamper(file, buf) : buf),
+      () => res.writeHead(404).end(),
     );
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

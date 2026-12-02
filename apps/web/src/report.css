@@ -1,0 +1,16 @@
+/* Loaded with its screen by src/lazy.ts (Subresource Integrity); variables come from app.css. */
+.report { border: 1px solid var(--ink); border-left: 8px solid var(--ink); padding: 16px; margin-top: 18px; background: #fff; color: var(--ink); }
+.report-PROCEED { border-left-color: var(--or); }
+.report-verdict { font-size: 1.6rem; font-weight: 900; }
+.report-sub { font-size: .9rem; font-weight: 500; }
+.refusals { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0; }
+.checks { margin-top: 8px; font-size: .88rem; }
+.check { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); gap: 2px 10px; padding: 7px 0; border-top: 1px solid var(--rule); }
+.check-mark { grid-row: span 2; font-size: .68rem; font-weight: 800; letter-spacing: .08em; padding: 5px 0; text-align: center; border: 1px solid; align-self: start; }
+.check-FAIL .check-mark { background: var(--ink); color: #fff; }
+.check-INFO .check-mark { color: var(--ink3); }
+.check-label { font-weight: 700; }
+.check-detail { color: var(--ink2); overflow-wrap: anywhere; }
+.report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.report-grid .report { margin-top: 0; }
+

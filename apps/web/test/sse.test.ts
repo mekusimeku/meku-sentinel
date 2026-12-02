@@ -77,7 +77,7 @@ describe('consumeEventStream', () => {
       signal: new AbortController().signal, now: () => 0, sleep: async (ms) => void delays.push(ms),
     });
     expect(delays).toEqual([1000, 2000]);
-    expect(last).toEqual({ kind: 'CLOSED', reason: 'server refused the stream (HTTP 401)' });
+    expect(last).toEqual({ kind: 'CLOSED', reason: 'server refused the stream (HTTP 401)', refused: 401 });
   });
   it('treats network errors as retryable and stops when aborted', async () => {
     const ctrl = new AbortController();

@@ -1,16 +1,22 @@
 /** MEKU SI · SENTINEL — judge-facing UI entry point: binds the static shell, health badge and hash router. */
 import { systemClock, type FetchLike, type PolicyConfig } from '@sentinel/contracts';
-import { Api } from './api';
+import { Api, ApiFailure } from './api';
 import { ServerClock } from './clock';
-import type { AppCtx } from './context';
-import { doc, sessionStore, win, type El } from './dom';
+import { WatchMemory, type AppCtx } from './context';
+import { doc, h, sessionStore, win, type El } from './dom';
 import { fmtTime } from './format';
 import type { Health } from './guards';
-import { Scope, setLiveRegion } from './ui';
-import { developersView } from './views/developers';
+import { lazy } from './lazy';
+import { errorBox, Scope, setLiveRegion } from './ui';
 import { judgeView } from './views/judge';
-import { labView } from './views/lab';
-import { watchView } from './views/watch';
+
+type View = (ctx: AppCtx, scope: Scope, id: string | null) => El;
+/** Screens other than Judge mode are separate chunks, fetched with Subresource Integrity on first use (lazy.ts). */
+const LAZY_VIEWS: Record<'watch' | 'lab' | 'developers', () => Promise<View>> = {
+  watch: () => lazy('watch', () => import('./views/watch')).then((m) => m.watchView),
+  lab: () => lazy('lab', () => import('./views/lab')).then((m) => m.labView),
+  developers: () => lazy('developers', () => import('./views/developers')).then((m) => m.developersView),
+};
 
 export type Route = { name: 'judge' | 'lab' | 'developers' | 'watch'; id: string | null };
 
@@ -39,7 +45,8 @@ function boot(): void {
   const $ = (id: string): El => d.getElementById(id)!;
   const clock = new ServerClock(systemClock);
   const fetchFn: FetchLike = (i, init) => fetch(i, init);
-  const api = new Api({ fetch: fetchFn, clock, storage: sessionStore() });
+  const storage = sessionStore();
+  const api = new Api({ fetch: fetchFn, clock, storage });
   const main = $('main');
   const badge = $('live-badge');
   const nav = d.querySelector('.nav')!.querySelectorAll('a');
@@ -75,7 +82,7 @@ function boot(): void {
     health: () => health,
     refreshHealth,
     navigate: (hash) => (w.location.hash === hash ? render(true) : (w.location.hash = hash)),
-    watchAssessments: new Map(),
+    watches: new WatchMemory(storage),
   };
 
   let scope = new Scope();
@@ -89,18 +96,26 @@ function boot(): void {
       else a.removeAttribute('aria-current');
     }
     d.documentElement.classList.toggle('is-replay', route.name === 'lab');
-    const view =
-      route.name === 'watch' ? watchView(ctx, scope, route.id) :
-      route.name === 'lab' ? labView(ctx, scope) :
-      route.name === 'developers' ? developersView(ctx, scope) :
-      judgeView(ctx, scope);
     d.title = `${route.name === 'lab' ? 'REPLAY · Challenge Lab · ' : route.name === 'judge' ? '' : `${route.name[0]!.toUpperCase()}${route.name.slice(1)} · `}MEKU SI · SENTINEL`;
-    main.replaceChildren(view);
-    renderBadge();
-    if (focus) {
-      w.scrollTo({ top: 0 });
-      main.querySelector('h1')?.focus({ preventScroll: true });
+    const mount = (view: El): void => {
+      main.replaceChildren(view);
+      if (focus) {
+        w.scrollTo({ top: 0 });
+        main.querySelector('h1')?.focus({ preventScroll: true });
+      }
+    };
+    const s = scope;
+    const r = route;
+    if (r.name === 'judge') mount(judgeView(ctx, s));
+    else {
+      main.replaceChildren(h('div.view', h('p.muted', { role: 'status' }, 'Loading…')));
+      LAZY_VIEWS[r.name]().then(
+        (view) => s.disposed || mount(view(ctx, s, r.id)),
+        () => s.disposed || mount(h('div.view', h('h1', { tabindex: -1 }, 'Screen unavailable'),
+          errorBox(new ApiFailure(0, 'LOAD_FAILED', 'This screen could not be loaded: a file failed its integrity check or the network failed. Nothing was executed.'), () => render(true)))),
+      );
     }
+    renderBadge();
     if (clock.localNow() - healthAt > 30_000) void refreshHealth();
   };
 

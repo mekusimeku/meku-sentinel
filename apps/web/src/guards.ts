@@ -77,8 +77,35 @@ export const RECEIPT = exact({
   signature: re(/^[A-Za-z0-9_-]{86}$/),
 });
 
+const DECSTR = /^-?[0-9]{1,200}(\.[0-9]{1,200})?$/;
+const EXT = list({ type: 'i', name: 's', known: 'b', detail: primitives }, 64);
+/** Per-type fact value check (discriminated on `type`); unknown types are malformed. */
+const FACT_VALUE: Record<string, (v: unknown) => boolean> = {
+  decimal: (v) => typeof v === 'string' && DECSTR.test(v),
+  u64: (v) => typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v),
+  integer: PRIM.i!,
+  address: (v) => v === null || isSolanaAddress(v),
+  boolean: PRIM.b!,
+  enum: (v) => typeof v === 'string' && v.length <= 400,
+  timestamp: PRIM.t!,
+  text: PRIM.s!,
+  extensions: (v) => {
+    try {
+      return EXT(v, 'value'), true;
+    } catch {
+      return false;
+    }
+  },
+};
+export const factValueOk = (v: unknown): boolean => {
+  if (!isPlainObject(v) || Object.keys(v).length !== 2 || typeof v.type !== 'string') return false;
+  const ok = Object.prototype.hasOwnProperty.call(FACT_VALUE, v.type) ? FACT_VALUE[v.type] : undefined;
+  return !!ok && 'value' in v && ok(v.value);
+};
+
 const FACT: Spec = {
   id: 's', source: ['CG_REST', 'CG_WS', 'SOLANA_RPC', 'DERIVED', 'REPLAY_FIXTURE'], route: 's', mint: 's', pool: 's?', metric: 's',
+  // Shape only: a malformed value degrades its own row at render time (factValueOk), not the whole assessment.
   value: (v, p) => v === null || check(v, { type: 's' }, p), unit: 's?', fetchedAt: 't', observedAt: 't?', slot: 's?', provenanceUrl: 's?',
   status: ['OK', 'MISSING', 'STALE', 'INVALID', 'ERROR'], limitations: STRS,
 };
@@ -107,7 +134,7 @@ const ASSESSMENT: Spec = {
 };
 
 const WATCH: Spec = {
-  watchId: 'id', environment: ENV, intent: { mint: 'mint', usdNotional: 's', policyId: 's' },
+  watchId: 'id', environment: ENV, intent: { mint: 'mint', usdNotional: 's', policyId: 's' }, intentHash: 'h',
   lifecycle: ['ACTIVE', 'STOPPED', 'EXPIRED'], degraded: 'b', degradedReasons: STRS, expiresAt: 't', revision: 'i',
   currentDecision: (v, p) => v === null || check(v, DEC, p), currentReceiptExpiresAt: 't?',
   lastCheckAt: 't?', nextCheckAt: 't?', checks: 'i', stream: ['CONNECTED', 'CONNECTING', 'DISCONNECTED', 'DISABLED', 'DEGRADED'], lastEventSeq: 'i',

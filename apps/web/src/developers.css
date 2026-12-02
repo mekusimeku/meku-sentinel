@@ -1,0 +1,5 @@
+/* Loaded with its screen by src/lazy.ts (Subresource Integrity); variables come from app.css. */
+.code { display: grid; gap: 8px; justify-items: start; margin-bottom: 14px; min-width: 0; }
+.code pre { width: 100%; overflow-x: auto; margin: 0; padding: 14px 16px; background: var(--wash); border-left: 3px solid var(--or); font: .8rem/1.6 var(--mono); }
+.plain-ol { list-style: decimal; padding-left: 1.4em; display: grid; gap: 8px; margin-bottom: 18px; }
+.disclaimer { margin-top: 14px; font-weight: 700; }

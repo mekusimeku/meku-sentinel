@@ -4,6 +4,7 @@
  * numbers because they are not financial values.
  */
 import { isSolanaAddress, parseRfc3339, type FactValue, type Unit } from '@sentinel/contracts';
+import { factValueOk } from './guards';
 
 /** Same pattern as the API contract (contracts USD_NOTIONAL_RE). */
 export const USD_RE = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/;
@@ -69,11 +70,29 @@ export const shortHash = (h: string, n = 12): string => (h.length > n + 1 ? `${h
 
 const UNIT: Partial<Record<Unit, string>> = { USD_PER_TOKEN: 'USD / token', RAW_BASE_UNITS: 'raw base units', DECIMALS: 'decimals', RATIO: 'ratio', SECONDS: 's', SLOT: 'slot', COUNT: 'count' };
 
-/** Hostile provider text: bounded, control and bidi characters made visible, never parsed. */
+/**
+ * Control, bidi-override and invisible characters that can disguise text on screen: C0/C1 controls,
+ * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul fillers, Khmer inherent vowels,
+ * Mongolian vowel separator, zero-width and directional marks, line/paragraph separators, bidi
+ * embeddings/overrides/isolates, word joiner and invisible operators, variation selectors, BOM,
+ * interlinear annotation controls, and Unicode tag characters.
+ */
+// eslint-disable-next-line no-control-regex
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+
+/** Hostile provider, model or receipt text: bounded, control/bidi/invisible characters made visible, never parsed. */
 export function safeText(s: string, max = 160): string {
-  // eslint-disable-next-line no-control-regex
-  const c = s.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, '�');
+  const c = String(s).replace(INVISIBLE, '\ufffd');
   return c.length > max ? `${c.slice(0, max)}…` : c;
+}
+
+/** Canonical decimal (strip leading/trailing zeros) — local, so intent hashes are recomputed independently. */
+export function canonDecimal(s: string): string {
+  const m = /^([0-9]+)(?:\.([0-9]+))?$/.exec(s);
+  if (!m) return s;
+  const i = m[1]!.replace(/^0+(?=\d)/, '');
+  const f = (m[2] ?? '').replace(/0+$/, '');
+  return f ? `${i}.${f}` : i;
 }
 
 /** Display string for a fact value; addresses are returned separately for copy controls. */
@@ -81,6 +100,8 @@ export function fmtFactValue(v: FactValue | null, unit: Unit | null): { text: st
   const u = unit ? UNIT[unit] : undefined;
   const t = (text: string): { text: string; address: null } => ({ text, address: null });
   if (v === null) return t('no value');
+  // A malformed or unknown value type degrades this one fact, never the whole assessment.
+  if (!factValueOk(v)) return t(`unrenderable value (malformed ${typeof (v as { type?: unknown }).type === 'string' ? safeText((v as { type: string }).type, 24) : 'type'})`);
   switch (v.type) {
     case 'decimal':
     case 'u64':
@@ -93,11 +114,11 @@ export function fmtFactValue(v: FactValue | null, unit: Unit | null): { text: st
       return t(String(v.value));
     case 'timestamp':
       return t(fmtUtc(v.value));
+    case 'enum':
+      return t(safeText(v.value, 80));
     case 'text':
       return t(`“${safeText(v.value)}”`);
     case 'extensions':
       return t(v.value.length ? v.value.map((e) => `${safeText(e.name, 40)} (#${e.type}${e.known ? '' : ', unknown'})`).join(', ') : 'none');
-    default:
-      return t(safeText(String((v as { value: unknown }).value), 80));
   }
 }

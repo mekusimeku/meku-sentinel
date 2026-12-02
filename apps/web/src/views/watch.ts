@@ -1,13 +1,14 @@
 /** Screen 2 — Autonomous watch: real rechecks, receipt status and a streamed event timeline. */
 import { POLICY_ID, parseRfc3339, randomId, type ReceiptStatus, type SignedReceipt, type WatchEvent, type WatchState } from '@sentinel/contracts';
 import { ApiFailure } from '../api';
+import { bindWatch, normalize, sameIntent } from '../bind';
 import { runConsumer, type AppCtx } from '../context';
 import { h, type El } from '../dom';
 import { fmtAge, fmtCountdown, fmtDuration, fmtTime, fmtUsd, safeText } from '../format';
 import { readWatchEvent } from '../guards';
 import { abortableSleep, consumeEventStream, type StreamState } from '../sse';
-import { announce, button, copyable, errorBox, kv, num, sectionHead, setBusy, tag, type Scope } from '../ui';
-import { renderAssessment, renderReport } from './assessment';
+import { announce, button, copyable, errorBox, kv, notice, num, sectionHead, setBusy, tag, type Scope } from '../ui';
+import { renderAssessment, renderReport, retireDecision, statusLine } from './assessment';
 import { intentForm } from './intentForm';
 
 /** Human label for an event type: NO_CHANGE is spelled out so it is never confused with "no data". */
@@ -21,10 +22,6 @@ export const eventRow = (e: WatchEvent, fresh = false): El =>
     h('span.ev-time.num', fmtTime(e.at)),
     h('span.ev-body', h('b', eventText(e.type)), h('span.ev-meta.mono', `#${e.seq} · ${e.type} · rev ${e.revision} ${Object.entries(e.data).slice(0, 12).map(([k, v]) => `${safeText(k, 32)}=${safeText(String(v), 80)}`).join(' ')}`)));
 
-export const statusLine = (s: ReceiptStatus): El =>
-  h('span', tag(s.state, s.state === 'CURRENT' ? 'ok' : 'BLOCK'),
-    ` ${s.decision} · rev ${s.revision} of ${s.currentRevision} · policy ${s.policyCurrent ? 'current' : 'NOT current'}${s.revokedReason ? ` · ${safeText(s.revokedReason, 120)}` : ''} · checked ${fmtTime(s.checkedAt)}`);
-
 const head = (title: string, lede?: string): El => h('header.view-head', h('p.eyebrow', 'Autonomous monitoring'), h('h1', { tabindex: -1 }, title), lede && h('p.lede', lede));
 
 export function watchView(ctx: AppCtx, scope: Scope, id: string | null): El {
@@ -32,10 +29,14 @@ export function watchView(ctx: AppCtx, scope: Scope, id: string | null): El {
   const out = h('div.result');
   const form = intentForm(ctx, scope, {
     id: 'watch', submit: 'Start watch', cls: 'btn-primary', duration: true,
-    onSubmit: (v) => ctx.api.startWatch({ chain: 'solana', mint: v.mint, side: 'ACQUIRE', usdNotional: v.usdNotional, policyId: POLICY_ID, requestId: randomId('req_') }, v.durationSec ?? 900).then((r) => {
-      ctx.watchAssessments.set(r.watch.watchId, r.assessment);
-      ctx.navigate(`#/watch/${r.watch.watchId}`);
-    }, (e) => scope.disposed || out.replaceChildren(errorBox(e))),
+    onSubmit: (v) => {
+      const intent = { chain: 'solana', mint: v.mint, side: 'ACQUIRE', usdNotional: v.usdNotional, policyId: POLICY_ID, requestId: randomId('req_') } as const;
+      const want = { intent: normalize(intent), env: 'live' as const };
+      return ctx.api.startWatch(intent, v.durationSec ?? 900).then((r) => bindWatch(r, want)).then((r) => {
+        ctx.watches.remember(r.watch.watchId, want.intent, r.assessment);
+        ctx.navigate(`#/watch/${r.watch.watchId}`);
+      }, (e) => scope.disposed || out.replaceChildren(errorBox(e)));
+    },
   });
   return h('div.view', head('Watch an intent', 'SENTINEL re-checks the evidence by itself, issues a new receipt when anything changes and revokes the old one. Time-limited; two active watches per guest session.'), h('section.panel', form.el, out));
 }
@@ -51,6 +52,9 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   const root = h('div.view', head('Autonomous watch'), summary, stopArea, grid,
     h('section.block', sectionHead('01', 'Event stream', 'fetch() streaming; resumes with Last-Event-ID.'), conn, timeline), consumer, latest);
 
+  // The intent this tab submitted for this watch (never the server's copy); null if another tab started it.
+  const want = ctx.watches.intent(id);
+  const opening = ctx.watches.assessments.get(id);
   let watch: WatchState | null = null;
   let current: SignedReceipt | null = null;
   let status: ReceiptStatus | null | undefined;
@@ -58,8 +62,12 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
   let lastEventAt: number | null = null;
   let stream: StreamState = { kind: 'CLOSED', reason: 'not started' };
   let streaming = false;
+  let refused = false; // the server refused the stream (401/403/404/410): never restarted automatically
   let queued = false;
   let resumeFrom: string | null = null;
+  let pendingReset: Promise<void> | null = null;
+  let streamCtl: AbortController | null = null;
+  let endedReason: string | null = null;
 
   const renderEvents = (fresh = -1): void => {
     const list = [...events.values()].sort((a, b) => b.seq - a.seq).slice(0, 200);
@@ -70,18 +78,34 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
     const now = ctx.clock.now();
     const l = ctx.clock.localNow();
     const s = stream;
-    conn.replaceChildren(h('b', `Event stream: ${s.kind === 'OPEN' ? 'connected' : s.kind === 'CONNECTING' ? `connecting (attempt ${s.attempt})` : s.kind === 'WAITING' ? `reconnecting in ${fmtDuration(Math.max(0, s.retryAt - l))} (${s.reason})` : `closed — ${s.reason}`}.`),
+    conn.replaceChildren(h('b', `Event stream: ${s.kind === 'OPEN' ? 'connected' : s.kind === 'CONNECTING' ? `connecting (attempt ${s.attempt})` : s.kind === 'WAITING' ? `reconnecting in ${fmtDuration(Math.max(0, s.retryAt - l))} (${s.reason})` : `closed — ${endedReason ?? s.reason}`}.`),
       ` ${lastEventAt === null ? 'No events received on this connection yet.' : `Last event ${fmtDuration(l - lastEventAt)} ago.`}`);
     const w = watch;
     if (!w) return;
     const active = w.lifecycle === 'ACTIVE';
+    const ends = parseRfc3339(w.expiresAt);
+    // Past its logical expiry the watch cannot issue anything new: stop streaming even without a WATCH_EXPIRED event.
+    if (ends !== null && now > ends && streamCtl && !endedReason) {
+      endedReason = 'the watch reached its logical expiry';
+      streamCtl.abort();
+    }
     const until = (iso: string | null, past: string): string => {
       const t = iso ? parseRfc3339(iso) : null;
       return t === null || !active ? '—' : t > now ? `in ${fmtCountdown(t - now)}` : past;
     };
+    const recExp = w.currentReceiptExpiresAt ? parseRfc3339(w.currentReceiptExpiresAt) : null;
+    // A decision is "current" only while the watch is ACTIVE and its receipt is unexpired by server time.
+    const cur = !active ? `none current (${w.lifecycle})`
+      : !w.currentDecision ? 'none'
+      : recExp === null || recExp <= now ? 'none current (receipt expired)'
+      : h(`b.dec.dec-${w.currentDecision}`, w.currentDecision);
+    if (opening && latest.childElementCount) {
+      if (!active) retireDecision(latest, w.lifecycle, 'the watch ended and its receipts are revoked; this decision no longer applies.');
+      else if (w.currentReceiptId && w.currentReceiptId !== opening.receipt.payload.receiptId) retireDecision(latest, 'SUPERSEDED', 'a newer receipt replaced it; see the current status above.');
+    }
     grid.replaceChildren(kv([
       ['Lifecycle', tag(w.lifecycle, active ? 'ok' : 'neutral')],
-      ['Current decision', w.currentDecision ? h(`b.dec.dec-${w.currentDecision}`, w.currentDecision) : 'none'],
+      ['Current decision', cur],
       ['Revision · checks', num(`${w.revision} · ${w.checks} checks`)],
       ['Last check', w.lastCheckAt ? `${fmtTime(w.lastCheckAt)} (${fmtAge(w.lastCheckAt, now)})` : 'none yet'],
       ['Next check', until(w.nextCheckAt, 'due — waiting for the server')],
@@ -120,13 +144,15 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
     });
     const verify = button('Verify signature + status', 'btn-solid', () => {
       setBusy(verify, true, 'Verifying…');
-      runConsumer(ctx, r, watch!.intent, 'live', 'Live consumer').then((rep) => out.replaceChildren(renderReport(rep)), () => out.replaceChildren('Verification could not run — refuse.')).finally(() => setBusy(verify, false));
+      // Verified against the intent this tab submitted; without one the consumer refuses (INTENT_MISMATCH).
+      runConsumer(ctx, r, want, 'live', 'Live consumer').then((rep) => out.replaceChildren(renderReport(rep)), () => out.replaceChildren('Verification could not run — refuse.')).finally(() => setBusy(verify, false));
     });
+    const expired = (parseRfc3339(r.payload.expiresAt) ?? 0) <= ctx.clock.now();
     consumer.append(kv([
       ['Receipt id', copyable(r.payload.receiptId, 'receipt id')],
-      ['Signed decision', h(`b.dec.dec-${r.payload.decision}`, r.payload.decision)],
+      ['Signed decision', [h(`b.dec.dec-${r.payload.decision}`, r.payload.decision), expired ? ' (receipt EXPIRED — no longer applies)' : '']],
       ['Status', status === undefined ? 'not checked yet' : status === null ? h('span', tag('UNAVAILABLE', 'REVIEW'), ' consumers must refuse') : statusLine(status)],
-    ]), h('div.actions', verify, check), out);
+    ]), want ? '' : notice('Not started from this tab', h('p', 'This tab has no intent of its own for this watch, so the consumer refuses with INTENT_MISMATCH. A consumer must verify against the action it is about to take.')), h('div.actions', verify, check), out);
   };
 
   const refreshStatus = async (): Promise<void> => {
@@ -142,19 +168,23 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       const r = await ctx.api.getWatch(id);
       if (scope.disposed) return;
       const prev = current?.payload.receiptId;
+      // This is the live Watch screen: a replay watch, or one for another intent than this tab submitted, is not shown.
+      if (r.watch.environment !== 'live' || (want && !sameIntent(r.watch.intent, want))) {
+        throw new ApiFailure(0, 'INVALID_RESPONSE', r.watch.environment !== 'live' ? 'ENVIRONMENT_MISMATCH: the live Watch screen received a replay watch.' : 'INTENT_MISMATCH: this watch is not for the intent submitted from this tab.');
+      }
       watch = r.watch;
       current = r.currentReceipt;
       if (replace) events.clear();
       for (const e of r.events) if (e.watchId === id) events.set(e.seq, e);
-      summary.replaceChildren(h('p.intent-line', `Hypothetical ACQUIRE · ${fmtUsd(watch.intent.usdNotional)} · ${watch.intent.policyId}`), kv([['Mint', copyable(watch.intent.mint, 'mint address')], ['Watch id', copyable(watch.watchId, 'watch id')]]));
+      const shown = want ?? watch.intent;
+      summary.replaceChildren(h('p.intent-line', `Hypothetical ACQUIRE · ${fmtUsd(shown.usdNotional)} · ${shown.policyId}`), kv([['Mint', copyable(shown.mint, 'mint address')], ['Watch id', copyable(watch.watchId, 'watch id')]]));
+      if (opening && want && !latest.childElementCount) latest.append(h('section.block', sectionHead('03', 'Assessment that opened this watch'), renderAssessment(ctx, scope, opening, { expect: { intent: want, env: 'live' } })));
       renderStop();
       renderState();
       renderEvents();
       await refreshStatus();
       if (prev && current && prev !== current.payload.receiptId) announce(`New receipt issued: ${current.payload.decision}. The previous receipt is no longer current.`);
-      const a = ctx.watchAssessments.get(id);
-      if (a && !latest.childElementCount) latest.append(h('section.block', sectionHead('03', 'Assessment that opened this watch'), renderAssessment(ctx, scope, a)));
-      if (watch.lifecycle === 'ACTIVE' && !streaming) startStream(watch.lastEventSeq);
+      if (watch.lifecycle === 'ACTIVE' && !streaming && !refused && !endedReason) startStream(watch.lastEventSeq);
     } catch (e) {
       if (!scope.disposed) summary.replaceChildren(e instanceof ApiFailure && (e.status === 404 || e.status === 401)
         ? h('div.notice', h('b', 'Watch unavailable'), h('p', 'Not found for this guest session. Watches are private to the session that started them.'))
@@ -164,15 +194,24 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
 
   const startStream = (lastSeq: number): void => {
     streaming = true;
+    const ctl = (streamCtl = new AbortController());
+    scope.signal.addEventListener('abort', () => ctl.abort(), { once: true });
     void consumeEventStream({
-      open: (last, signal) => {
+      open: async (last, signal) => {
+        // A reset re-fetch in flight decides the resume point: never reconnect with the stale id.
+        while (pendingReset) await pendingReset;
         const from = resumeFrom ?? last;
         resumeFrom = null;
         return ctx.api.openWatchEvents(id, from, signal);
       },
       onMessage: (m) => {
         // The requested sequence fell out of the retained window: re-fetch, then resume from the new head.
-        if (m.event === 'reset') return void reload(true).then(() => (resumeFrom = watch ? String(watch.lastEventSeq) : null));
+        if (m.event === 'reset') {
+          pendingReset ??= reload(true)
+            .then(() => void (resumeFrom = watch ? String(watch.lastEventSeq) : null))
+            .finally(() => (pendingReset = null));
+          return;
+        }
         let ev: WatchEvent;
         try {
           ev = readWatchEvent(JSON.parse(m.data));
@@ -194,10 +233,11 @@ function liveView(ctx: AppCtx, scope: Scope, id: string): El {
       },
       onState: (s) => {
         if (s.kind !== stream.kind && (s.kind === 'OPEN' || s.kind === 'CLOSED')) announce(`Event stream ${s.kind === 'OPEN' ? 'connected' : 'closed'}.`);
+        if (s.kind === 'CLOSED' && s.refused) refused = true;
         stream = s;
         if (!scope.disposed) renderState();
       },
-      signal: scope.signal,
+      signal: ctl.signal,
       now: () => ctx.clock.localNow(),
       sleep: abortableSleep,
       initialLastEventId: String(lastSeq),

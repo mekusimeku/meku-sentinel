@@ -10,7 +10,10 @@ import {
   base64UrlDecode, canonicalize, intentHash, parseRfc3339, toRfc3339, utf8,
   type Clock, type Environment, type FetchLike, type KeySet, type NormalizedIntent, type PublicKeyEntry, type ReceiptStatus, type SignedReceipt,
 } from '@sentinel/contracts';
+import { canonDecimal, safeText } from './format';
 import { readKeySet, readReceipt, readReceiptStatus } from './guards';
+
+export { canonDecimal };
 
 /** Refusal vocabulary of the reference consumer (docs/INTERFACES.md) plus two browser-local codes. */
 export type RefusalCode =
@@ -73,15 +76,6 @@ async function getJson(f: FetchLike, url: string): Promise<unknown> {
 
 const bytes = (b: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(b);
 
-/** Canonical decimal (strip leading/trailing zeros) — local, so the intent hash is recomputed independently. */
-export function canonDecimal(s: string): string {
-  const m = /^([0-9]+)(?:\.([0-9]+))?$/.exec(s);
-  if (!m) return s;
-  const i = m[1]!.replace(/^0+(?=\d)/, '');
-  const f = (m[2] ?? '').replace(/0+$/, '');
-  return f ? `${i}.${f}` : i;
-}
-
 /** Ed25519 over the UTF-8 JCS payload. null when this browser's WebCrypto lacks Ed25519. */
 export async function verifyEd25519(r: SignedReceipt, key: PublicKeyEntry): Promise<boolean | null> {
   let pub: Uint8Array, sig: Uint8Array, ck: CryptoKey;
@@ -108,7 +102,8 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
   const checks: Check[] = [];
   /** refusal null => informational row. */
   const add = (id: string, pass: boolean, detail: string, refusal: RefusalCode | null): void => {
-    checks.push({ id, label: LABEL[id] ?? id, outcome: refusal === null ? 'INFO' : pass ? 'PASS' : 'FAIL', detail, refusal: pass ? null : refusal });
+    // Details quote receipt, keyset and status strings: neutralise control, bidi and invisible characters.
+    checks.push({ id, label: LABEL[id] ?? id, outcome: refusal === null ? 'INFO' : pass ? 'PASS' : 'FAIL', detail: safeText(detail, 400), refusal: pass ? null : refusal });
   };
   let status: ReceiptStatus | null = null;
   let keyset: KeySet | null = null;
@@ -160,7 +155,7 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
   else add('aud', p.audience === cfg.expectedAudience, `expected ${cfg.expectedAudience}; receipt says ${p.audience}`, 'WRONG_AUDIENCE');
   const ei = cfg.expectedIntent;
   const want = ei ? await intentHash({ chain: ei.chain, mint: ei.mint, side: ei.side, usdNotional: canonDecimal(ei.usdNotional), policyId: ei.policyId }) : null;
-  add('intent', want === p.intentHash, want ? `expected ${short(want)}; receipt binds ${short(p.intentHash)}` : 'No expected intent supplied.', 'INTENT_MISMATCH');
+  add('intent', want === p.intentHash, want ? `expected ${short(want)}; receipt binds ${short(p.intentHash)}` : 'No intent submitted from this page to compare against.', 'INTENT_MISMATCH');
   const ph = cfg.expectedPolicyHash;
   add('policy', ph === p.policyHash, ph ? `expected ${short(ph)}; receipt binds ${short(p.policyHash)}` : 'No published policy hash available.', 'POLICY_MISMATCH');
 
