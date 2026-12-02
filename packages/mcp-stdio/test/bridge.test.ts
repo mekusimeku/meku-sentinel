@@ -4,8 +4,9 @@
  * official client (InMemoryTransport). All API payloads are synthetic.
  */
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { OPAQUE_ID_RE } from '@sentinel/contracts';
 import { describe, expect, it } from 'vitest';
-import { buildServer, configFromEnv, parseBaseUrl, SentinelApi, type BridgeConfig } from '../src/server';
+import { buildServer, configFromEnv, ID, parseBaseUrl, readCapped, SentinelApi, type BridgeConfig } from '../src/server';
 
 type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const BASE = 'https://sentinel.example.test';
@@ -82,6 +83,146 @@ describe('SentinelApi', () => {
     expect(log.at(-1)!.auth).toBe('Bearer tok_guest_SYNTH_2');
   });
 
+  it('concurrent first calls share ONE guest session, so an owner-scoped watch stays reachable and stoppable', async () => {
+    // Owner-scoped synthetic REST: a watch is visible only to the token that created it (like the real service).
+    const owners = new Map<string, string>();
+    let n = 0;
+    let releaseSession!: () => void;
+    const sessionGate = new Promise<void>((r) => (releaseSession = r));
+    const log: Array<{ method: string; path: string; auth: string | null }> = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      const method = init?.method ?? 'GET';
+      const auth = new Headers(init?.headers).get('authorization');
+      log.push({ method, path, auth });
+      const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+      if (path === '/api/v1/sessions') {
+        const tok = `tok_guest_SYNTH_${++n}`;
+        await sessionGate; // keep the first creation in flight while the other calls arrive
+        return json(201, { sessionToken: tok, expiresAt: 'x', limits: {} });
+      }
+      if (method === 'POST' && path === '/api/v1/watches') {
+        owners.set('wch_SYNTHETIC0000000001', auth!);
+        return json(201, { watch: { watchId: 'wch_SYNTHETIC0000000001' }, assessment });
+      }
+      const m = /^\/api\/v1\/watches\/([^/]+)$/.exec(path);
+      if (m) return owners.get(m[1]!) === auth ? json(200, { watch: { watchId: m[1] } }) : json(404, { error: { code: 'NOT_FOUND', message: 'watch not found', requestId: 'r', retryable: false } });
+      return json(200, { assessment });
+    }) as typeof fetch;
+    const api = new SentinelApi(cfg(f));
+    const all = Promise.all([
+      api.call('POST', '/api/v1/watches', { intent }),
+      api.call('GET', '/api/v1/assessments/asm_00000000000000000001'),
+      api.call('GET', '/api/v1/watches/wch_SYNTHETIC0000000001'),
+    ]);
+    await new Promise((r) => setTimeout(r, 10));
+    releaseSession();
+    const [started, got] = await all;
+    expect(started.ok && got.ok).toBe(true);
+    expect(log.filter((l) => l.path === '/api/v1/sessions')).toHaveLength(1);
+    expect(new Set(log.filter((l) => l.path !== '/api/v1/sessions').map((l) => l.auth))).toEqual(new Set(['Bearer tok_guest_SYNTH_1']));
+    // the watch created concurrently is still owned by the bridge's only session: status and stop succeed
+    expect((await api.call('GET', '/api/v1/watches/wch_SYNTHETIC0000000001')).ok).toBe(true);
+    expect((await api.call('DELETE', '/api/v1/watches/wch_SYNTHETIC0000000001')).ok).toBe(true);
+    expect(api.token).toBe('tok_guest_SYNTH_1');
+  });
+
+  it('concurrent 401s renew the guest session once and keep the renewed token', async () => {
+    let n = 0;
+    let expiredToken: string | null = null;
+    const { f, log } = fakeFetch((_method, path, headers) => {
+      if (path === '/api/v1/sessions') return { status: 201, body: { sessionToken: `tok_guest_SYNTH_${++n}`, expiresAt: 'x', limits: {} } };
+      if (headers.get('authorization') === `Bearer ${expiredToken}`) return { status: 401, body: { error: { code: 'UNAUTHORIZED', message: 'expired', requestId: 'r', retryable: false } } };
+      return { status: 200, body: { assessment } };
+    });
+    const api = new SentinelApi(cfg(f));
+    expect((await api.call('GET', '/api/v1/assessments/asm_00000000000000000001')).ok).toBe(true);
+    expiredToken = 'tok_guest_SYNTH_1';
+    const rs = await Promise.all(Array.from({ length: 4 }, () => api.call('GET', '/api/v1/assessments/asm_00000000000000000001')));
+    expect(rs.every((r) => r.ok)).toBe(true);
+    expect(log.filter((l) => l.path === '/api/v1/sessions')).toHaveLength(2); // the first one plus exactly one renewal
+    expect(api.token).toBe('tok_guest_SYNTH_2');
+    expect(log.slice(-4).every((l) => l.auth === 'Bearer tok_guest_SYNTH_2')).toBe(true);
+  });
+
+  it('a 401 that arrives after a concurrent renewal does not discard the renewed token', async () => {
+    let n = 0;
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((r) => (releaseSlow = r));
+    const sessionPosts: string[] = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      const auth = new Headers(init?.headers).get('authorization');
+      const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+      if (path === '/api/v1/sessions') {
+        sessionPosts.push(path);
+        return json(201, { sessionToken: `tok_guest_SYNTH_${++n}`, expiresAt: 'x', limits: {} });
+      }
+      if (auth === 'Bearer tok_guest_SYNTH_1') {
+        if (path === '/slow') await slowGate; // this 401 is delivered only after the other call has renewed and succeeded
+        return json(401, { error: { code: 'UNAUTHORIZED', message: 'expired', requestId: 'r', retryable: false } });
+      }
+      return json(200, { assessment });
+    }) as typeof fetch;
+    const api = new SentinelApi(cfg(f));
+    api.token = 'tok_guest_SYNTH_1'; // an already-created guest session that has just expired server-side
+    n = 1;
+    const slow = api.call('GET', '/slow');
+    expect((await api.call('GET', '/fast')).ok).toBe(true); // 401 -> renewal to tok 2 -> 200
+    expect(api.token).toBe('tok_guest_SYNTH_2');
+    releaseSlow();
+    expect((await slow).ok).toBe(true); // its late 401 (for tok 1) must retry with tok 2, not create a third session
+    expect(sessionPosts).toHaveLength(1);
+    expect(api.token).toBe('tok_guest_SYNTH_2');
+  });
+
+  it('a failed session creation is shared by every waiter and not cached', async () => {
+    let ok = false;
+    const { f, log } = fakeFetch((_m, path) => {
+      if (path !== '/api/v1/sessions') return { status: 200, body: { assessment } };
+      return ok ? { status: 201, body: { sessionToken: 'tok_guest_SYNTH_ok', expiresAt: 'x', limits: {} } } : { status: 429, body: { error: { code: 'RATE_LIMITED', message: 'slow', requestId: 'r', retryable: true } } };
+    });
+    const api = new SentinelApi(cfg(f));
+    const fails = await Promise.all([api.call('GET', '/x'), api.call('GET', '/y')]);
+    expect(fails.map((r) => !r.ok && r.error.code)).toEqual(['RATE_LIMITED', 'RATE_LIMITED']);
+    expect(log.filter((l) => l.path === '/api/v1/sessions')).toHaveLength(1);
+    ok = true;
+    expect((await api.call('GET', '/x')).ok).toBe(true);
+    expect(log.filter((l) => l.path === '/api/v1/sessions')).toHaveLength(2);
+  });
+
+  it('enforces the response size cap while streaming (bytes, not UTF-16 units) and before reading a declared oversize body', async () => {
+    let pulls = 0;
+    // 8 MiB in 64 KiB chunks (bounded so a regression to "buffer everything" fails the assertion instead of exhausting memory)
+    const endless = () =>
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (++pulls > 128) return c.close();
+          c.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+        },
+      }, { highWaterMark: 0 });
+    const api = new SentinelApi(cfg((async () => new Response(endless(), { status: 200 })) as typeof fetch, 'tok_user_SYNTHETIC'));
+    const r = await api.call('GET', '/api/v1/assessments/asm_00000000000000000001');
+    expect(r).toEqual({ ok: false, error: { code: 'INVALID_RESPONSE', message: 'SENTINEL API response exceeds 2097152 bytes', retryable: false, retryAfterSec: null } });
+    expect(pulls).toBeLessThanOrEqual(2 * 1024 * 1024 / (64 * 1024) + 3); // stopped right after the cap, not read to the end
+    let touched = false;
+    const declared = new SentinelApi(cfg((async () => {
+      const body = new ReadableStream<Uint8Array>({ pull() { touched = true; } }, { highWaterMark: 0 }); // pull() only on read
+      return new Response(body, { status: 200, headers: { 'content-length': String(3 * 1024 * 1024) } });
+    }) as typeof fetch, 'tok_user_SYNTHETIC'));
+    const d = await declared.call('GET', '/x');
+    expect(!d.ok && d.error.code).toBe('INVALID_RESPONSE');
+    expect(touched).toBe(false);
+    // byte counting with a multi-byte character split across chunks
+    const e = new TextEncoder().encode('\u00e9'.repeat(600)); // 1200 bytes, 600 UTF-16 units
+    const chunked = () => new Response(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(e.subarray(0, 501)); c.enqueue(e.subarray(501)); c.close(); } }));
+    await expect(readCapped(chunked(), 1000)).rejects.toThrow(/too large/);
+    expect(await readCapped(chunked(), 1200)).toBe('\u00e9'.repeat(600));
+    // the verify path maps it the same way
+    const v = await new SentinelApi(cfg((async () => new Response(endless(), { status: 200 })) as typeof fetch, 'tok_user_SYNTHETIC')).verifyViaHostedMcp({});
+    expect(!v.ok && v.error.code).toBe('INVALID_RESPONSE');
+  });
+
   it('never renews a user-provided token and maps REST errors (code, retryable, Retry-After)', async () => {
     const { f, log } = fakeFetch((_m, path) => {
       if (path === '/api/v1/assessments') return { status: 429, body: { error: { code: 'RATE_LIMITED', message: 'slow down', requestId: 'r', retryable: true } }, headers: { 'retry-after': '12' } };
@@ -151,6 +292,72 @@ describe('SDK server over the official in-memory client', () => {
     const r = await client.callTool({ name: 'sentinel_assess', arguments: { intent } });
     expect(r.isError).toBe(true);
     expect((r.structuredContent as J).error.code).toBe('INVALID_RESPONSE');
+    await client.close();
+  });
+
+  it('validates ids with the contracts OPAQUE_ID_RE format', async () => {
+    expect(ID.source).toBe(OPAQUE_ID_RE.source);
+    const { f, log } = fakeFetch(() => ({ status: 200, body: { assessment } }));
+    const client = await connect(f);
+    const { tools } = await client.listTools();
+    for (const name of ['sentinel_get_assessment', 'sentinel_watch_status', 'sentinel_watch_stop']) {
+      const props = (tools.find((t) => t.name === name)!.inputSchema as J).properties;
+      expect(Object.values(props as J)[0].pattern, name).toBe(OPAQUE_ID_RE.source);
+    }
+    for (const bad of ['abcdefgh12345678', 'asm_short', 'ASM_0000000000000000']) {
+      expect((await client.callTool({ name: 'sentinel_get_assessment', arguments: { assessmentId: bad } })).isError, bad).toBe(true);
+    }
+    expect(log).toHaveLength(0);
+    await client.close();
+  });
+
+  it('every successful summary carries the provenance note; a stopped watch never reads as a current decision', async () => {
+    const PROV = 'Market data: CoinGecko onchain API; chain data: Solana mainnet RPC';
+    const DISC = 'SENTINEL never trades';
+    const watch = (lifecycle: string) => ({
+      watchId: 'wch_SYNTHETIC0000000001', environment: 'live', lifecycle, degraded: false, expiresAt: '2026-12-02T12:15:00.000Z', revision: 1, checks: 1,
+      currentReceiptId: receipt.payload.receiptId, currentDecision: 'ALLOW',
+    });
+    let verdict: J = { proceed: true, refusals: [], checkedAt: '2026-12-02T12:00:10.000Z', receiptId: receipt.payload.receiptId, decision: 'ALLOW', details: [] };
+    const { f } = fakeFetch((method, path) => {
+      if (path === '/mcp') return { status: 200, body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'x' }], structuredContent: verdict } } };
+      if (path === '/api/v1/watches') return { status: 201, body: { watch: watch('ACTIVE'), assessment } };
+      if (path.startsWith('/api/v1/watches/')) {
+        // like the real REST API: a stopped watch keeps its last receipt fields and GET still returns that (revoked) receipt
+        if (method === 'DELETE') return { status: 200, body: { watch: watch('STOPPED') } };
+        return { status: 200, body: { watch: watch('STOPPED'), currentReceipt: receipt, events: [{ seq: 1, type: 'WATCH_STOPPED', at: 'x' }] } };
+      }
+      return { status: 201, body: { assessment } };
+    });
+    const client = await connect(f);
+    const texts: string[] = [];
+    const run = async (name: string, args: J) => {
+      const r = await client.callTool({ name, arguments: args });
+      expect(r.isError, name).toBeFalsy();
+      texts.push((r.content as J[])[0]!.text as string);
+      return r;
+    };
+    await run('sentinel_assess', { intent });
+    await run('sentinel_get_assessment', { assessmentId: assessment.assessmentId });
+    const started = await run('sentinel_watch_start', { intent });
+    expect((started.content as J[])[0]!.text).toContain('Current decision ALLOW');
+    const status = await run('sentinel_watch_status', { watchId: 'wch_SYNTHETIC0000000001' });
+    expect((status.structuredContent as J).currentReceipt).toBeNull();
+    expect((status.structuredContent as J).watch.currentReceiptId).toBe(receipt.payload.receiptId);
+    await run('sentinel_watch_stop', { watchId: 'wch_SYNTHETIC0000000001' });
+    const { requestId: _r, ...expected } = intent;
+    await run('sentinel_receipt_verify', { receipt, intent: expected });
+    verdict = { ...verdict, proceed: false, refusals: ['STATUS_NOT_CURRENT'] };
+    await run('sentinel_receipt_verify', { receipt, intent: expected });
+    expect(texts).toHaveLength(7);
+    for (const t of texts) {
+      expect(t).toContain(PROV);
+      expect(t).toContain(DISC);
+    }
+    for (const t of [texts[3]!, texts[4]!]) {
+      expect(t).not.toMatch(/Current decision/);
+      expect(t).toContain(`Last decision ALLOW; receipt ${receipt.payload.receiptId} is NOT current (the watch is STOPPED`);
+    }
     await client.close();
   });
 
