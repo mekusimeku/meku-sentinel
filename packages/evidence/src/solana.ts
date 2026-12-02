@@ -23,6 +23,9 @@ export const RPC_ROUTES = {
 } as const;
 export type RpcMethod = keyof typeof RPC_ROUTES;
 
+/** Per-attempt timeout for an RPC call when another proven endpoint can still be tried (healthy calls take < 0.5 s). */
+export const RPC_FAILOVER_ATTEMPT_MS = 3_500;
+
 /**
  * Call-record label: the method template plus the endpoint HOST (never the scheme, path or query, so a keyed URL's
  * api-key never appears). Shows which configured endpoint answered each call when ordered failover is in play.
@@ -100,6 +103,8 @@ export async function rpcCall(
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       maxBodyBytes,
       noRetryOn429: opts.failoverAvailable === true,
+      // With a fallback endpoint available, a slow endpoint must not consume the whole collection budget.
+      timeoutMs: opts.failoverAvailable === true ? RPC_FAILOVER_ATTEMPT_MS : undefined,
     },
     calls,
   );

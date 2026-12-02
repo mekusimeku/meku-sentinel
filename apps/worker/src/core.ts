@@ -426,7 +426,7 @@ export class SentinelCore extends DurableObject<Env> {
             const text = await r.text();
             if (text.length < 400_000) {
               const j = JSON.parse(text) as { data?: Array<{ attributes?: { reserve_in_usd?: unknown; name?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }> };
-              const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
+              const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
               for (const p of j.data ?? []) {
                 const id = p.relationships?.base_token?.data?.id;
                 const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';

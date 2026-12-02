@@ -57,6 +57,8 @@ export interface HttpRequest {
   maxBodyBytes: number;
   /** When another endpoint can be tried (RPC failover), a 429 fails fast instead of being retried here. */
   noRetryOn429?: boolean;
+  /** Per-attempt timeout for this request, capped by env.timeoutMs (e.g. shorter for RPC endpoints that have a fallback). */
+  timeoutMs?: number;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
   exactNumbers?: boolean;
 }
@@ -276,8 +278,9 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
       return { ok: false, outcome, httpStatus: null, detail: `budget denied (${gate.reason})`, fetchedAtMs: null, attempts };
     }
     attempts++;
-    const left = deadline === null ? env.timeoutMs : deadline - env.clock.now(); // re-read: the budget gate may be slow
-    const r = await attempt(env, req, Math.max(1, Math.min(env.timeoutMs, left)));
+    const perAttempt = req.timeoutMs !== undefined && req.timeoutMs > 0 ? Math.min(env.timeoutMs, req.timeoutMs) : env.timeoutMs;
+    const left = deadline === null ? perAttempt : deadline - env.clock.now(); // re-read: the budget gate may be slow
+    const r = await attempt(env, req, Math.max(1, Math.min(perAttempt, left)));
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
     await safeReport(env, req.provider, r.outcome, r.httpStatus);

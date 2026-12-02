@@ -116,7 +116,8 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   const prove = (url: string): Promise<boolean> => {
     let p = proven.get(url);
     if (!p) {
-      p = rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls).then((r) => {
+      // Proving an endpoint must not stall the chain: with another endpoint configured, a 429 or a slow answer fails fast.
+      p = rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, { failoverAvailable: urls.indexOf(url) < urls.length - 1 }).then((r) => {
         const g = fromRpc(r, normalizeGenesis);
         const ok = g.ok && g.value.matchesMainnet;
         if (ok || genesis === null || !genesis.ok) genesis = g;
@@ -128,9 +129,10 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   };
   const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number): Promise<RpcCallResult | null> => {
     let last: RpcCallResult | null = null;
-    for (const url of urls) {
+    for (const [i, url] of urls.entries()) {
       if (!(await prove(url))) continue;
-      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: true });
+      // Fail fast (no 429 retry, short attempt) only while a later endpoint can still be tried.
+      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: i < urls.length - 1 });
       if (r.ok) return r;
       last = r;
     }

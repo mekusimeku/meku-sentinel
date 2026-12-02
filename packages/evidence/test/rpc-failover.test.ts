@@ -7,7 +7,7 @@ import { encodeSplMint, MINT } from './fixtures/world';
 
 const budget: BudgetGate = { reserve: async () => ({ ok: true }), report: () => {} };
 const DEVNET = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
-function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>, refuse: Record<string, string[]> = {}) {
+function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet' | 'ratelimited'>, refuse: Record<string, string[]> = {}, limited: Record<string, string[]> = {}) {
   const seen: string[] = [];
   const f = async (url: string, init?: RequestInit) => {
     const host = new URL(url).hostname;
@@ -16,6 +16,7 @@ function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>, 
     seen.push(`${host} ${body.method}`);
     const b = behaviour[host];
     if (b === 'forbidden') return new Response('forbidden', { status: 403 });
+    if (b === 'ratelimited' || (limited[host] ?? []).includes(body.method)) return new Response('too many requests', { status: 429 });
     if ((refuse[host] ?? []).includes(body.method)) return new Response('refused', { status: 403 });
     const result = (() => {
       switch (body.method) {
@@ -78,5 +79,25 @@ describe('Solana RPC ordered failover (fixture)', () => {
     expect(b.evidence.mintAccount.status).toBe('ERROR');
     expect(b.evidence.network.status).not.toBe('OK');
     expect(seen.some((x) => x.endsWith('getAccountInfo'))).toBe(false);
+  });
+
+  it('a 429 while proving an endpoint that has a fallback fails fast (no retries) and the fallback serves', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'ratelimited', 'b.example': 'mainnet' });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(seen.filter((x) => x === 'a.example getGenesisHash')).toHaveLength(1);
+    expect(b.evidence.network.status).toBe('OK');
+    expect(b.evidence.mintAccount.status).toBe('OK');
+  });
+  it('a 429 on a data method fails over without retrying while a later endpoint exists', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' }, {}, { 'a.example': ['getAccountInfo'] });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(seen.filter((x) => x === 'a.example getAccountInfo').length).toBeLessThanOrEqual(2); // base64 + jsonParsed fallback at most, never retried
+    expect(b.evidence.mintAccount.status).toBe('OK');
+    expect(b.calls.some((c) => c.route === 'RPC getAccountInfo [b.example]' && c.outcome === 'OK')).toBe(true);
+  });
+  it('the last (or only) endpoint still gets the normal 429 retries', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'mainnet' }, {}, { 'a.example': ['getTokenLargestAccounts'] });
+    await collectMandatoryEvidence(deps(f, ['https://a.example']), MINT, TEST_POLICY);
+    expect(seen.filter((x) => x === 'a.example getTokenLargestAccounts')).toHaveLength(3); // 1 attempt + 2 retries
   });
 });

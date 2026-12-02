@@ -53,3 +53,13 @@ The configuration is unchanged, so the policy hash stays `aab0d56b…8bc3`. The 
 kernel code is identified by the deployed git SHA, which `/api/health` and the verifier info report. The synthetic fixtures were
 corrected to be physically consistent: a trade is never observed after the response that reported it was fetched. The policy
 matrix (600), numeric (50) and provider-fault (50) suites still pass unchanged with the corrected fixtures.
+
+## Counterpart allowlist correction (evidence-lane verifier, applied 2026-12-02 ~15:45 UTC)
+The verifier found that the USDT entry in `eligibleCounterpartMints` was not the canonical Solana USDT mint
+(`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f` instead of `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`). The effect was fail-closed:
+USDT pools were treated as ineligible and never used for reserve, price or exposure, so no decision could become more favourable.
+The entry is now corrected in the policy config, the demo long-tail selector (apps/worker/src/core.ts) and the calibration test.
+A regression test pins all three counterparts to their canonical mints.
+- Policy hash after the correction: `d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e` (was `aab0d56b…8bc3`).
+  Receipts signed before the redeploy carry the old hash, so `policyCurrent: false` correctly marks them as issued under a superseded policy.
+- Hosted transcripts in docs/evidence/ from before the correction are historical records and are not edited.

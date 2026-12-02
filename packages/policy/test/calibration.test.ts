@@ -69,7 +69,7 @@ describe('eligible counterpart assets', () => {
   });
   it('the published list is exactly WSOL, USDC, USDT', () => {
     expect(DEMO_CONSERVATIVE_V1.eligibleCounterpartMints).toEqual([
-      'So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY5KyHFdHLtyzQ7f',
+      'So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
     ]);
   });
 });
