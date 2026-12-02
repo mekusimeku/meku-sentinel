@@ -83,6 +83,8 @@ export class SqlBudget implements BudgetGate {
        ON CONFLICT(provider) DO UPDATE SET last_failure_at = excluded.last_failure_at, last_outcome = excluded.last_outcome`,
       provider, now, outcome,
     );
+    // An RPC endpoint refusing (403/429) is handled by ordered per-method failover; it must not trip the shared RPC circuit.
+    if (provider === 'SOLANA_RPC' && (httpStatus === 403 || httpStatus === 429)) return;
     const row = this.db.first<{ consecutive_failures: number }>('SELECT consecutive_failures FROM circuits WHERE provider = ?', provider);
     const failures = (row?.consecutive_failures ?? 0) + 1;
     let openFor = 0;

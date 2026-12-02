@@ -7,7 +7,7 @@ import { encodeSplMint, MINT } from './fixtures/world';
 
 const budget: BudgetGate = { reserve: async () => ({ ok: true }), report: () => {} };
 const DEVNET = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
-function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>) {
+function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>, refuse: Record<string, string[]> = {}) {
   const seen: string[] = [];
   const f = async (url: string, init?: RequestInit) => {
     const host = new URL(url).hostname;
@@ -16,6 +16,7 @@ function fakeRpc(behaviour: Record<string, 'forbidden' | 'mainnet' | 'devnet'>) 
     seen.push(`${host} ${body.method}`);
     const b = behaviour[host];
     if (b === 'forbidden') return new Response('forbidden', { status: 403 });
+    if ((refuse[host] ?? []).includes(body.method)) return new Response('refused', { status: 403 });
     const result = (() => {
       switch (body.method) {
         case 'getGenesisHash': return b === 'devnet' ? DEVNET : SOLANA_MAINNET_GENESIS_HASH;
@@ -42,6 +43,20 @@ describe('Solana RPC ordered failover (fixture)', () => {
     expect(b.evidence.mintAccount.status).toBe('OK');
     expect(seen.filter((x) => x.startsWith('a.example')).every((x) => x.endsWith('getGenesisHash'))).toBe(true);
     expect(seen.filter((x) => x.startsWith('b.example')).map((x) => x.split(' ')[1]).sort()).toEqual(['getAccountInfo', 'getGenesisHash', 'getTokenLargestAccounts', 'getTokenSupply']);
+  });
+  it('endpoint proves mainnet but refuses a data method -> that method fails over to the next PROVEN endpoint', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' }, { 'a.example': ['getTokenSupply', 'getAccountInfo'] });
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(b.evidence.mintAccount.status).toBe('OK');
+    expect(b.evidence.supplyCheck.status).toBe('OK');
+    expect(seen).toContain('b.example getGenesisHash'); // b proved mainnet before being used
+    expect(seen).toContain('b.example getTokenSupply');
+    expect(seen.filter((x) => x === 'a.example getGenesisHash')).toHaveLength(1); // genesis proved once, cached
+  });
+  it('does not probe further endpoints when the first serves everything', async () => {
+    const { f, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' });
+    await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(seen.some((x) => x.startsWith('b.example'))).toBe(false);
   });
   it('an endpoint that is not mainnet is never used for mint data', async () => {
     const { f, seen } = fakeRpc({ 'a.example': 'devnet', 'b.example': 'mainnet' });

@@ -55,7 +55,8 @@ const int = (v: string | undefined, d: number, min: number, max: number) => {
   return Math.min(max, Math.max(min, n));
 };
 
-const RPC_URL_RE = /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?$/;
+// Optional ?api-key= for keyed providers (e.g. a free Helius account) — set SOLANA_RPC_URL as a Worker SECRET in that case.
+const RPC_URL_RE = /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?(\?api-key=[A-Za-z0-9-]{8,128})?$/;
 
 export const DEFAULT_ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
 
@@ -81,7 +82,7 @@ export function settings(env: Env, environment: Environment): Settings {
     // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe
     // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.
     solanaRpcUrl: env.SOLANA_RPC_URL && RPC_URL_RE.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://solana-rpc.publicnode.com',
-    solanaRpcFallbacks: (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://api.mainnet-beta.solana.com').split(',').map((u) => u.trim()).filter((u) => RPC_URL_RE.test(u)).slice(0, 3),
+    solanaRpcFallbacks: (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://api.mainnet-beta.solana.com,https://solana.drpc.org').split(',').map((u) => u.trim()).filter((u) => RPC_URL_RE.test(u)).slice(0, 3),
     aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/openai/gpt-oss-120b',
     hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
     hasAi: !!env.AI && typeof env.AI.run === 'function',
