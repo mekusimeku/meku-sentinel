@@ -161,6 +161,13 @@ export const readPolicy = (v: unknown): { config: PolicyConfig; hash: string } =
 
 export type ProviderState = 'UNKNOWN' | 'OK' | 'DEGRADED' | 'DOWN' | 'DISABLED';
 const PROV = { state: ['UNKNOWN', 'OK', 'DEGRADED', 'DOWN', 'DISABLED'], lastSuccessAt: 't?' };
+interface ProviderHealth { state: ProviderState; lastSuccessAt: string | null }
+/**
+ * CoinGecko REST health (CoinGecko plan support, 2026-12-03, additive): plan in use ('pro' | 'demo', null without a key),
+ * its source ('config' | 'detected' | 'default') and the reason it is not OK. Optional (older servers omit them) and checked
+ * leniently as bounded strings, so a new value never makes the whole health document unreadable.
+ */
+const CG_REST = { ...PROV, plan: 's?', planSource: 's?', reason: 's?' };
 export interface Health {
   service: string;
   status: 'ok' | 'degraded';
@@ -171,7 +178,11 @@ export interface Health {
   accessEndsAt: string | null;
   policy: { id: string; version: number; hash: string };
   ai: { state: string; provider: string | null; model: string | null; lastSuccessAt: string | null };
-  providers: Record<'coingeckoRest' | 'coingeckoWs' | 'solanaRpc', { state: ProviderState; lastSuccessAt: string | null }>;
+  providers: {
+    coingeckoRest: ProviderHealth & { plan?: string | null; planSource?: string | null; reason?: string | null };
+    coingeckoWs: ProviderHealth & { reason?: string | null };
+    solanaRpc: ProviderHealth;
+  };
   budget: Record<string, number>;
   watches: { active: number; max: number };
 }
@@ -179,7 +190,7 @@ export const readHealth = (v: unknown): Health =>
   read(v, {
     service: 's', status: ['ok', 'degraded'], buildSha: 's', environment: 's', time: 't?', liveEnabled: 'b', accessEndsAt: 't?',
     policy: { id: 's', version: 'i', hash: 's' }, ai: { state: 's', provider: 's?', model: 's?' },
-    providers: { coingeckoRest: PROV, coingeckoWs: PROV, solanaRpc: PROV }, watches: { active: 'i', max: 'i' },
+    providers: { coingeckoRest: CG_REST, coingeckoWs: { ...PROV, reason: 's?' }, solanaRpc: PROV }, watches: { active: 'i', max: 'i' },
   }, 'health');
 
 export interface DemoMint { mint: string; label: string; selection: string }

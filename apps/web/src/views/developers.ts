@@ -30,15 +30,18 @@ export function developersView(ctx: AppCtx, scope: Scope): El {
 
   const build = root.querySelector('#dev-build');
   const render = (hl: Health | null): void => {
+    const cg = hl?.providers.coingeckoRest;
     build?.replaceChildren(
-      hl
+      hl && cg
         ? kv([
             ['Build SHA', mono(hl.buildSha, 'break')],
             ['Policy', `${hl.policy.id} v${hl.policy.version}`],
             ['Policy hash', mono(hl.policy.hash, 'break')],
             ['Service', st(hl.status)],
             ['Live data', hl.liveEnabled ? 'enabled' : 'disabled'],
-            ['CoinGecko REST', st(hl.providers.coingeckoRest.state)],
+            ['CoinGecko REST', st(cg.state)],
+            // CoinGecko plan support (additive health fields; absent on older servers)
+            ...(cg.plan === undefined ? [] : [['CoinGecko plan', `${cg.plan === 'demo' ? 'Demo (REST only, no price stream)' : cg.plan === 'pro' ? 'paid' : 'no key'}${cg.reason ? ` · ${cg.reason}` : ''}`] as [string, string]]),
             ['CoinGecko WebSocket', st(hl.providers.coingeckoWs.state)],
             ['Solana RPC', st(hl.providers.solanaRpc.state)],
             ['AI', `${hl.ai.state}${hl.ai.model ? ` · ${hl.ai.model}` : ''}`],

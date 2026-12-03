@@ -1,6 +1,6 @@
 /** Environment: browser (Chromium) + synthetic fixtures. Developer screen content and secret hygiene. */
 import { expect, test } from '@playwright/test';
-import { makeAssessment, makeWorld, type World } from './fixtures/factory';
+import { health, makeAssessment, makeWorld, type World } from './fixtures/factory';
 import { SESSION_TOKEN, SHOTS, mockApi, startStatic, watchPage } from './harness';
 
 let server: Awaited<ReturnType<typeof startStatic>>;
@@ -46,7 +46,7 @@ test('no secret ever reaches the DOM, URLs or storage other than the guest token
     await page.goto(`${server.url}/${route}`);
     const html = (await page.content()) + (await page.evaluate('document.body.innerText') as string);
     expect(html).not.toContain(SESSION_TOKEN);
-    expect(html).not.toMatch(/x-cg-pro-api-key|COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|PRIVATE KEY/);
+    expect(html).not.toMatch(/x-cg-(?:pro|demo)-api-key|COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|PRIVATE KEY/);
     expect(html.match(/Bearer (?!<SESSION_TOKEN>|&lt;SESSION_TOKEN&gt;)\S+/g) ?? []).toEqual([]);
   }
   expect(log.every((r) => !r.path.includes(SESSION_TOKEN) && !r.path.includes('token='))).toBe(true);
@@ -54,4 +54,17 @@ test('no secret ever reaches the DOM, URLs or storage other than the guest token
   expect(await page.evaluate('localStorage.length')).toBe(0);
   const stored = await page.evaluate('JSON.stringify(Object.keys(sessionStorage))');
   expect(stored).toBe('["sentinel.guestSession.v1"]');
+});
+
+test('developer panel shows the CoinGecko plan in use and why REST is not OK (CoinGecko plan support)', async ({ page }) => {
+  const problems = await watchPage(page);
+  const base = health(w);
+  const p = base.providers as Record<string, Record<string, unknown>>;
+  await mockApi(page, w, {
+    'GET /api/v1/health': () => ({ body: { ...base, providers: { ...p, coingeckoRest: { ...p.coingeckoRest, plan: 'demo', planSource: 'detected', reason: 'KEY_REJECTED' }, coingeckoWs: { state: 'DISABLED', lastSuccessAt: null, reason: 'PLAN_NOT_SUPPORTED' } } } }),
+  });
+  await page.goto(`${server.url}/#/developers`);
+  await expect(page.locator('#dev-build')).toContainText('CoinGecko plan');
+  await expect(page.locator('#dev-build')).toContainText('Demo (REST only, no price stream) · KEY_REJECTED');
+  expect(problems).toEqual([]);
 });
