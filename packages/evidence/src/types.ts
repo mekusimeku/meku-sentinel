@@ -1,3 +1,4 @@
+import type { CgAuthFailure, CgPlan, CgPlanSetting } from './cgplan';
 import type {
   BudgetGate,
   BudgetPriority,
@@ -24,7 +25,23 @@ export interface EvidenceDeps {
   clock: Clock;
   budget: BudgetGate;
   priority: BudgetPriority;
-  coingecko: { baseUrl: string; apiKey: string | null }; // key sent only as x-cg-pro-api-key header
+  /**
+   * baseUrl: https://pro-api.coingecko.com/api/v3 (paid plans) or https://api.coingecko.com/api/v3 (Demo); anything else is
+   * refused. The key is sent only as the header bound to the root in use (x-cg-pro-api-key / x-cg-demo-api-key).
+   * Additive, optional (CoinGecko plan support, 2026-12-03):
+   *  - plan: 'auto' (default) starts at baseUrl's plan and switches once per request when CoinGecko answers the documented
+   *    wrong-key-type code (10011 at the paid root, 10010 at the Demo root); 'pro' / 'demo' fix the plan (its root is used
+   *    whatever baseUrl says) and never switch;
+   *  - onPlanDetected: called when 'auto' switched plans (so the caller can persist it);
+   *  - onAuthFailure: called when CoinGecko refused the key (KEY_REJECTED / WRONG_KEY_TYPE, numeric error code only).
+   */
+  coingecko: {
+    baseUrl: string;
+    apiKey: string | null;
+    plan?: CgPlanSetting;
+    onPlanDetected?: (plan: CgPlan) => void;
+    onAuthFailure?: (f: CgAuthFailure) => void;
+  };
   /** rpcUrl first, then fallbackRpcUrls in order; the first endpoint whose genesis proves mainnet is pinned for the collection. */
   solana: { rpcUrl: string; fallbackRpcUrls?: string[] };
   /**

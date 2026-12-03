@@ -6,20 +6,39 @@
  *  - only https URLs on allowlisted hosts; no credentials in URLs; redirects are never followed
  *    (`redirect: 'manual'` + any non-2xx is an error — Workers reject `redirect: 'error'`);
  *  - an AbortController timeout covers headers AND body; bodies are streamed with a hard byte cap;
- *  - the CoinGecko key header may only be sent to pro-api.coingecko.com;
+ *  - a CoinGecko key header is bound to its host: x-cg-pro-api-key only to pro-api.coingecko.com, x-cg-demo-api-key only to
+ *    api.coingecko.com, never both on one request, and CoinGecko's key query parameters are refused in any URL;
  *  - at most 2 retries (full-jitter backoff, Retry-After honoured up to 4 s, never retried when the
  *    server asks for longer); no retry on 4xx other than 408/429, nor on INVALID / TOO_LARGE;
  *  - optional overall deadline (injected clock): a request is not started once less than MIN_ATTEMPT_MS remain
  *    (outcome DEADLINE, no budget reservation, no network call), each attempt's timeout is clamped to the time left
  *    and no retry is scheduled past the deadline;
  *  - every attempt produces a ProviderCallRecord with a route TEMPLATE (never a URL, query or key)
- *    and every outcome is reported to the budget gate.
+ *    and every outcome is reported to the budget gate, except a 401/403 whose CoinGecko error code the caller declared
+ *    as handled (`unreportedErrorCodes`: a plan switch or a plan-restricted endpoint), which spends its budget unit but
+ *    neither opens a circuit nor changes provider health;
+ *  - optionally (`readProviderErrorCode`), the numeric CoinGecko `status.error_code` of a 401/403 body is read (bounded,
+ *    MAX_ERROR_BODY_BYTES); the provider's message text is never kept.
  */
 import { toRfc3339, type BudgetGate, type BudgetPriority, type Clock, type FetchLike, type ProviderCallRecord } from '@sentinel/contracts';
 import { parseJsonExact } from './json';
 
+/** Paid plans (Basic, Analyst, Lite, Pro, ...): https://docs.coingecko.com/reference/authentication */
 export const COINGECKO_PRO_HOST = 'pro-api.coingecko.com';
-export const CG_API_KEY_HEADER = 'x-cg-pro-api-key';
+/** Free Demo plan: https://docs.coingecko.com/demo/reference/authentication */
+export const COINGECKO_DEMO_HOST = 'api.coingecko.com';
+/** Paid-plan key header; only ever sent to COINGECKO_PRO_HOST. */
+export const CG_PRO_KEY_HEADER = 'x-cg-pro-api-key';
+/** Demo-plan key header; only ever sent to COINGECKO_DEMO_HOST. */
+export const CG_DEMO_KEY_HEADER = 'x-cg-demo-api-key';
+/** The paid-plan header under its original name (kept for existing imports). */
+export const CG_API_KEY_HEADER = CG_PRO_KEY_HEADER;
+/** Each CoinGecko key header and the only host it may be sent to. */
+export const CG_KEY_HEADER_HOSTS: Readonly<Record<string, string>> = { [CG_PRO_KEY_HEADER]: COINGECKO_PRO_HOST, [CG_DEMO_KEY_HEADER]: COINGECKO_DEMO_HOST };
+/** CoinGecko also accepts the key as x_cg_pro_api_key / x_cg_demo_api_key query parameters; SENTINEL never does. */
+const CG_KEY_QUERY_RE = /(?:^|[?&])x_cg_(?:pro|demo)_api_key=/i;
+/** Byte cap of a 401/403 body read for its numeric CoinGecko error code (readProviderErrorCode). */
+export const MAX_ERROR_BODY_BYTES = 4096;
 export const DEFAULT_TIMEOUT_MS = 8000;
 export const DEFAULT_CG_MAX_BODY_BYTES = 600 * 1024;
 export const DEFAULT_RPC_MAX_BODY_BYTES = 256 * 1024;
@@ -61,6 +80,14 @@ export interface HttpRequest {
   timeoutMs?: number;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
   exactNumbers?: boolean;
+  /** Read the numeric CoinGecko `status.error_code` of a 401/403 body (bounded; message text is never kept). */
+  readProviderErrorCode?: boolean;
+  /**
+   * 401/403 attempts carrying one of these CoinGecko error codes are not reported to the budget gate (no circuit, no
+   * provider-health change; the unit reserved for the attempt stays spent): the caller handles them (plan switch,
+   * plan-restricted endpoint). Requires readProviderErrorCode.
+   */
+  unreportedErrorCodes?: readonly number[];
 }
 
 export interface HttpSuccess {
@@ -80,6 +107,8 @@ export interface HttpFailure {
   attempts: number;
   /** A retryable failure that was not retried because the collection deadline would have passed. */
   deadlineStopped?: true;
+  /** Numeric CoinGecko error code of a 401/403 body (readProviderErrorCode only). */
+  providerErrorCode?: number;
 }
 export type HttpResult = HttpSuccess | HttpFailure;
 
@@ -139,6 +168,25 @@ interface AttemptResult {
   retryAfterMs: number | null;
   data?: unknown;
   detail: string;
+  errorCode?: number;
+}
+
+/**
+ * The numeric `status.error_code` of a CoinGecko error body ({"status":{"error_code":10002,"error_message":"..."}}), or
+ * undefined. Only the number is returned; the message text is never read into anything that is kept.
+ */
+export function parseProviderErrorCode(bytes: Uint8Array | null): number | undefined {
+  if (bytes === null || bytes.byteLength === 0) return undefined;
+  let j: unknown;
+  try {
+    j = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return undefined;
+  }
+  const st = typeof j === 'object' && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>).status : undefined;
+  const c = typeof st === 'object' && st !== null && !Array.isArray(st) ? (st as Record<string, unknown>).error_code : undefined;
+  const n = typeof c === 'number' ? c : typeof c === 'string' && /^\d{1,7}$/.test(c) ? Number(c) : NaN;
+  return Number.isSafeInteger(n) && n > 0 && n < 10_000_000 ? n : undefined;
 }
 
 async function discard(res: Response): Promise<void> {
@@ -201,6 +249,18 @@ async function attempt(env: HttpEnv, req: HttpRequest, timeoutMs: number): Promi
     const status = res.status;
     if (status < 200 || status > 299) {
       const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), env.clock.now());
+      if (req.readProviderErrorCode === true && (status === 401 || status === 403)) {
+        let code: number | undefined;
+        try {
+          code = parseProviderErrorCode(await readBounded(res, MAX_ERROR_BODY_BYTES));
+        } catch {
+          code = undefined; // body broken or aborted: the status alone is reported
+        }
+        if (code === undefined) await discard(res);
+        const out: AttemptResult = { outcome: 'HTTP_ERROR', httpStatus: status, retryAfterMs, detail: code === undefined ? `HTTP ${status}` : `HTTP ${status} (CoinGecko error ${code})` };
+        if (code !== undefined) out.errorCode = code;
+        return out;
+      }
       await discard(res);
       return { outcome: 'HTTP_ERROR', httpStatus: status, retryAfterMs, detail: `HTTP ${status}` };
     }
@@ -259,12 +319,12 @@ async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOut
 export async function requestJson(env: HttpEnv, req: HttpRequest, calls: ProviderCallRecord[]): Promise<HttpResult> {
   const refused = checkUrl(req.url, env.allowedHosts);
   if (refused !== null) return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: refused, fetchedAtMs: null, attempts: 0 };
-  const host = new URL(req.url).hostname.toLowerCase();
-  for (const k of Object.keys(req.headers)) {
-    if (k.toLowerCase() === CG_API_KEY_HEADER && host !== COINGECKO_PRO_HOST) {
-      return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: 'API key header refused for non-CoinGecko host', fetchedAtMs: null, attempts: 0 };
-    }
-  }
+  const parsed = new URL(req.url);
+  const host = parsed.hostname.toLowerCase();
+  const keyHosts = Object.keys(req.headers).map((k) => CG_KEY_HEADER_HOSTS[k.toLowerCase()]).filter((h) => h !== undefined);
+  if (keyHosts.length > 1) return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: 'more than one API key header refused', fetchedAtMs: null, attempts: 0 };
+  if (keyHosts.length === 1 && keyHosts[0] !== host) return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: 'API key header refused for this host', fetchedAtMs: null, attempts: 0 };
+  if (CG_KEY_QUERY_RE.test(parsed.search)) return { ok: false, outcome: 'CONFIG', httpStatus: null, detail: 'API key in URL refused', fetchedAtMs: null, attempts: 0 };
   const maxRetries = clampRetries(env.maxRetries);
   const deadline = typeof env.deadlineAtMs === 'number' && Number.isFinite(env.deadlineAtMs) ? env.deadlineAtMs : null;
   let attempts = 0;
@@ -295,9 +355,11 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     const r = await attempt(env, req, Math.max(1, Math.min(perAttempt, left)));
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
-    await safeReport(env, req.provider, r.outcome, r.httpStatus);
+    const handled = r.errorCode !== undefined && (r.httpStatus === 401 || r.httpStatus === 403) && req.unreportedErrorCodes?.includes(r.errorCode) === true;
+    if (!handled) await safeReport(env, req.provider, r.outcome, r.httpStatus);
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
+    if (r.errorCode !== undefined) failure.providerErrorCode = r.errorCode;
     lastFailure = failure;
     if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus) || (req.noRetryOn429 === true && r.httpStatus === 429)) return failure;
     const delay = backoffDelay(i, r.retryAfterMs, env.random);

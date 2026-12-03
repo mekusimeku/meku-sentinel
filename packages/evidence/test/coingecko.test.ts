@@ -352,9 +352,16 @@ describe('URL builders (unit)', () => {
     expect(cgOhlcvUrl(base, POOL_A, 'minute', 'quote', 10)).toBe(`${base}/onchain/networks/solana/pools/${POOL_A}/ohlcv/minute?aggregate=1&limit=10&currency=usd&token=quote&include_empty_intervals=true`);
     for (const bad of ['../../etc', `${MINT}?x=1`, 'abc', '0'.repeat(44)]) expect(() => cgTokenUrl(base, bad)).toThrow();
   });
-  it('only the CoinGecko Pro v3 base URL is accepted', () => {
+  it('exactly the two CoinGecko v3 roots are accepted: paid (pro-api) and Demo (api)', () => {
     expect(normalizeCgBaseUrl('https://pro-api.coingecko.com/api/v3/')).toBe(base);
-    for (const bad of ['https://api.coingecko.com/api/v3', 'http://pro-api.coingecko.com/api/v3', 'https://pro-api.coingecko.com/api/v3?x_cg_pro_api_key=k', 'https://pro-api.coingecko.com/other', 'https://u:p@pro-api.coingecko.com/api/v3']) {
+    expect(normalizeCgBaseUrl('https://api.coingecko.com/api/v3')).toBe('https://api.coingecko.com/api/v3');
+    expect(normalizeCgBaseUrl('https://API.coingecko.com/api/v3/')).toBe('https://api.coingecko.com/api/v3');
+    for (const bad of [
+      'http://pro-api.coingecko.com/api/v3', 'http://api.coingecko.com/api/v3', 'https://pro-api.coingecko.com/api/v3?x_cg_pro_api_key=k',
+      'https://api.coingecko.com/api/v3?x_cg_demo_api_key=k', 'https://pro-api.coingecko.com/other', 'https://api.coingecko.com/api/v2',
+      'https://u:p@pro-api.coingecko.com/api/v3', 'https://u:p@api.coingecko.com/api/v3', 'https://stream.coingecko.com/api/v3',
+      'https://evil.api.coingecko.com/api/v3', 'https://api.coingecko.com.evil.example/api/v3', 'https://api.coingecko.com:8443/api/v3',
+    ]) {
       expect(normalizeCgBaseUrl(bad), bad).toBeNull();
     }
   });
