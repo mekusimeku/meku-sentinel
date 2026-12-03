@@ -454,6 +454,56 @@ describe('runPlanner: tool results', () => {
     expect(out.findings).toEqual([finding]);
     expect(out.calls).toContainEqual(denied);
   });
+  // Ops follow-up to HOSTED-4: the evidence gate records a switched-off provider (no key, live disabled, kill switch, access
+  // ended) as the call outcome DISABLED, no longer as BUDGET_DENIED. Such a tool never checked anything.
+  it('a provider call refused as DISABLED => tool SKIPPED/PROVIDER_DISABLED (never OK), DEGRADED, no second round', async () => {
+    const off = { provider: 'COINGECKO_REST' as const, route: 'GET /onchain/x', at: new Date(T0).toISOString(), ms: 0, httpStatus: null, outcome: 'DISABLED' as const };
+    const tools = fakeTools((tool) => okToolResult(tool, 1, [], [off]));
+    const provider = fakeProvider([validPlan(), validPlan({ tool_calls: [{ tool: 'cg_token_info_crosscheck', args: {} }] })]);
+    const out = await runPlanner(provider, tools, await input({ deadlineMs: T0 + 60_000 }));
+    expect(out.trace.toolCalls.map((c) => [c.tool, c.accepted, c.outcome, c.rejectionReason])).toEqual([['pool_price_crosscheck', true, 'SKIPPED', 'PROVIDER_DISABLED']]);
+    expect(out.trace.status).toBe('DEGRADED');
+    expect(provider.requests).toHaveLength(1); // one PLAN call only: no extra model round is spent
+    expect(tools.calls.map((c) => c.tool)).toEqual(['pool_price_crosscheck']);
+    expect(out.trace.modelCalls).toHaveLength(1);
+    expect(out.trace.note).toContain(NO_OPTIONAL_CHECK_NOTE);
+    expect(traceKinds(out.trace)).toEqual([]); // not an over-budget item
+    expect(out.calls).toContainEqual(off); // the refused call record is still passed through
+    // Control: the identical result with an OK call record is OK and the planner continues to round 2.
+    const okCall = { ...off, outcome: 'OK' as const };
+    const control = fakeProvider([validPlan(), validPlan({ tool_calls: [{ tool: 'cg_token_info_crosscheck', args: {} }] })]);
+    const ctl = await runPlanner(control, fakeTools((tool) => okToolResult(tool, 1, [], [okCall])), await input({ deadlineMs: T0 + 60_000 }));
+    expect(ctl.trace.toolCalls.map((c) => [c.tool, c.outcome, c.rejectionReason])).toEqual([['pool_price_crosscheck', 'OK', null], ['cg_token_info_crosscheck', 'OK', null]]);
+    expect(ctl.trace.status).toBe('OK');
+    expect(control.requests).toHaveLength(2);
+  });
+  it('DISABLED beside an OK tool in the same round: only the disabled one is SKIPPED; BUDGET_DENIED still wins over DISABLED', async () => {
+    const at = new Date(T0).toISOString();
+    const rec = (outcome: 'OK' | 'DISABLED' | 'BUDGET_DENIED') => ({ provider: 'COINGECKO_REST' as const, route: 'GET /onchain/x', at, ms: 0, httpStatus: null, outcome });
+    const both = validPlan({ tool_calls: [{ tool: 'pool_price_crosscheck', args: { pool: POOL_B } }, { tool: 'cg_token_info_crosscheck', args: {} }] });
+    const mixed = await runPlanner(
+      fakeProvider([both, validPlan()]),
+      fakeTools((tool) => okToolResult(tool, 1, [], [rec(tool === 'cg_token_info_crosscheck' ? 'DISABLED' : 'OK')])),
+      await input({ deadlineMs: T0 + 60_000 }),
+    );
+    expect(mixed.trace.toolCalls.map((c) => [c.tool, c.outcome, c.rejectionReason])).toEqual([
+      ['pool_price_crosscheck', 'OK', null],
+      ['cg_token_info_crosscheck', 'SKIPPED', 'PROVIDER_DISABLED'],
+    ]);
+    expect(mixed.trace.rounds).toBe(1);
+    expect(mixed.trace.status).toBe('DEGRADED');
+    const worse = await runPlanner(fakeProvider([validPlan(), EMPTY_PLAN]), fakeTools((tool) => okToolResult(tool, 1, [], [rec('DISABLED'), rec('BUDGET_DENIED')])), await input());
+    expect(worse.trace.toolCalls[0]).toMatchObject({ outcome: 'SKIPPED', rejectionReason: 'BUDGET_DENIED' });
+    expect(worse.trace.status).toBe('BUDGET_EXHAUSTED');
+  });
+  it('a DISABLED error thrown by the tool port is also SKIPPED/PROVIDER_DISABLED and stops the rounds', async () => {
+    const tools = fakeTools(async () => { throw Object.assign(new Error('provider off'), { code: 'DISABLED' }); });
+    const provider = fakeProvider([validPlan(), validPlan({ tool_calls: [{ tool: 'cg_token_info_crosscheck', args: {} }] })]);
+    const out = await runPlanner(provider, tools, await input({ deadlineMs: T0 + 60_000 }));
+    expect(out.trace.toolCalls).toEqual([expect.objectContaining({ outcome: 'SKIPPED', rejectionReason: 'PROVIDER_DISABLED', accepted: true })]);
+    expect(out.trace.status).toBe('DEGRADED');
+    expect(provider.requests).toHaveLength(1);
+  });
   it('a gateway budget error thrown by the port is also BUDGET_EXHAUSTED', async () => {
     const tools = fakeTools(async () => { throw Object.assign(new Error('denied'), { code: 'DAILY_CAP' }); });
     const out = await runPlanner(fakeProvider([validPlan(), EMPTY_PLAN]), tools, await input());

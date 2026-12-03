@@ -118,6 +118,8 @@ function errorCode(e: unknown): string | null {
 }
 
 const BUDGET_ERROR_CODES = new Set(['BUDGET_DENIED', 'BUDGET_EXHAUSTED', 'MINUTE_CAP', 'DAILY_CAP', 'CIRCUIT_OPEN', 'ACCESS_ENDED']);
+/** AgentToolCall.rejectionReason for a tool whose provider call was not attempted because the provider is disabled. */
+const PROVIDER_DISABLED = 'PROVIDER_DISABLED';
 
 interface PlanRoundResult {
   usable: boolean;
@@ -334,39 +336,47 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
         const entry: AgentToolCall = { tool: c.tool, args: c.args, round, accepted: true, rejectionReason: null, outcome: 'SKIPPED', factIds: [], ms: null };
         if (left < AGENT_LIMITS.minToolCallMs) {
           entry.rejectionReason = 'DEADLINE';
-          return { entry, result: null as ToolRunResult | null, timeout: true, budget: false };
+          return { entry, result: null as ToolRunResult | null, timeout: true, budget: false, disabled: false };
         }
         const tt = clock.now();
         try {
           const raw = await raceTimeout(attempt(() => tools.run(c.tool, c.args)), Math.min(AGENT_LIMITS.toolCallCapMs, left));
           const result = normalizeToolResult(raw, c.tool);
           const budget = result.calls.some((x) => x.outcome === 'BUDGET_DENIED');
+          // A provider call refused because the provider is switched off or its access ended (gate outcome DISABLED) never
+          // ran: the tool did not check anything, so it is SKIPPED (not OK) and no further round can do better.
+          const disabled = !budget && result.calls.some((x) => x.outcome === 'DISABLED');
           entry.ms = Math.max(0, clock.now() - tt);
-          entry.outcome = budget ? 'SKIPPED' : 'OK';
-          entry.rejectionReason = budget ? 'BUDGET_DENIED' : null;
-          return { entry, result, timeout: false, budget };
+          entry.outcome = budget || disabled ? 'SKIPPED' : 'OK';
+          entry.rejectionReason = budget ? 'BUDGET_DENIED' : disabled ? PROVIDER_DISABLED : null;
+          return { entry, result, timeout: false, budget, disabled };
         } catch (e) {
           entry.ms = Math.max(0, clock.now() - tt);
           const code = errorCode(e);
           if (e instanceof DeadlineExceeded) {
             entry.outcome = 'ERROR';
             entry.rejectionReason = 'TIMEOUT';
-            return { entry, result: null, timeout: true, budget: false };
+            return { entry, result: null, timeout: true, budget: false, disabled: false };
           }
           if (code !== null && BUDGET_ERROR_CODES.has(code)) {
             entry.outcome = 'SKIPPED';
             entry.rejectionReason = 'BUDGET_DENIED';
-            return { entry, result: null, timeout: false, budget: true };
+            return { entry, result: null, timeout: false, budget: true, disabled: false };
+          }
+          if (code === 'DISABLED') {
+            entry.outcome = 'SKIPPED';
+            entry.rejectionReason = PROVIDER_DISABLED;
+            return { entry, result: null, timeout: false, budget: false, disabled: true };
           }
           if (code === 'UNKNOWN_TOOL' || code === 'BAD_ARGS') {
             entry.accepted = false;
             entry.outcome = 'REJECTED';
             entry.rejectionReason = code;
             reject({ kind: code, detail: `${c.tool}: rejected by the tool gateway` });
-            return { entry, result: null, timeout: false, budget: false };
+            return { entry, result: null, timeout: false, budget: false, disabled: false };
           }
           entry.outcome = 'ERROR';
-          return { entry, result: null, timeout: false, budget: false };
+          return { entry, result: null, timeout: false, budget: false, disabled: false };
         }
       }),
     );
@@ -392,6 +402,11 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
       if (r.budget) {
         reject({ kind: 'OVER_BUDGET', detail: `${r.entry.tool}: provider budget denied by the server gate` });
         trace.status = worseStatus(trace.status, 'BUDGET_EXHAUSTED');
+        stop = true;
+      }
+      if (r.disabled) {
+        // The model itself works, but the optional checks' provider is off: degraded, and no further PLAN round is spent.
+        trace.status = worseStatus(trace.status, 'DEGRADED');
         stop = true;
       }
     }
