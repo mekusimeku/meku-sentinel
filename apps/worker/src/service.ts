@@ -9,6 +9,8 @@ export interface Principal {
   sessionId: string; // opaque id derived from the hashed bearer token; never the token itself
   /** Additive (ops review fix): keyed, daily-rotated hash of the session's client bucket (/64 or IPv4); quota key only. */
   bucket?: string;
+  /** Additive: keyed, daily-rotated hash of the client's network (IPv6 /48 or IPv4 /24); quota key for network totals only. */
+  network?: string;
 }
 
 export interface SentinelService {

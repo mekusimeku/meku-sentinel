@@ -102,9 +102,10 @@ function retryAfterSec(now: number): number {
 
 /**
  * Creates a guest session. Limits (fixed hourly windows, all-or-nothing): 12 per client bucket (/64 or IPv4 address),
- * 60 per client network (/48 or /24) and 600 in total. The raw address is never stored: only the keyed bucket hash.
+ * 60 per client network (/48 or /24) and 600 in total. The raw address is never stored: only the keyed hashes of the
+ * client bucket and of its network, which the session carries for the per-client and per-network watch and budget limits.
  */
-export async function createSession(db: Db, clientIp: string | null, now: number): Promise<{ sessionToken: string; sessionId: string; expiresAt: number; bucket: string }> {
+export async function createSession(db: Db, clientIp: string | null, now: number): Promise<{ sessionToken: string; sessionId: string; expiresAt: number; bucket: string; network: string }> {
   const b = ipBuckets(clientIp);
   const host = await keyedBucketHash(db, `host:${b.host}`, now);
   const net = await keyedBucketHash(db, `net:${b.net}`, now);
@@ -122,22 +123,34 @@ export async function createSession(db: Db, clientIp: string | null, now: number
   const sessionToken = newSessionToken();
   const sessionId = await sessionIdFor(sessionToken);
   const expiresAt = now + SESSION_TTL_MS;
-  db.run('INSERT INTO sessions (id, created_at, expires_at, ip_hash) VALUES (?, ?, ?, ?)', sessionId, now, expiresAt, host);
+  db.run('INSERT INTO sessions (id, created_at, expires_at, ip_hash, net_hash) VALUES (?, ?, ?, ?, ?)', sessionId, now, expiresAt, host, net);
   db.run('DELETE FROM sessions WHERE expires_at < ?', now - SESSION_ROW_RETENTION_MS);
-  return { sessionToken, sessionId, expiresAt, bucket: host };
+  return { sessionToken, sessionId, expiresAt, bucket: host, network: net };
 }
 
 export async function authenticateToken(db: Db, token: string | null, now: number): Promise<Principal | null> {
   if (!token || !TOKEN_RE.test(token)) return null;
   const id = await sessionIdFor(token);
-  const r = db.first<{ expires_at: number; revoked: number; ip_hash: string }>('SELECT expires_at, revoked, ip_hash FROM sessions WHERE id = ?', id);
+  const r = db.first<{ expires_at: number; revoked: number; ip_hash: string; net_hash: string | null }>('SELECT expires_at, revoked, ip_hash, net_hash FROM sessions WHERE id = ?', id);
   if (!r || r.revoked || r.expires_at <= now) return null;
-  return BUCKET_RE.test(r.ip_hash) ? { kind: 'session', sessionId: id, bucket: r.ip_hash } : { kind: 'session', sessionId: id };
+  const p: Principal = { kind: 'session', sessionId: id };
+  if (BUCKET_RE.test(r.ip_hash)) p.bucket = r.ip_hash;
+  if (typeof r.net_hash === 'string' && BUCKET_RE.test(r.net_hash)) p.network = r.net_hash;
+  return p;
 }
 
 /** Quota bucket of a principal: its session's keyed client bucket, else (older rows, tests) the session itself. */
 export function bucketOf(p: Principal): string {
   return typeof p.bucket === 'string' && BUCKET_RE.test(p.bucket) ? p.bucket : `ses:${p.sessionId}`;
+}
+
+/**
+ * Network quota key of a principal: the keyed hash of its session's IPv6 /48 or IPv4 /24, so several /64s (or addresses) of
+ * one allocation count together. A session row from before the network hash was stored (at most one session TTL after a
+ * deploy) or a principal built without one falls back to its own bucket, i.e. it is its own network.
+ */
+export function networkOf(p: Principal): string {
+  return typeof p.network === 'string' && BUCKET_RE.test(p.network) ? p.network : `own:${bucketOf(p)}`;
 }
 
 export function bearer(req: Request): string | null {

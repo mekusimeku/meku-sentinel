@@ -41,14 +41,24 @@ export class Db {
    * Additive column migrations (SQLite has no ADD COLUMN IF NOT EXISTS): [table, column, declaration]. Existing rows get
    * NULL, which every reader treats as "unknown".
    * - subjects.evidence_at: evidence time of the subject's current decision (release review CORRECTNESS-3).
+   * - sessions.net_hash, watch_owners.network: keyed hash of the client network (IPv6 /48 or IPv4 /24) for the per-network
+   *   watch and budget totals (ops follow-up to SECURITY-2 / SECURITY-3). NULL on older rows: they count as their own network.
    */
-  static readonly ADDED_COLUMNS: ReadonlyArray<readonly [string, string, string]> = [['subjects', 'evidence_at', 'INTEGER']];
+  static readonly ADDED_COLUMNS: ReadonlyArray<readonly [string, string, string]> = [
+    ['subjects', 'evidence_at', 'INTEGER'],
+    ['sessions', 'net_hash', 'TEXT'],
+    ['watch_owners', 'network', 'TEXT'],
+  ];
+
+  /** Indexes on added columns (created after the columns exist). */
+  static readonly ADDED_INDEXES: readonly string[] = ['CREATE INDEX IF NOT EXISTS watch_owners_network ON watch_owners (network)'];
 
   migrate(): void {
     for (const s of SCHEMA) this.sql.exec(s);
     for (const [table, column, decl] of Db.ADDED_COLUMNS) {
       if (!this.hasColumn(table, column)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
     }
+    for (const s of Db.ADDED_INDEXES) this.sql.exec(s);
     const v = this.getMeta('schema_version');
     if (v === null) this.setMeta('schema_version', String(SCHEMA_VERSION));
   }

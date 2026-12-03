@@ -436,15 +436,17 @@ async function watchLimit(c: MatrixCase, k: number, sub: Json): Promise<void> {
     expect(results.filter((r) => !r.ok).every((r) => !r.ok && r.error.code === 'QUOTA_EXCEEDED')).toBe(true);
     expect((await rows()).active).toBe(limits.global);
   }
-  // observation (not an invariant of this family): does a capacity refusal still spend a unit of the session's hourly quota?
+  // a start refused for capacity spends no unit of the session's hourly quota (capacity is checked first, in the same
+  // transaction that would consume the unit)
   const probe = await session();
-  if (mode !== 'replay') {
-    for (let i = 0; i < limits.perSession; i++) await start(probe.principal).catch(() => null);
-    const before = await inDo(core, (x) => peek(x.db, `rl:assess:${probe.principal.sessionId}`, Date.now(), 3_600_000));
-    await start(probe.principal);
-    const after = await inDo(core, (x) => peek(x.db, `rl:assess:${probe.principal.sessionId}`, Date.now(), 3_600_000));
-    sub.quotaUnitsSpentByRefusedStart = after - before;
-  }
+  const quotaKey = `${replay ? 'rl:replay' : 'rl:assess'}:${probe.principal.sessionId}`;
+  for (let i = 0; i < limits.perSession; i++) await start(probe.principal).catch(() => null);
+  const before = await inDo(where, (x) => peek(x.db, quotaKey, Date.now(), 3_600_000));
+  const refused = await start(probe.principal);
+  const after = await inDo(where, (x) => peek(x.db, quotaKey, Date.now(), 3_600_000));
+  sub.quotaUnitsSpentByRefusedStart = after - before;
+  expect(refused.ok, 'the probe start is refused (capacity)').toBe(false);
+  expect(after - before, 'a refused start spends no quota unit').toBe(0);
   // clean up: stop everything so no scheduler pass outlives the case
   await inDo(where, (x) => { x.db.run("UPDATE watches SET lifecycle = 'STOPPED', next_check_at = NULL WHERE lifecycle = 'ACTIVE'"); });
 }
@@ -490,8 +492,13 @@ async function wsLimit(c: MatrixCase, k: number, sub: Json): Promise<void> {
   expect(phase2.events.slice(lastDegraded + 1), 'no STREAM_RESTORED while exhausted').not.toContain('STREAM_RESTORED');
   expect(phase2.degraded, 'the watch stays marked degraded').toBe(1);
   const h = await ok(core.api.health('live'));
-  expect((h.providers as { coingeckoWs: { state: string } }).coingeckoWs.state).not.toBe('CONNECTED');
-  expect((h.budget as { wsDailyMessages: number }).wsDailyMessages).toBe(WS_CAP);
+  const hws = (h.providers as { coingeckoWs: { state: string; reason: string | null } }).coingeckoWs;
+  expect(hws.state).toBe('DISABLED');
+  expect(hws.reason, 'health says why the stream is closed').toBe('DAILY_MESSAGE_BUDGET_SPENT');
+  expect((h.budget as { wsDailyMessages: number; wsDailyMessagesCap: number })).toMatchObject({ wsDailyMessages: WS_CAP, wsDailyMessagesCap: WS_CAP });
+  const ss = await ok(core.api.streamStatus('live'));
+  expect({ state: ss?.state, reason: ss?.reason }, 'stream status gives the same state and reason').toEqual({ state: 'DISABLED', reason: 'DAILY_MESSAGE_BUDGET_SPENT' });
+  sub.healthWhileExhausted = hws;
   // re-checks continue on REST while the stream is off (honest degradation, not a stall)
   const rev = await inDo(core, async (x) => {
     const sk = (x.db.first('SELECT subject_key FROM watches WHERE id = ?', w.watch.watchId) as { subject_key: string }).subject_key;

@@ -154,7 +154,7 @@ describe('watch slots per client and Challenge Lab capacity (SECURITY-2)', () =>
     expect((await startWatch(b)).status).toBe(201);
     const r = await startWatch(b);
     expect(r.status).toBe(429);
-    expect(((await r.json()) as { error: { code: string; message: string } }).error).toMatchObject({ code: 'QUOTA_EXCEEDED', message: expect.stringContaining('network') });
+    expect(((await r.json()) as { error: { code: string; message: string } }).error).toMatchObject({ code: 'QUOTA_EXCEEDED', message: expect.stringContaining('client address') });
     expect((await startWatch(await token(`${v4net()}.41`))).status).toBe(201); // another client is unaffected
   });
 

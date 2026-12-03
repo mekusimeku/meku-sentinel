@@ -18,6 +18,8 @@ export const STREAM_OBS_RETENTION_MS = DAY;
 /** The purge runs at most this often (alarm-driven); so data is gone at most RETENTION_MS + PURGE_INTERVAL_MS after its time. */
 export const PURGE_INTERVAL_MS = HOUR;
 export const NEXT_PURGE_META = 'next_purge_at';
+/** Consecutive failed purges (meta); a failure retries with exponential backoff and never blocks the scheduler pass. */
+export const PURGE_FAILURES_META = 'purge_failures';
 
 export interface PurgeCounts { assessments: number; receipts: number; idempotency: number; watches: number; events: number; subjects: number; sessions: number; counters: number; streamObs: number }
 
