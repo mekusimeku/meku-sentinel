@@ -288,6 +288,10 @@ const WatchOut = z.looseObject({
   checks: z.number().int(),
   currentReceiptId: z.string().nullable(),
   currentDecision: Decision.nullable(),
+  // Additive WatchState fields (release review CORRECTNESS-6). Optional so a payload without them still parses, but a watch
+  // without currentReceiptState 'CURRENT' never reads as having a current decision (fail closed).
+  currentReceiptState: z.enum(['CURRENT', 'SUPERSEDED', 'REVOKED', 'EXPIRED']).nullable().optional(),
+  currentReceiptExpiresAt: z.string().nullable().optional(),
 });
 const EventOut = z.looseObject({ seq: z.number().int(), type: z.string(), at: z.string() });
 const ReceiptLoose = z.looseObject({ payload: z.looseObject({ receiptId: z.string(), decision: Decision, expiresAt: z.string() }), signature: z.string() });
@@ -317,19 +321,33 @@ function line(a: A): string {
   );
 }
 
-/** Same rule as the hosted endpoint: only an ACTIVE watch has a "current" decision (a stopped/expired watch keeps reporting its last, revoked receipt). */
+/** Same rule as the hosted endpoint: true only for an ACTIVE watch whose receipt the service reports as CURRENT at read time (fail closed otherwise). */
+function hasCurrentDecision(w: W): boolean {
+  return w.lifecycle === 'ACTIVE' && w.currentReceiptState === 'CURRENT' && w.currentDecision !== null && w.currentReceiptId !== null;
+}
+
+/**
+ * One-line watch summary, worded like the hosted endpoint's (apps/worker/src/mcp/tools.ts watchLine). Only an ACTIVE watch whose
+ * receipt is CURRENT at read time has a "current" decision. A stopped or expired watch, or an active one whose receipt was revoked
+ * (kill switch, adverse re-check), superseded or simply expired (e.g. re-checks failing), names that receipt as NOT current and
+ * never prints a decision for it, so an agent is never told to verify a receipt that is not current.
+ */
 function wline(w: W): string {
   const head = `Watch ${w.watchId} ${w.lifecycle}${w.degraded ? ' (DEGRADED)' : ''}, revision ${w.revision}, checks ${w.checks}, expires ${w.expiresAt}. `;
-  if (w.lifecycle !== 'ACTIVE') {
+  if (hasCurrentDecision(w)) {
     return (
       head +
-      (w.currentReceiptId !== null
-        ? `Last decision ${w.currentDecision ?? 'none'}; receipt ${w.currentReceiptId} is NOT current (the watch is ${w.lifecycle}, so its receipt is revoked or expiring): do not act on it.`
-        : `No current receipt (the watch is ${w.lifecycle}).`)
+      `Current decision ${w.currentDecision}, receipt ${w.currentReceiptId}` +
+      `${w.currentReceiptExpiresAt ? ` (expires ${w.currentReceiptExpiresAt})` : ''}.` +
+      ' Verify it with sentinel_receipt_verify immediately before acting.'
     );
   }
-  const hint = w.currentReceiptId !== null ? ' Verify it with sentinel_receipt_verify immediately before acting.' : '';
-  return `${head}Current decision ${w.currentDecision ?? 'none'}, receipt ${w.currentReceiptId ?? 'none'}.${hint}`;
+  if (w.currentReceiptId === null) return head + (w.lifecycle === 'ACTIVE' ? 'No current decision yet.' : `No current receipt (the watch is ${w.lifecycle}).`);
+  const state = w.currentReceiptState ?? 'not confirmed current';
+  const why = w.lifecycle !== 'ACTIVE'
+    ? `the watch is ${w.lifecycle}, so its receipt is revoked or expiring`
+    : `the receipt is ${state}; the watch issues a new one at its next check`;
+  return head + `No current decision: receipt ${w.currentReceiptId} is NOT current (${why}): do not act on it.`;
 }
 
 const errorResult = (e: { code: string; message: string; retryable: boolean; retryAfterSec: number | null }) => ({
@@ -426,8 +444,9 @@ export function buildServer(api: SentinelApi): McpServer {
     {
       title: 'Get watch status, current receipt and recent events',
       description:
-        'Read one of your watches: lifecycle, current decision and signed receipt (currentReceipt is null unless the watch is ACTIVE; a stopped or ' +
-        'expired watch reports only its last, no longer current decision), and the last 25 monitoring events. Verify any receipt before acting.',
+        'Read one of your watches: lifecycle, current decision and signed receipt (currentReceipt and currentDecision are null unless the watch is ' +
+        'ACTIVE and its receipt is CURRENT; watch.currentReceiptState says whether the named receipt is REVOKED, SUPERSEDED or EXPIRED), and the ' +
+        'last 25 monitoring events. Verify any receipt before acting.',
       inputSchema: z.strictObject({ watchId: z.string().regex(ID).describe('watchId returned by sentinel_watch_start.') }),
       outputSchema: z.object({ watch: WatchOut, currentReceipt: ReceiptLoose.nullable(), events: z.array(EventOut), provenance: Provenance }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -441,8 +460,9 @@ export function buildServer(api: SentinelApi): McpServer {
       const cur = rawCur === null ? null : parseOr(ReceiptLoose, rawCur);
       if (!w || !events || (rawCur !== null && cur === null)) return badShape();
       const recent = events.slice(-5).map((e) => e.type).join(', ') || 'none';
-      // The REST API keeps returning the last (revoked) receipt after a watch ends; like the hosted tool, withhold it.
-      const current = w.lifecycle === 'ACTIVE' ? cur : null;
+      // Like the hosted tool: a receipt is passed on only while the watch is ACTIVE and the service reports that same receipt as
+      // CURRENT at read time. watch.currentReceiptId, currentReceiptState and the RECEIPT_REVOKED event still name it.
+      const current = hasCurrentDecision(w) && cur !== null && cur.payload.receiptId === w.currentReceiptId ? cur : null;
       return { content: [{ type: 'text', text: `${wline(w)} Recent events: ${recent}. ${provenanceLine(w.environment)}` }], structuredContent: { watch: w, currentReceipt: current, events, provenance: provenance(w.environment) } };
     },
   );
@@ -461,7 +481,7 @@ export function buildServer(api: SentinelApi): McpServer {
       if (!r.ok) return errorResult(r.error);
       const w = parseOr(WatchOut, r.json.watch);
       if (!w) return badShape();
-      return { content: [{ type: 'text', text: `${wline(w)} Monitoring is stopped; the watch's receipt is revoked by contract. ${provenanceLine(w.environment)}` }], structuredContent: { watch: w, provenance: provenance(w.environment) } };
+      return { content: [{ type: 'text', text: `${wline(w)} Monitoring is stopped; the watch's receipt is revoked by contract (check receipt status before relying on any copy). ${provenanceLine(w.environment)}` }], structuredContent: { watch: w, provenance: provenance(w.environment) } };
     },
   );
 

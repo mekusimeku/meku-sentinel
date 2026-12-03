@@ -314,9 +314,12 @@ describe('SDK server over the official in-memory client', () => {
   it('every successful summary carries the provenance note; a stopped watch never reads as a current decision', async () => {
     const PROV = 'Market data: CoinGecko onchain API; chain data: Solana mainnet RPC';
     const DISC = 'SENTINEL never trades';
+    // Like the real REST API: an ACTIVE watch with a CURRENT receipt names its decision; a stopped watch keeps naming its last
+    // receipt (now REVOKED) but no longer reports a decision for it.
     const watch = (lifecycle: string) => ({
       watchId: 'wch_SYNTHETIC0000000001', environment: 'live', lifecycle, degraded: false, expiresAt: '2026-12-02T12:15:00.000Z', revision: 1, checks: 1,
-      currentReceiptId: receipt.payload.receiptId, currentDecision: 'ALLOW',
+      currentReceiptId: receipt.payload.receiptId, currentDecision: lifecycle === 'ACTIVE' ? 'ALLOW' : null,
+      currentReceiptState: lifecycle === 'ACTIVE' ? 'CURRENT' : 'REVOKED', currentReceiptExpiresAt: receipt.payload.expiresAt,
     });
     let verdict: J = { proceed: true, refusals: [], checkedAt: '2026-12-02T12:00:10.000Z', receiptId: receipt.payload.receiptId, decision: 'ALLOW', details: [] };
     const { f } = fakeFetch((method, path) => {
@@ -340,7 +343,7 @@ describe('SDK server over the official in-memory client', () => {
     await run('sentinel_assess', { intent });
     await run('sentinel_get_assessment', { assessmentId: assessment.assessmentId });
     const started = await run('sentinel_watch_start', { intent });
-    expect((started.content as J[])[0]!.text).toContain('Current decision ALLOW');
+    expect((started.content as J[])[0]!.text).toContain(`Current decision ALLOW, receipt ${receipt.payload.receiptId} (expires ${receipt.payload.expiresAt}). Verify it with sentinel_receipt_verify`);
     const status = await run('sentinel_watch_status', { watchId: 'wch_SYNTHETIC0000000001' });
     expect((status.structuredContent as J).currentReceipt).toBeNull();
     expect((status.structuredContent as J).watch.currentReceiptId).toBe(receipt.payload.receiptId);
@@ -356,8 +359,77 @@ describe('SDK server over the official in-memory client', () => {
     }
     for (const t of [texts[3]!, texts[4]!]) {
       expect(t).not.toMatch(/Current decision/);
-      expect(t).toContain(`Last decision ALLOW; receipt ${receipt.payload.receiptId} is NOT current (the watch is STOPPED`);
+      expect(t).not.toContain('sentinel_receipt_verify');
+      expect(t).toContain(`No current decision: receipt ${receipt.payload.receiptId} is NOT current (the watch is STOPPED, so its receipt is revoked or expiring): do not act on it.`);
     }
+    await client.close();
+  });
+
+  // Decision-lane follow-up: the stdio bridge uses the hosted watch wording and reads WatchState.currentReceiptState, so an ACTIVE
+  // watch whose receipt is not CURRENT (revoked by the kill switch or an adverse re-check, superseded, expired) is never presented
+  // as a current decision and the agent is never told to verify that receipt.
+  it('an ACTIVE watch whose receipt is not CURRENT never reads as a current decision and its receipt is withheld', async () => {
+    const RID = receipt.payload.receiptId;
+    let w: J = {};
+    let rest: J = {};
+    const { f } = fakeFetch((method, path) => {
+      if (method === 'POST' && path === '/api/v1/watches') return { status: 201, body: { watch: w, assessment } };
+      if (method === 'DELETE') return { status: 200, body: { watch: w } };
+      return { status: 200, body: { watch: w, currentReceipt: rest.currentReceipt ?? null, events: [{ seq: 3, type: 'RECEIPT_REVOKED', at: 'x' }] } };
+    });
+    const client = await connect(f);
+    const base = {
+      watchId: 'wch_SYNTHETIC0000000001', environment: 'live', lifecycle: 'ACTIVE', degraded: false, expiresAt: '2026-12-02T12:15:00.000Z', revision: 2, checks: 3,
+      currentReceiptId: RID, currentDecision: null, currentReceiptExpiresAt: receipt.payload.expiresAt,
+    };
+    const status = async () => {
+      const r = await client.callTool({ name: 'sentinel_watch_status', arguments: { watchId: base.watchId } });
+      expect(r.isError).toBeFalsy();
+      return { text: (r.content as J[])[0]!.text as string, sc: r.structuredContent as J };
+    };
+    for (const state of ['REVOKED', 'SUPERSEDED', 'EXPIRED'] as const) {
+      // Even if a (buggy or older) service still sent the decision and the receipt, neither is presented as current.
+      for (const decision of [null, 'ALLOW'] as const) {
+        w = { ...base, currentReceiptState: state, currentDecision: decision };
+        rest = { currentReceipt: receipt };
+        const { text, sc } = await status();
+        expect(text, `${state}/${decision}`).not.toMatch(/Current decision/);
+        expect(text).not.toContain('sentinel_receipt_verify');
+        expect(text).toContain(`No current decision: receipt ${RID} is NOT current (the receipt is ${state}; the watch issues a new one at its next check): do not act on it.`);
+        expect(sc.currentReceipt).toBeNull();
+        expect(sc.watch.currentReceiptState).toBe(state);
+        const started = await client.callTool({ name: 'sentinel_watch_start', arguments: { intent } });
+        expect((started.content as J[])[0]!.text).not.toMatch(/Current decision/);
+      }
+    }
+    // A service that does not send currentReceiptState at all (or sends null): not confirmed current => fail closed.
+    for (const st of [undefined, null]) {
+      w = { ...base, currentDecision: 'ALLOW', ...(st === undefined ? {} : { currentReceiptState: st }) };
+      rest = { currentReceipt: receipt };
+      const { text, sc } = await status();
+      expect(text).not.toMatch(/Current decision/);
+      expect(text).toContain(`receipt ${RID} is NOT current (the receipt is not confirmed current;`);
+      expect(sc.currentReceipt).toBeNull();
+    }
+    // CURRENT, but the receipt the service returned is another one: withheld (same rule as the hosted tool).
+    w = { ...base, currentReceiptState: 'CURRENT', currentDecision: 'ALLOW' };
+    rest = { currentReceipt: { ...receipt, payload: { ...receipt.payload, receiptId: 'rcp_00000000000000000002' } } };
+    expect((await status()).sc.currentReceipt).toBeNull();
+    // CURRENT and the same receipt: the one case that is a current decision.
+    rest = { currentReceipt: receipt };
+    const ok = await status();
+    expect(ok.text).toContain(`Current decision ALLOW, receipt ${RID} (expires ${receipt.payload.expiresAt}). Verify it with sentinel_receipt_verify immediately before acting.`);
+    expect(ok.sc.currentReceipt.payload.receiptId).toBe(RID);
+    // An ACTIVE watch with no receipt yet.
+    w = { ...base, currentReceiptId: null, currentReceiptState: null, currentDecision: null, currentReceiptExpiresAt: null };
+    rest = {};
+    expect((await status()).text).toContain('No current decision yet.');
+    // An unknown receipt state is a malformed payload (INVALID_RESPONSE), never a current decision.
+    w = { ...base, currentReceiptState: 'MAYBE', currentDecision: 'ALLOW' };
+    rest = { currentReceipt: receipt };
+    const bad = await client.callTool({ name: 'sentinel_watch_status', arguments: { watchId: base.watchId } });
+    expect(bad.isError).toBe(true);
+    expect((bad.structuredContent as J).error.code).toBe('INVALID_RESPONSE');
     await client.close();
   });
 

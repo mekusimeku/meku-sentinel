@@ -133,8 +133,18 @@ async function exercise(client: Client, tag: string) {
   const watchId = (started.structuredContent as J).watch.watchId as string;
   const status = await client.callTool({ name: 'sentinel_watch_status', arguments: { watchId } });
   expect((status.structuredContent as J).watch.lifecycle).toBe('ACTIVE');
+  // Hosted endpoint and stdio bridge share one watch wording (the bridge reads watch.currentReceiptState too).
+  const watchRid = (status.structuredContent as J).watch.currentReceiptId as string;
+  expect((status.content as J[])[0]!.text).toContain(`Current decision ALLOW, receipt ${watchRid} (expires `);
+  expect((status.structuredContent as J).currentReceipt.payload.receiptId).toBe(watchRid);
   const stopped = await client.callTool({ name: 'sentinel_watch_stop', arguments: { watchId } });
   expect((stopped.structuredContent as J).watch.lifecycle).toBe('STOPPED');
+  const stopText = (stopped.content as J[])[0]!.text as string;
+  expect(stopText).not.toMatch(/Current decision/);
+  expect(stopText).toContain(`No current decision: receipt ${watchRid} is NOT current (the watch is STOPPED, so its receipt is revoked or expiring): do not act on it.`);
+  const after = await client.callTool({ name: 'sentinel_watch_status', arguments: { watchId } });
+  expect((after.content as J[])[0]!.text).not.toMatch(/Current decision/);
+  expect((after.structuredContent as J).currentReceipt).toBeNull();
   const watchReceipt = (started.structuredContent as J).assessment.receipt;
   const refused = await client.callTool({ name: 'sentinel_receipt_verify', arguments: { receipt: watchReceipt, intent: expected } });
   expect(refused.structuredContent).toMatchObject({ proceed: false, refusals: ['STATUS_NOT_CURRENT'] });
