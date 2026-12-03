@@ -319,11 +319,11 @@ describe('MCP over the real service (workerd)', () => {
     // stop revokes; the real service keeps naming the receipt (REVOKED) on the stopped watch but reports no decision for it
     const stop = await tool(t, 'sentinel_watch_stop', { watchId });
     expect(stop.structuredContent.watch).toMatchObject({ lifecycle: 'STOPPED', currentDecision: null, currentReceiptState: 'REVOKED', currentReceiptId: receipt.payload.receiptId });
-    expect(stop.content[0]!.text).not.toMatch(/Current decision /);
+    expect(stop.content[0]!.text).not.toMatch(/Current decision/);
     expect(stop.content[0]!.text).toContain('is NOT current');
     const status = await tool(t, 'sentinel_watch_status', { watchId });
     expect(status.structuredContent.currentReceipt).toBeNull();
-    expect(status.content[0]!.text).not.toMatch(/Current decision /);
+    expect(status.content[0]!.text).not.toMatch(/Current decision/);
     const after = await tool(t, 'sentinel_receipt_verify', { receipt, intent: expected });
     expect(after.structuredContent.proceed).toBe(false);
     expect(after.structuredContent.refusals).toContain('STATUS_NOT_CURRENT');
