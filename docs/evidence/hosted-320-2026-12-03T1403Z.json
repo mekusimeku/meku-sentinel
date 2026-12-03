@@ -1,0 +1,67 @@
+{
+  "tool": "ad-hoc Playwright probe (Chromium, 320x800, deviceScaleFactor 1) through the session proxy; not a repository script",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "buildSha": "5bd7683d815daa1547022da2f0c1998be59a71e0",
+  "runs": [
+    {
+      "at": "2026-12-03T14:03:18Z",
+      "font": "DejaVu Sans forced as sans-serif/system-ui (as on the GitHub runner)",
+      "flow": "home (networkidle) -> Assess an intent -> $250 -> Run assessment -> open evidence and ids -> Verify receipt",
+      "home": {
+        "scroll": 330,
+        "inner": 320
+      },
+      "decision": "ALLOW",
+      "aiStatus": "BUDGET_EXHAUSTED",
+      "aiSentences": 10,
+      "judgeResult": {
+        "scroll": 330,
+        "inner": 320
+      }
+    },
+    {
+      "at": "2026-12-03, between 14:03:18Z and 14:04:13Z (exact time not recorded)",
+      "font": "DejaVu Sans forced",
+      "home": {
+        "320": {
+          "scroll": 330
+        },
+        "340": {
+          "scroll": 340
+        },
+        "360": {
+          "scroll": 360
+        }
+      },
+      "overflowingText": [
+        {
+          "el": "span.mono mint-addr break",
+          "text": "6GmAFSYs4gk3FDao5FzzySQpPZaWsa4rUJHacpMpUNgx",
+          "right": 330
+        },
+        {
+          "el": "span.hint",
+          "text": "First pool in CoinGecko /onchain/networks/solana/trending_po\u2026",
+          "right": 330
+        }
+      ]
+    },
+    {
+      "at": "2026-12-03, between 14:03:18Z and 14:04:13Z (exact time not recorded)",
+      "font": "default of this container (Inter as sans-serif/system-ui)",
+      "home": {
+        "320": {
+          "scroll": 320
+        },
+        "340": {
+          "scroll": 340
+        },
+        "360": {
+          "scroll": 360
+        }
+      },
+      "overflowingText": []
+    }
+  ],
+  "finding": "Pre-existing, font-dependent: with the wide DejaVu Sans font, the live long-tail sample's line on the home screen (mint address plus the hint naming the CoinGecko trending-pools path) overflows by 10 px at exactly 320 px. No overflow at 340 or 360 px, and none at 320 px with Inter. Not caused by 5bd7683 (it only adds overflow-wrap to AI-trace sentences, which no longer overflow: 10 sentences shown). Low severity; maintenance note, not fixed (no further app change in this release)."
+}
