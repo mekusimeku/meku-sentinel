@@ -36,7 +36,8 @@ namespace of the deploy relay, and the plain-text vars including `BUILD_SHA` and
    chunk hashes, an end time at most 1 h ahead, and a fresh random token for this deploy, e.g. `openssl rand -hex 32`); the build
    machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
    refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
-   the record at most every 30 s per isolate and never rewrites a stored chunk (scripts/deploy/README.md). The relay of the Worker
+   the record at most every 30 s per isolate and does not rewrite a stored chunk younger than 23 h (an older one is written again,
+   so its 1-day KV copy outlives the deploy; scripts/deploy/README.md). The relay of the Worker
    deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies
    `bundleSha256`, and uploads the module with the manifest's bindings. The workers.dev route is then enabled for `meku-sentinel`
    only. No other Worker, route, zone or DNS record is touched.
@@ -82,7 +83,7 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
 
 ## Abuse limits (hosted guest demo)
 - Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
-- Live watches: 2 per session, 3 per client, 4 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
+- Live watches: 2 per session, 3 per client, 3 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
   2 per session, 4 per client, 8 per network, 40 in total, in their own Durable Object, so live watches can never take the Lab's
   capacity. A start refused for capacity does not use the session's hourly quota.
 - Stored work per hour (fixed windows, all-or-nothing, 429 `QUOTA_EXCEEDED`): live assessments (a watch start counts as one) 30 per
@@ -92,17 +93,23 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
   environment's Durable Object storage is at its guard: `SENTINEL_STORAGE_GUARD_MB` (live, default 4096) and
   `SENTINEL_REPLAY_STORAGE_GUARD_MB` (Challenge Lab, default 1024), each 64..8192 MB, far below Cloudflare's 10 GB per-object limit.
   Sessions, reads, receipt status, keysets, the kill switch, stops and the re-checks of running watches keep working, so the
-  storage never grows past the guard by more than those re-checks (at most about 30 MB live: 10 watches for at most 1 h). Check
-  `GET /api/v1/health` `storage` (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps). If it reads `HIGH` or `FULL`
-  under normal use, the purge is probably failing (see "Data retention"); otherwise wait for the hourly purge to free space, or
-  lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest steady writer). Do not raise a guard above 8 GB.
+  storage never grows past the guard by more than those re-checks (live: 10 watches for at most 1 h, about 30 MB at the 30 s
+  schedule, about 60 MB when the CoinGecko WebSocket pulls every re-check to 15 s). One network alone stays below each guard even
+  at the WebSocket cadence (live at most about 3.98 GB of 4.29 GB with 3 watches per network; Lab about 0.55 GB of 1.07 GB;
+  docs/THREAT_MODEL.md). Check `GET /api/v1/health` `storage` (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps). If
+  it reads `HIGH` or `FULL` under normal use, the purge is probably failing (see "Data retention"); otherwise wait for the hourly
+  purge to free space, or lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest steady writer). Do not raise a guard above
+  8 GB. Both guards together are 5 GB by default: if the account's Cloudflare plan limits the total Durable Object storage of the
+  account, keep the sum of the two guards plus about 100 MB below that limit (lower them with the two variables above).
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
   per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
   last 20 % of each daily cap is kept for clients that have used almost none that day.
 - Residual: these totals are per network, so the attacker needs several separate networks, not just many /64s of one allocation:
-  about three /48s or /24s (each with a few client addresses) to fill the live watch capacity or spend a daily AI or CoinGecko
-  cap, five to fill the Challenge Lab, ten to use up the hourly session cap. Everything fails closed (429, or REVIEW for the rest of
-  the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
+  about three /48s or /24s (each with a few client addresses) to spend a daily AI or CoinGecko cap, four to fill the live watch
+  capacity, five to fill the Challenge Lab's watch capacity, ten to use up the hourly session cap. Storage: two networks using their
+  caps around the clock can bring the Challenge Lab to its storage guard within about a day and keep it there (three exceed it),
+  and the live guard in about 6.5 days (about 4 days at the WebSocket cadence); new work in that environment then gets 503 for
+  everyone until the purge frees space. Everything fails closed (429, 503, or REVIEW for the rest of the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
 - Client addresses are never stored by SENTINEL: only keyed hashes of the /64 or /32 bucket and of the /48 or /24 network (HMAC under a
   random pepper in Durable Object storage, replaced every UTC day). Cloudflare Workers Logs, when enabled, may record request headers.
 - Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, and a

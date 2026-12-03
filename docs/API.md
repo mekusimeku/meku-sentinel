@@ -21,9 +21,10 @@ Creation limits per hour (fixed windows, all-or-nothing, 429 with `Retry-After` 
 Client addresses: the Worker passes `cf-connecting-ip` to the Durable Object, which keeps only keyed hashes of the client bucket
 and of its network (HMAC-SHA-256 under a random pepper that is replaced every UTC day). SENTINEL never stores the raw address and
 its code never logs it; note that Cloudflare Workers Logs (`observability` in wrangler.jsonc) may record request metadata, including
-headers, for that service's own retention period. The hashes are kept with the session for at most 24 h after the session
-expires, with a watch's owner record only while the watch is active (deleted in the transaction that stops or expires it), and in
-rate-limit and share counters only until their window (an hour, a minute or a UTC day) has ended.
+headers, for that service's own retention period. The hashes are kept with the session until the first hourly purge 24 h after the
+session expires (so for at most about 25 h), with a watch's owner record only while the watch is active (deleted in the transaction
+that stops or expires it), and in rate-limit and share counters until the first purge after their window (an hour, a minute or a UTC
+day) has ended (within an hour of its end).
 A "client" in the limits below is that bucket (one IPv6 /64, or one IPv4 address), across all of its sessions; a "network" is
 every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocation count as one network.
 
@@ -89,11 +90,13 @@ review CORRECTNESS-1). Receipts revoked by it stay revoked when it is turned off
 
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
-Limits (429 `QUOTA_EXCEEDED`): per session 2 active, per client 3 active (all of its sessions), per network 4 active (all clients of
-one /48 or /24), global 10 active. A start uses one unit of the hourly assessment limits (session, client and network; see
+Limits (429 `QUOTA_EXCEEDED`): per session 2 active, per client 3 active (all of its sessions), per network 3 active (all clients of
+one /48 or /24; 4 before the final-review follow-up, which bounds one network's stored re-checks at the WebSocket cadence), global
+10 active. A start uses one unit of the hourly assessment limits (session, client and network; see
 Assessments), and only when it is accepted: capacity is checked first, in the same transaction, so a start refused for capacity
 spends nothing. At the storage guard a start gets 503 `BUDGET_EXHAUSTED`; watches already running keep their re-checks. Rechecks: every 30 s
-(dedup per mint), CoinGecko WebSocket price updates trigger an earlier recheck (debounced per mint), and expiry is enforced logically at read time.
+(dedup per mint), a CoinGecko WebSocket price move of at least 0.25 % triggers an earlier recheck (never sooner than 15 s after the
+watch's previous one), and expiry is enforced logically at read time.
 Budget shares: provider and AI calls made for a client (its assessments, watch starts and its watches' rechecks) may use at most 20 % of
 the daily Workers AI cap and of the daily CoinGecko REST cap, and at most half of the CoinGecko REST per-minute cap; all clients of one
 network together may use at most 35 % of each of those daily caps and 75 % of the REST per-minute cap. The last 20 % of each daily cap
@@ -149,7 +152,8 @@ MCP `sentinel_receipt_verify` uses the client bundled into the Worker, and the s
 `/mcp`. An in-browser verifier page from before the change ignores the field (its status guard is not exact), so it keeps working
 without the binding. Rule from here on: `ReceiptStatus` is a closed contract for strict consumers; a new field is a breaking change
 and ships either together with a client release or behind an explicit opt-in request parameter.
-Receipts and their status are deleted with the other assessment data after 7 days (see Data retention); an unknown id is 404, which
+Receipts and their status are deleted with the other assessment data after 7 days (Challenge Lab: 1 day; see Data retention); an
+unknown id is 404, which
 consumers treat as STATUS_UNAVAILABLE (refuse).
 `GET /.well-known/sentinel-keys.json` -> live `KeySet` (public keys only; `cache-control: public, max-age=60`). Replay keys:
 `GET /replay/.well-known/sentinel-keys.json`. A rotated-out key stays listed as `retiring` (valid for a 1 h overlap); see docs/RUNBOOK.md.
@@ -186,7 +190,8 @@ Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revok
 matches the unexpired record `{ hashes, until, token }` that an authenticated Cloudflare API call wrote beforehand, the hash is on
 its list and the body hashes to the path; otherwise 404 (no or malformed token, checked before any storage read; no current record,
 or one without a token; unlisted hash), 403 (wrong token), 400 (body does not match) or 413 (above 64 KiB). The record, or its
-absence, is cached per isolate for 30 s, and a chunk already stored is not written again (release review SECURITY-6). It stores
+absence, is cached per isolate for 30 s, and a chunk stored less than 23 h ago is not written again (release review SECURITY-6; its
+KV copy lives 24 h, so an older one is written again and outlives the deploy that needs it). It stores
 content-addressed chunks of `dist/worker.js` for the hash-verified deploy path (docs/RUNBOOK.md). It cannot change the running Worker.
 
 ## Data retention

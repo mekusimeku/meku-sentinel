@@ -5,11 +5,12 @@
  *   events, and subjects whose receipts are gone: deleted RETENTION_DAYS after they were created / expired / ended; in the
  *   Challenge Lab (replay, synthetic data only) REPLAY_RETENTION_MS (1 day) after.
  * - CoinGecko WebSocket last-price rows (stream_obs, written for diagnostics only): deleted after STREAM_OBS_RETENTION_MS.
- * - Guest sessions (and the keyed client and network hashes they hold): deleted 24 h after the session expired.
+ * - Guest sessions (and the keyed client and network hashes they hold): deleted by the first purge 24 h after the session expired
+ *   (so within 25 h; PURGE_INTERVAL_MS).
  * - Watch owner records (a watch's copy of those keyed hashes): deleted when the watch ends (SentinelCore.finishWatch); the
  *   purge also removes any record whose watch is no longer active.
- * - Rate-limit and per-client / per-network share counters (keyed by those hashes or by the session): deleted once their
- *   window (an hour, a minute or a UTC day) has ended.
+ * - Rate-limit and per-client / per-network share counters (keyed by those hashes or by the session): deleted by the first purge
+ *   after their window (an hour, a minute or a UTC day) has ended.
  * Global budget counters, circuits, provider health, signing keys and meta hold no personal or provider data and are kept.
  */
 import type { Db } from './db';

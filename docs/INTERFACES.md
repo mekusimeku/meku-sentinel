@@ -164,7 +164,16 @@ Contract and behaviour changes of the worker lane's final-review fixes (all addi
   assessment body; `Store.assessment()` returns null for it. No route serves replay assessment bodies.
 - Deploy relay (SECURITY-6): `PUT /__stage/<sha256>` requires header `x-stage-token` matching the record
   `expected = { hashes, until, token }` (no or malformed token: 404 before any KV call; wrong token: 403; a record without a token
-  is refused); the record is cached per isolate for 30 s; a stored chunk is not rewritten. `scripts/deploy/stage.mjs` reads the
-  token from `STAGE_TOKEN`. The relay deployed at a909f00 ignores `token`, so the same record works for it.
+  is refused); the record is cached per isolate for 30 s; a stored chunk is not rewritten while it is younger than 23 h (round 2).
+  `scripts/deploy/stage.mjs` reads the token from `STAGE_TOKEN`. The relay deployed at a909f00 ignores `token`, so the same record works for it.
 - Tests: the worker vitest project runs its files one at a time (`fileParallelism: false`), because all files share the fake
   providers' scenario and the named Durable Objects.
+- Round 2 (verifier follow-ups, 2026-12-03):
+  - Live watches per network: 3 (was 4; `WATCHES_PER_NETWORK.live`, `limits.maxActiveWatchesPerNetwork`). With the CoinGecko
+    WebSocket a watch can be re-checked every 15 s (240 stored re-checks an hour); 3 keep one network's worst case over the 7-day
+    retention (about 3.98 GB) below the default live storage guard (4,096 MiB). Clients: a fourth live watch from one /48 or /24
+    gets 429 `QUOTA_EXCEEDED` (unchanged code and message).
+  - Deploy relay: a chunk is written with KV metadata `{ at }`, and a PUT of a chunk already stored skips the write only while that
+    copy is younger than `CHUNK_TRUST_MS` (23 h; its TTL is `CHUNK_TTL_S`, 1 day); an older copy, or one without metadata (written
+    by the relay at a909f00), is written again, renewing its TTL. Before, an isolate that lived longer than a day answered 204 for a chunk whose KV
+    copy had expired.
