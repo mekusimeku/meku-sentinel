@@ -1,0 +1,463 @@
+{
+  "tool": "scripts/hosted-check.mjs",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "startedAt": "2026-12-03T04:01:05.869Z",
+  "buildSha": "a909f00edf609da9a4ff58b286a31e965bbc0096",
+  "policyHash": "d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e",
+  "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  "steps": [
+    {
+      "id": "H1.health",
+      "at": "2026-12-03T04:01:06.121Z",
+      "expected": "200, buildSha, policy hash, providers, retention block",
+      "observed": {
+        "status": "degraded",
+        "buildSha": "a909f00edf609da9a4ff58b286a31e965bbc0096",
+        "policyHash": "d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e",
+        "providers": {
+          "coingeckoRest": "DISABLED",
+          "coingeckoWs": "DISABLED:NO_API_KEY",
+          "solanaRpc": "DEGRADED"
+        },
+        "ai": "OK:@cf/openai/gpt-oss-20b",
+        "budget": {
+          "restMinuteUsed": 0,
+          "restMinuteCap": 60,
+          "restDailyUsed": 0,
+          "restDailyCap": 5000,
+          "aiDailyUnitsUsed": 1,
+          "aiDailyUnitsCap": 50,
+          "wsDailyMessages": 0,
+          "wsDailyMessagesCap": 20000
+        },
+        "retention": {
+          "state": "PENDING",
+          "retentionDays": 7,
+          "consecutiveFailures": 0,
+          "lastPurgeAt": null,
+          "nextPurgeAt": "2026-12-03T04:26:50.000Z"
+        }
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H1.ready",
+      "at": "2026-12-03T04:01:06.210Z",
+      "expected": "200 ready, or 503 with named reasons",
+      "observed": {
+        "status": 200,
+        "body": {
+          "ready": true,
+          "status": "degraded",
+          "reasons": []
+        }
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H1.head",
+      "at": "2026-12-03T04:01:06.432Z",
+      "expected": "HEAD /api/v1/health -> 200",
+      "observed": {
+        "status": 200
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H1.405",
+      "at": "2026-12-03T04:01:06.513Z",
+      "expected": "PUT /api/v1/health -> 405 with Allow",
+      "observed": {
+        "status": 405,
+        "allow": "GET, HEAD, OPTIONS"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H1.keys",
+      "at": "2026-12-03T04:01:07.066Z",
+      "expected": "live keyset only live- kids, replay keyset only replay- kids; verifier info names the live issuer and maxTtlSec",
+      "observed": {
+        "verifier": {
+          "issuer": "https://meku-sentinel.mekusi-team.workers.dev",
+          "audience": "sentinel-consumer-v1",
+          "policyHash": "d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e",
+          "keysetPath": "/.well-known/sentinel-keys.json",
+          "maxTtlSec": 60
+        },
+        "live": [
+          "live:active"
+        ],
+        "replay": [
+          "replay:active"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H2.sessions-unknown-field",
+      "at": "2026-12-03T04:01:07.118Z",
+      "expected": "POST /api/v1/sessions {\"x\":1} -> 400",
+      "observed": {
+        "status": 400,
+        "code": "INVALID_REQUEST"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H2.sessions",
+      "at": "2026-12-03T04:01:07.350Z",
+      "expected": "201 with limits per client and per network",
+      "observed": {
+        "limits": {
+          "assessmentsPerHour": 30,
+          "maxActiveWatches": 2,
+          "maxWatchSec": 3600,
+          "sessionTtlSec": 3600,
+          "maxActiveWatchesPerClient": 3,
+          "aiDailyUnitsPerClient": 10,
+          "coingeckoDailyCallsPerClient": 1000,
+          "maxActiveWatchesPerNetwork": 4,
+          "aiDailyUnitsPerNetwork": 17,
+          "coingeckoDailyCallsPerNetwork": 1750
+        }
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H3.assess",
+      "at": "2026-12-03T04:01:14.391Z",
+      "expected": "HTTP 201 within 20 s; a signed decision; never ALLOW without CoinGecko market evidence",
+      "observed": {
+        "id": "asm_bddW…",
+        "decision": "REVIEW",
+        "reasons": [
+          "NETWORK_UNVERIFIED",
+          "REQUIRED_EVIDENCE_MISSING",
+          "REQUIRED_EVIDENCE_ERROR",
+          "REQUIRED_EVIDENCE_ERROR",
+          "REQUIRED_EVIDENCE_ERROR",
+          "REQUIRED_EVIDENCE_ERROR",
+          "REQUIRED_EVIDENCE_ERROR",
+          "PRICE_CROSS_CHECK_UNAVAILABLE",
+          "RETURN_5M_UNAVAILABLE"
+        ],
+        "coverage": {
+          "valid": 0,
+          "required": 7
+        },
+        "providerCalls": {
+          "COINGECKO_REST:DISABLED": 2,
+          "SOLANA_RPC:HTTP_ERROR": 4
+        },
+        "wallMs": 7040,
+        "timings": {
+          "totalMs": 6884,
+          "collectMs": 3260,
+          "aiMs": 3624
+        },
+        "ai": {
+          "status": "OK",
+          "model": "@cf/openai/gpt-oss-20b",
+          "rounds": 0,
+          "modelCalls": [
+            "EXPLAIN:ok:3624ms"
+          ],
+          "toolCalls": [],
+          "modelSentences": 6,
+          "note": "The AI selects read-only evidence tools and writes explanations; it never decides. Decisions come from the deterministic policy. No optional read-only check was"
+        }
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H4.idempotent",
+      "at": "2026-12-03T04:01:14.606Z",
+      "expected": "same requestId -> 200 with the same assessment",
+      "observed": {
+        "status": 200,
+        "sameAssessment": true
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H4.owner-only",
+      "at": "2026-12-03T04:01:14.698Z",
+      "expected": "another session reading the assessment -> 404",
+      "observed": {
+        "status": 404
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H5.status",
+      "at": "2026-12-03T04:01:14.790Z",
+      "expected": "CURRENT with a 64-hex payloadHash",
+      "observed": {
+        "receipt": "rcpt_8kz…",
+        "state": "CURRENT",
+        "payloadHash": "86ddbab2…",
+        "expiresAt": "2026-12-03T04:01:44.318Z"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H5.cli",
+      "at": "2026-12-03T04:01:15.402Z",
+      "expected": "CLI verifier exit 1 (REFUSE, NOT_ALLOW)",
+      "observed": {
+        "exit": 1,
+        "verdict": "REFUSE",
+        "codes": [
+          "NOT_ALLOW"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H6.expiry",
+      "at": "2026-12-03T04:01:46.561Z",
+      "expected": "EXPIRED once expiresAt has passed (read-time, no scheduler tick)",
+      "observed": {
+        "state": "EXPIRED",
+        "expiresAt": "2026-12-03T04:01:44.318Z",
+        "checkedAt": "2026-12-03T04:01:46.536Z"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H6.cli-expired",
+      "at": "2026-12-03T04:01:47.110Z",
+      "expected": "CLI verifier exit 1 after expiry",
+      "observed": {
+        "exit": 1,
+        "codes": [
+          "EXPIRED",
+          "STATUS_NOT_CURRENT",
+          "NOT_ALLOW"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H7.lab-start",
+      "at": "2026-12-03T04:01:47.381Z",
+      "expected": "replay ALLOW with a replay- kid and the /replay issuer",
+      "observed": {
+        "status": 201,
+        "decision": "ALLOW",
+        "kid": "replay",
+        "issuer": "https://meku-sentinel.mekusi-team.workers.dev/replay",
+        "environment": "replay"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H7.live-refuses-replay",
+      "at": "2026-12-03T04:01:48.386Z",
+      "expected": "the live CLI verifier refuses a replay receipt (exit 1)",
+      "observed": {
+        "exit": 1,
+        "codes": [
+          "UNKNOWN_KID",
+          "WRONG_ISSUER",
+          "NOT_LIVE",
+          "STATUS_UNAVAILABLE"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H7.inject",
+      "at": "2026-12-03T04:01:49.071Z",
+      "expected": "LOWER_RESERVE -> new revision BLOCK; the earlier ALLOW receipt is no longer CURRENT",
+      "observed": {
+        "status": 200,
+        "decision": "BLOCK",
+        "reasons": [
+          "RESERVE_BELOW_MINIMUM",
+          "SINGLE_PROVIDER_FAMILY"
+        ],
+        "previousReceiptStatus": "REVOKED",
+        "oldReceipt": {
+          "state": "REVOKED",
+          "revokedReason": "ADVERSE_RECHECK"
+        }
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H8.watch-start",
+      "at": "2026-12-03T04:01:55.779Z",
+      "expected": "201, ACTIVE, 150 s",
+      "observed": {
+        "status": 201,
+        "watch": "wch_k2Ec…",
+        "lifecycle": "ACTIVE",
+        "expiresAt": "2026-12-03T04:04:19.324Z",
+        "decision": "REVIEW"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H8.owner-only",
+      "at": "2026-12-03T04:01:56.273Z",
+      "expected": "another session cannot read or stop the watch (404)",
+      "observed": {
+        "get": 404,
+        "delete": 404
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H8.sse",
+      "at": "2026-12-03T04:04:19.774Z",
+      "expected": "text/event-stream with ids; keepalive comments; the reconnect with Last-Event-ID resumes after it with no duplicates",
+      "observed": {
+        "first": 7,
+        "second": 10,
+        "lastEventIdSent": "123",
+        "keepalives": 10
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H8.rechecks",
+      "at": "2026-12-03T04:04:19.774Z",
+      "expected": ">= 3 autonomous rechecks with strictly increasing revisions, older receipts superseded",
+      "observed": {
+        "assessmentsIssued": 5,
+        "revisions": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "superseded": 4,
+        "noChange": 5
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "H8.expiry",
+      "at": "2026-12-03T04:04:20.435Z",
+      "expected": "at expiry: WATCH_EXPIRED and RECEIPT_REVOKED(WATCH_EXPIRED); the last receipt is REVOKED",
+      "observed": {
+        "lifecycle": "EXPIRED",
+        "events": [
+          "RECEIPT_REVOKED(WATCH_EXPIRED)@04:04:19",
+          "WATCH_EXPIRED@04:04:19"
+        ],
+        "lastReceipt": {
+          "id": "rcpt_f1S…",
+          "state": "REVOKED",
+          "revokedReason": "WATCH_EXPIRED"
+        }
+      },
+      "result": "PASS"
+    }
+  ],
+  "health": {
+    "status": "degraded",
+    "providers": {
+      "coingeckoRest": "DISABLED",
+      "coingeckoWs": "DISABLED:NO_API_KEY",
+      "solanaRpc": "DEGRADED"
+    },
+    "ai": "OK:@cf/openai/gpt-oss-20b",
+    "budget": {
+      "restMinuteUsed": 0,
+      "restMinuteCap": 60,
+      "restDailyUsed": 0,
+      "restDailyCap": 5000,
+      "aiDailyUnitsUsed": 1,
+      "aiDailyUnitsCap": 50,
+      "wsDailyMessages": 0,
+      "wsDailyMessagesCap": 20000
+    },
+    "retention": {
+      "state": "PENDING",
+      "retentionDays": 7,
+      "consecutiveFailures": 0,
+      "lastPurgeAt": null,
+      "nextPurgeAt": "2026-12-03T04:26:50.000Z"
+    }
+  },
+  "assessment": {
+    "id": "asm_bddW…",
+    "decision": "REVIEW",
+    "reasons": [
+      "NETWORK_UNVERIFIED",
+      "REQUIRED_EVIDENCE_MISSING",
+      "REQUIRED_EVIDENCE_ERROR",
+      "REQUIRED_EVIDENCE_ERROR",
+      "REQUIRED_EVIDENCE_ERROR",
+      "REQUIRED_EVIDENCE_ERROR",
+      "REQUIRED_EVIDENCE_ERROR",
+      "PRICE_CROSS_CHECK_UNAVAILABLE",
+      "RETURN_5M_UNAVAILABLE"
+    ],
+    "coverage": {
+      "valid": 0,
+      "required": 7
+    },
+    "providerCalls": {
+      "COINGECKO_REST:DISABLED": 2,
+      "SOLANA_RPC:HTTP_ERROR": 4
+    },
+    "wallMs": 7040,
+    "timings": {
+      "totalMs": 6884,
+      "collectMs": 3260,
+      "aiMs": 3624
+    },
+    "ai": {
+      "status": "OK",
+      "model": "@cf/openai/gpt-oss-20b",
+      "rounds": 0,
+      "modelCalls": [
+        "EXPLAIN:ok:3624ms"
+      ],
+      "toolCalls": [],
+      "modelSentences": 6,
+      "note": "The AI selects read-only evidence tools and writes explanations; it never decides. Decisions come from the deterministic policy. No optional read-only check was"
+    }
+  },
+  "sse": {
+    "first": {
+      "status": 200,
+      "contentType": "text/event-stream; charset=utf-8",
+      "events": [
+        "105:WATCH_STARTED@04:01:56",
+        "106:ASSESSMENT_ISSUED@04:01:56",
+        "107:NO_CHANGE@04:01:56",
+        "109:ASSESSMENT_ISSUED@04:02:23",
+        "110:NO_CHANGE@04:02:23",
+        "111:RECEIPT_SUPERSEDED@04:02:23",
+        "123:ASSESSMENT_ISSUED@04:02:53"
+      ],
+      "keepalives": 4
+    },
+    "second": {
+      "status": 200,
+      "lastEventIdSent": "123",
+      "events": [
+        "124:NO_CHANGE@04:02:58",
+        "125:RECEIPT_SUPERSEDED@04:02:58",
+        "126:ASSESSMENT_ISSUED@04:03:22",
+        "127:NO_CHANGE@04:03:22",
+        "128:RECEIPT_SUPERSEDED@04:03:22",
+        "129:ASSESSMENT_ISSUED@04:03:52",
+        "130:NO_CHANGE@04:03:52",
+        "131:RECEIPT_SUPERSEDED@04:03:52",
+        "132:RECEIPT_REVOKED@04:04:19",
+        "133:WATCH_EXPIRED@04:04:19"
+      ],
+      "keepalives": 6
+    }
+  },
+  "finishedAt": "2026-12-03T04:04:20.437Z",
+  "passed": 22,
+  "failed": 0
+}

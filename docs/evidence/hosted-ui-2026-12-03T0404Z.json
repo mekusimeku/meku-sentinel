@@ -1,0 +1,162 @@
+{
+  "tool": "scripts/hosted-ui-check.mjs",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "startedAt": "2026-12-03T04:04:53.506Z",
+  "buildSha": "a909f00edf609da9a4ff58b286a31e965bbc0096",
+  "checks": [
+    {
+      "id": "UI.sri",
+      "at": "2026-12-03T04:04:54.954Z",
+      "expected": "every first-paint script and stylesheet has an sha384 integrity attribute",
+      "observed": [
+        {
+          "src": "/app.css",
+          "integrity": "sha384-o8eZf5zyOFg4fA/m+7oMV/z4wtNg11mlZ+dMbssramRMZv4IR8jkal4G+w+Z9F6r"
+        },
+        {
+          "src": "/app.js",
+          "integrity": "sha384-ywTeIxjwvt4eUIzrmFGagTfclmvqeDxLtqbonAUQMJlpOVRJ1ccXFz5GDJHzsr3A"
+        }
+      ],
+      "result": "PASS"
+    },
+    {
+      "id": "UI.footer-sha",
+      "at": "2026-12-03T04:04:54.986Z",
+      "expected": "the footer shows the deployed build",
+      "observed": {
+        "buildSha": "a909f00edf609da9a4ff58b286a31e965bbc0096",
+        "inFooter": true
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.badge",
+      "at": "2026-12-03T04:04:54.992Z",
+      "expected": "the live badge is derived from health (LIVE, DEGRADED or UNKNOWN; never LIVE while health is degraded)",
+      "observed": {
+        "badge": "DEGRADED",
+        "health": "degraded"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.assess",
+      "at": "2026-12-03T04:05:01.308Z",
+      "expected": "a decision with reason text within 20 s; never ALLOW while CoinGecko market evidence is unavailable",
+      "observed": {
+        "decision": "REVIEW",
+        "ms": 5884,
+        "coingeckoRest": "DISABLED"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.verify",
+      "at": "2026-12-03T04:05:03.466Z",
+      "expected": "in-browser verifier: REFUSE with NOT_ALLOW; the signature check still passes",
+      "observed": {
+        "verdict": "REFUSE — refuses the receipt",
+        "refusals": "REFUSAL CODES\nNOT_ALLOW",
+        "signature": "PASS Ed25519 signature over JCS payload Verifies with the published key."
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.screen/watch",
+      "at": "2026-12-03T04:05:05.135Z",
+      "expected": "screen renders",
+      "observed": {
+        "heading": "Watch an intent"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.screen/developers",
+      "at": "2026-12-03T04:05:05.509Z",
+      "expected": "screen renders",
+      "observed": {
+        "heading": "Wire SENTINEL into an agent."
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.lab",
+      "at": "2026-12-03T04:05:08.370Z",
+      "expected": "replay ALLOW, then BLOCK after Lower reserve; the old receipt and the live consumer both REFUSE",
+      "observed": {
+        "first": "ALLOW",
+        "second": "BLOCK",
+        "reports": [
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesSTATUS_NOT_CURRENTREVISION_MISMATCH"
+          },
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesNOT_LIVEWRONG_ISSUERUNKNOWN_KIDSTATUS_UNAVAILABLENOT_ALLOW"
+          },
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesNOT_ALLOW"
+          }
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.console",
+      "at": "2026-12-03T04:05:09.694Z",
+      "expected": "no console errors or page errors on any screen",
+      "observed": {
+        "consoleErrors": [],
+        "failedRequests": []
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.static-once",
+      "at": "2026-12-03T04:05:09.694Z",
+      "expected": "every static file fetched once (no SRI refetch without integrity)",
+      "observed": {
+        "files": [
+          "/",
+          "/app.css",
+          "/app.js",
+          "/assessment-846cc05ce0.css",
+          "/c-UVVALLJS.js",
+          "/assessment-2H7IANCM.js",
+          "/verify-7b289edc38.css",
+          "/verify-WKNXQTSR.js",
+          "/watch-9672e7c20f.css",
+          "/watch-M7R7QEP3.js",
+          "/developers-ZXWNON2O.js",
+          "/developers-f4f68932bf.css",
+          "/lab-05a5b19b28.css",
+          "/lab-3KM3AJR2.js"
+        ],
+        "refetched": []
+      },
+      "result": "PASS"
+    }
+  ],
+  "screenshots": [
+    "test-results/hosted-ui-2026-12-03T0404Z/01-home.png",
+    "test-results/hosted-ui-2026-12-03T0404Z/02-assess-result.png",
+    "test-results/hosted-ui-2026-12-03T0404Z/03-assess-verified.png",
+    "test-results/hosted-ui-2026-12-03T0404Z/04-watch.png",
+    "test-results/hosted-ui-2026-12-03T0404Z/05-developers.png",
+    "test-results/hosted-ui-2026-12-03T0404Z/06-lab.png"
+  ],
+  "assess": {
+    "decision": "REVIEW",
+    "ms": 5884,
+    "excerpt": "POLICY DECISION\nLIVE EVIDENCE\n\nREVIEW\n\nNot approved: evidence is incomplete, stale or conflicting, or a review rule fired.\n\nALLOW means only: passes this configured policy at this instant — not advice, not a guarantee, not a spending permission.\n\nCoverage\n1 / 7 required evidence fields valid\nReceipt expires\nin 00:29\n· at 04:05:30 UTC\nserver time ±568 ms\nReceipt id\nrcpt_…\nCOPY\nRevision\n1\nVerify receipt\nWatch this intent\n5 min\n15 min\n30 min\n60 min\nHashes and identifiers"
+  },
+  "finishedAt": "2026-12-03T04:05:09.730Z",
+  "passed": 10,
+  "failed": 0
+}
