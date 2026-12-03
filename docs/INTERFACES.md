@@ -134,3 +134,25 @@ Further release-review additions:
   - `ProviderCallRecord.outcome` `'CIRCUIT_OPEN'` on an agent tool call is treated like a budget refusal (the call never ran; no
     further PLAN rounds).
   - Within one scheduler pass, an evidence bundle with a `BUDGET_DENIED` call is never reused for another watch of the same mint.
+
+## Final-review fixes (policy lane, 2026-12-03)
+Breaking contract changes (`@sentinel/contracts`):
+- `REASON_CODES`: `ISSUER_ADMINISTERED_ASSET` is renamed `PROVIDER_LISTED_ADMIN_CAPABILITY` (same position in the canonical
+  order, severity REVIEW). A consumer that matches the old string must match the new one.
+- `PolicyConfig.administrativeCapabilityContext`: the only accepted value is now `'PROVIDER_LISTED_SELECTS_REVIEW'` (was
+  `'ESTABLISHED_ISSUER_SELECTS_REVIEW'`); `validatePolicyConfig` refuses the old value. The published policy hash changes to
+  `3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3` (id and version unchanged).
+
+Behaviour changes (stricter or more accurate only):
+- `@sentinel/policy`: TransferFeeConfig with a zero fee and a live `transferFeeConfigAuthority` is latent (REVIEW, never
+  ALLOW); an undecoded fee authority is REVIEW. `CapabilityAssessment.controller` is set for TRANSFER_FEE, MINT_CLOSE_AUTHORITY,
+  CONFIDENTIAL_TRANSFERS, CONFIDENTIAL_TRANSFER_FEES, INTEREST_BEARING, SCALED_UI_AMOUNT, PAUSABLE and PERMISSIONED_BURN.
+  Metadata / group types (18-23) use the policy's rule for their type and add its reason code when not ALLOW. Basis texts
+  and the `ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION` message are reworded (provider listing, not vetting; who holds which
+  power). `IssuerContextView.established` is replaced by `providerListed`, `listedOnCoinGecko` and `gtVerified` (internal).
+- `@sentinel/agent`: `checkProse` refuses allegation wording as `POLICY_OVERRIDE`. The EXPLAIN system prompt gains rule 6,
+  and the EXPLAIN user JSON gains `capabilities[]` (`name`, `class`, `disposition`, `active`, `evidence_ids`) for the
+  capabilities that are not ALLOW (additive).
+- Test harness: a matrix run stamp counts untracked, non-ignored files as `dirty` (tests/matrix/run-stamp.ts); policy and
+  numeric matrix rows record `pass` only after every assertion of the case ran.
+
