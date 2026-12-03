@@ -1,23 +1,11 @@
 // Integration tests (final review, worker lane): anonymous routes of the real Worker in local workerd (Miniflare).
 // Providers are SYNTHETIC fakes (test/fake-providers.mjs); nothing here is a live result.
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { exports } from 'cloudflare:workers';
-import { env, runInDurableObject } from 'cloudflare:test';
 
 const ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
 const SELF = (exports as unknown as { default: Fetcher }).default;
 const call = (path: string, init: RequestInit = {}) => SELF.fetch(`${ORIGIN}${path}`, init);
-const live = () => env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName('sentinel-live-v1'));
-const scenario = (s: Record<string, unknown>) => fetch('https://fake-control.test/scenario', { method: 'POST', body: JSON.stringify(s) });
-const providerCalls = async () => ((await (await fetch('https://fake-control.test/calls')).json()) as { calls: string[] }).calls;
-
-beforeEach(async () => {
-  await scenario({ scenario: 'healthy', reserve1: '1646298.18', reserve2: '498020.30' });
-  await runInDurableObject(live(), (_i, state) => {
-    for (const t of ['circuits', 'counters']) { try { state.storage.sql.exec(`DELETE FROM ${t}`); } catch { /* not created yet */ } }
-    try { state.storage.sql.exec("DELETE FROM meta WHERE key IN ('kill_switch', 'demo_longtail', 'demo_longtail_refreshing_until')"); } catch { /* not created yet */ }
-  });
-});
 
 describe('static assets answer only for their own entries (release review SECURITY-5)', () => {
   it('Object.prototype member names are not assets: /constructor, /__proto__, /toString ... get the JSON 404 envelope', async () => {
