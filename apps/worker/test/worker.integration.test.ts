@@ -254,6 +254,7 @@ describe('deploy staging relay (content-addressed, manifest-authorized)', () => 
     expect((await put('a'.repeat(64), 'x')).status).toBe(404); // not on the list
     expect((await put(h, body)).status).toBe(204);
     expect(await kv.get(`chunk-${h}`)).toBe(body);
+    expect(typeof (await kv.getWithMetadata<{ at?: unknown }>(`chunk-${h}`)).metadata?.at).toBe('number'); // when it was written
     expect((await put(h, body)).status).toBe(204); // already stored: accepted, not written again
     const r = await put('b'.repeat(64), 'x', null);
     expect(r.headers.get('content-type')).toMatch(/^application\/json/);
