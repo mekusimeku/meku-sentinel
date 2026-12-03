@@ -9,9 +9,9 @@
  * Run binding: every report carries the stamp of the vitest run that wrote it (`run`: run id, git HEAD, start time; written
  * by tests/matrix/global-setup.ts). All reports must carry the SAME run id (the most recently started run among them), and,
  * when git is available here, that run's HEAD must be the current HEAD (without git, the run must have started within the
- * last 24 h). A run started on a working tree with uncommitted changes to tracked files (`dirty`) did not test the commit
- * named by its HEAD, so its reports are STALE too unless `--allow-dirty` is given (for local iteration only; a release total
- * never uses it). A report that fails this is STALE and none of its cases count, so reports from an earlier run, a partial
+ * last 24 h). A run started on a working tree with uncommitted changes (`dirty`: a modified or staged tracked file, or an
+ * untracked file that .gitignore does not ignore, see tests/matrix/run-stamp.ts) did not test the commit named by its HEAD,
+ * so its reports are STALE too unless `--allow-dirty` is given (for local iteration only; a release total never uses it). A report that fails this is STALE and none of its cases count, so reports from an earlier run, a partial
  * run, another commit or an uncommitted tree never total 1000/1000: re-run `pnpm test:matrix` (or `pnpm test:all`).
  *   node scripts/matrix-total.mjs                # exit 1 unless every case passed in one clean run at the current HEAD
  *   node scripts/matrix-total.mjs --allow-dirty  # also accept a run started with uncommitted changes (local use only)

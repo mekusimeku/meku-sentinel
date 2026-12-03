@@ -19,7 +19,10 @@ export interface RunStamp {
   id: string;
   /** `git rev-parse HEAD` at the start of the run, or null when git is unavailable. */
   head: string | null;
-  /** Tracked files differed from HEAD at the start of the run (null when git is unavailable). */
+  /**
+   * The working tree differed from HEAD at the start of the run: a modified or staged tracked file, or an untracked file
+   * that .gitignore does not ignore (null when git is unavailable).
+   */
   dirty: boolean | null;
   startedAt: string;
   /** The vitest projects of this invocation. */
@@ -34,12 +37,24 @@ export const RUN_ENV = 'SENTINEL_MATRIX_RUN_ID';
 /** Family report files (the same pattern scripts/matrix-total.mjs reads). */
 export const REPORT_FILE_RE = /^matrix-[a-z_]+\.json$/;
 
-function git(args: string[]): string | null {
+function git(args: string[], cwd: string = ROOT): string | null {
   try {
-    return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether the checkout at `cwd` differs from its HEAD: `git status --porcelain` lists modified, staged and deleted tracked
+ * files and untracked files that are not ignored (final review TESTS-5: an untracked module such as a compiled
+ * `evaluate.mjs` next to `evaluate.ts` can shadow tested code, so the run would not test HEAD). Files matched by .gitignore
+ * (test-results/, dist/, node_modules/ ...) do not count. Null when git is unavailable or `cwd` is not a git checkout.
+ */
+export function workingTreeDirty(cwd: string = ROOT): boolean | null {
+  if (git(['rev-parse', 'HEAD'], cwd) === null) return null;
+  const status = git(['status', '--porcelain', '--untracked-files=normal'], cwd);
+  return status === null ? null : status.length > 0;
 }
 
 /**
@@ -55,8 +70,7 @@ export function beginMatrixRun(projects: string[], clear: boolean): RunStamp {
   mkdirSync(RESULTS_DIR, { recursive: true });
   if (clear) for (const f of readdirSync(RESULTS_DIR)) if (REPORT_FILE_RE.test(f)) rmSync(join(RESULTS_DIR, f), { force: true });
   const head = git(['rev-parse', 'HEAD']);
-  const status = head === null ? null : git(['status', '--porcelain', '--untracked-files=no']);
-  const stamp: RunStamp = { id: randomUUID(), head, dirty: status === null ? null : status.length > 0, startedAt: new Date().toISOString(), projects: [...projects].sort() };
+  const stamp: RunStamp = { id: randomUUID(), head, dirty: head === null ? null : workingTreeDirty(ROOT), startedAt: new Date().toISOString(), projects: [...projects].sort() };
   writeFileSync(RUN_STAMP_FILE, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
   process.env[RUN_ENV] = stamp.id;
   return stamp;
