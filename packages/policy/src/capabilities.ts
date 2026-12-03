@@ -85,8 +85,11 @@ export interface CapabilityOutcome {
 
 /**
  * The decoded authority of a capability: a valid Solana address other than the all-zero key (`OptionalNonZeroPubkey`
- * "none"), the same semantics as the extension classifier. Anything else is not echoed as a controller, consistent
- * with a basis that says the authority was not decoded.
+ * "none"), the same semantics as the extension classifier. Anything else is not echoed as a controller. Only where the
+ * classifier reads the authority to decide activation (transfer fee config authority, transfer hook authority while no
+ * program is set, permanent delegate) does a malformed value also yield a "not decoded" basis and a non-ALLOW
+ * disposition; for every other capability the controller is null and the policy rule applies unchanged (mint close
+ * stays ALLOW). The decoder never emits a malformed address, so no real decision depends on this.
  */
 function controllerOf(e: ValidatedExtension, key: string | undefined): string | null {
   if (!key) return null;

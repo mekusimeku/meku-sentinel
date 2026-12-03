@@ -19,7 +19,11 @@ amount / pausable / permissioned burn `authority`, interest-bearing `rateAuthori
 hook `programId` (or the hook `authority` while no program is set), mint and freeze authority. ConfidentialMintBurn,
 DefaultAccountState and NonTransferable store no authority of their own, so their `controller` is `null`; an authority
 that is none (null or the all-zero key) is reported as `null` too, and so is a value that is not a valid Solana address
-(never echoed; the basis then says the authority was not decoded, and the capability is not ALLOW).
+(never echoed). Where SENTINEL reads the authority to decide whether the power is live — the transfer fee config
+authority, the transfer hook authority while no program is set, and the permanent delegate — such a value also makes the
+basis say the authority was not decoded, and the capability is not ALLOW (it cannot be proven inert). For every other
+capability the `controller` is `null` and the policy rule applies unchanged (mint close stays ALLOW; pausable and
+interest-bearing stay REVIEW). The on-chain decoder never emits a malformed address, so no real decision depends on this.
 
 | Capability | Class | Typical uses | Why it matters to an agent | demo-conservative-v1 |
 |---|---|---|---|---|

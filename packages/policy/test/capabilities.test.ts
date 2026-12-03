@@ -191,22 +191,49 @@ describe('controllers: the decoded authority of each capability is reported', ()
       expect(c.controller).toBeNull();
     }
   });
-  it('an authority that is not a valid address is never echoed as controller; the capability is not ALLOW and the basis says so', () => {
+  const BAD_ADDRESSES = ['not-an-address <b>', 'So1111111111111111111111111111111111111111O', '1111', '0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl'];
+  it('where the activation reads the authority, a value that is not a valid address is never echoed; the basis says it was not decoded and the capability is not ALLOW', () => {
     const zeroFee = { withdrawWithheldAuthority: null, olderMaximumFee: '0', olderTransferFeeBasisPoints: 0, newerMaximumFee: '0', newerTransferFeeBasisPoints: 0 };
-    for (const bad of ['not-an-address <b>', 'So1111111111111111111111111111111111111111O', '1111', '0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl']) {
-      const fee = run(withMint([{ type: 1, name: 'TransferFeeConfig', known: true, detail: { transferFeeConfigAuthority: bad, ...zeroFee } }])).capabilities!.find((x) => x.capability === 'TRANSFER_FEE')!;
-      expect(fee, bad).toMatchObject({ controller: null, disposition: 'REVIEW' });
-      expect(fee.basis).toMatch(/transfer fee config authority was not decoded/);
-      for (const [e, cap] of [
-        [{ type: 26, name: 'PausableConfig', known: true, detail: { authority: bad, paused: false } }, 'PAUSABLE'],
-        [{ type: 12, name: 'PermanentDelegate', known: true, detail: { delegate: bad } }, 'PERMANENT_DELEGATE'],
-        [{ type: 14, name: 'TransferHook', known: true, detail: { authority: bad, programId: null } }, 'TRANSFER_HOOK'],
-        [{ type: 3, name: 'MintCloseAuthority', known: true, detail: { closeAuthority: bad } }, 'MINT_CLOSE_AUTHORITY'],
-      ] as Array<[MintExtension, string]>) {
+    const nonzeroFee = { withdrawWithheldAuthority: null, olderMaximumFee: '10', olderTransferFeeBasisPoints: 5, newerMaximumFee: '10', newerTransferFeeBasisPoints: 5 };
+    for (const bad of BAD_ADDRESSES) {
+      for (const [e, cap, notDecoded] of [
+        [{ type: 1, name: 'TransferFeeConfig', known: true, detail: { transferFeeConfigAuthority: bad, ...zeroFee } }, 'TRANSFER_FEE', /transfer fee config authority was not decoded/],
+        [{ type: 1, name: 'TransferFeeConfig', known: true, detail: { transferFeeConfigAuthority: bad, ...nonzeroFee } }, 'TRANSFER_FEE', /transfer fee config authority was not decoded/],
+        [{ type: 14, name: 'TransferHook', known: true, detail: { authority: bad, programId: null } }, 'TRANSFER_HOOK', /hook authority was not decoded/],
+        [{ type: 12, name: 'PermanentDelegate', known: true, detail: { delegate: bad } }, 'PERMANENT_DELEGATE', /permanent delegate not decoded/],
+      ] as Array<[MintExtension, string, RegExp]>) {
         const c = run(withMint([e])).capabilities!.find((x) => x.capability === cap)!;
         expect(c.controller, `${cap} ${bad}`).toBeNull();
+        expect(c.disposition, `${cap} ${bad}`).not.toBe('ALLOW');
+        expect(c.basis, `${cap} ${bad}`).toMatch(notDecoded);
+        expect(c.basis).not.toContain(bad);
       }
     }
+  });
+  it('for every other capability a value that is not a valid address gives no controller and the policy rule applies unchanged (mint close stays ALLOW)', () => {
+    const others: Array<[(who: string) => MintExtension, string]> = [
+      [(who) => ({ type: 3, name: 'MintCloseAuthority', known: true, detail: { closeAuthority: who } }), 'MINT_CLOSE_AUTHORITY'],
+      [(who) => ({ type: 4, name: 'ConfidentialTransferMint', known: true, detail: { authority: who, autoApproveNewAccounts: false, auditorElgamalPubkeyPresent: false } }), 'CONFIDENTIAL_TRANSFERS'],
+      [(who) => ({ type: 10, name: 'InterestBearingConfig', known: true, detail: { rateAuthority: who, currentRateBps: 10 } }), 'INTEREST_BEARING'],
+      [(who) => ({ type: 16, name: 'ConfidentialTransferFeeConfig', known: true, detail: { authority: who, harvestToMintEnabled: true } }), 'CONFIDENTIAL_TRANSFER_FEES'],
+      [(who) => ({ type: 25, name: 'ScaledUiAmountConfig', known: true, detail: { authority: who, multiplier: '1', newMultiplier: '1' } }), 'SCALED_UI_AMOUNT'],
+      [(who) => ({ type: 26, name: 'PausableConfig', known: true, detail: { authority: who, paused: false } }), 'PAUSABLE'],
+      [(who) => ({ type: 28, name: 'PermissionedBurn', known: true, detail: { authority: who } }), 'PERMISSIONED_BURN'],
+      // With a program set, the hook authority is not read: the program is the controller and the rule decides.
+      [(who) => ({ type: 14, name: 'TransferHook', known: true, detail: { authority: who, programId: HOOK } }), 'TRANSFER_HOOK'],
+    ];
+    const valid = syntheticAddress(99);
+    for (const [make, cap] of others) {
+      const good = run(withMint([make(valid)])).capabilities!.find((x) => x.capability === cap)!;
+      for (const bad of BAD_ADDRESSES) {
+        const c = run(withMint([make(bad)])).capabilities!.find((x) => x.capability === cap)!;
+        expect(c.controller, `${cap} ${bad}`).toBe(cap === 'TRANSFER_HOOK' ? HOOK : null);
+        expect(c.disposition, `${cap} ${bad}`).toBe(good.disposition);
+        expect(c.basis, `${cap} ${bad}`).toBe(good.basis);
+        expect(c.basis).not.toMatch(/not decoded/);
+      }
+    }
+    expect(run(withMint([others[0]![0]('1111')])).capabilities!.find((x) => x.capability === 'MINT_CLOSE_AUTHORITY')).toMatchObject({ controller: null, disposition: 'ALLOW' });
   });
   it('ConfidentialMintBurn stores no authority of its own: controller stays null', () => {
     const c = run(withMint([{ type: 24, name: 'ConfidentialMintBurn', known: true, detail: { valueLength: 196 } }])).capabilities!.find((x) => x.capability === 'CONFIDENTIAL_MINT_BURN')!;
