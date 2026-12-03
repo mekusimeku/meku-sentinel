@@ -12,7 +12,7 @@ import { KeyRing } from './keys';
 import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
-import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
+import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
 import { HOUR, MINUTE, consumeAllInTx, consumeInTx, tryConsume, DAY } from './counters';
 import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
 import { errorResponse } from './http';
@@ -44,6 +44,11 @@ export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live
 /** Challenge Lab watch starts per session per hour. */
 export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
 /**
+ * Challenge Lab watch starts per hour, all-or-nothing, also per client and per network (release review SECURITY-MISSED, low):
+ * each start signs and stores one full assessment, so one network rotating sessions cannot fill the Lab's storage.
+ */
+export const REPLAY_STARTS_PER_HOUR = { session: REPLAY_STARTS_PER_SESSION_PER_HOUR, client: 120, network: 240 } as const;
+/**
  * Challenge Lab injections per hour (release review SECURITY-2), all-or-nothing: per session, per client (its IPv6 /64 or IPv4
  * address, across all of its sessions) and per network (IPv6 /48 or IPv4 /24). Each injection signs and stores one assessment.
  */
@@ -57,6 +62,11 @@ export const SSE_STREAMS_PER_SESSION = 2;
 export const SSE_STREAMS_PER_CLIENT = 4;
 /** Retry-After (s) of a stream refused for the limits above. */
 export const SSE_RETRY_AFTER_SEC = 30;
+/** Storage guard state for /api/v1/health: HIGH from this share of the guard on (FULL at the guard itself). */
+export const STORAGE_HIGH_SHARE = 0.8;
+
+/** A counter limit with the message of the 429 it causes. */
+interface Limit { key: string; cap: number; message: string }
 /** The demo catalog's live long-tail sample is cached this long (GET /api/v1/demo/mints). */
 export const DEMO_CACHE_MS = 15 * MINUTE;
 /**
@@ -214,6 +224,7 @@ export class SentinelCore extends DurableObject<Env> {
         sessionToken: s.sessionToken, expiresAt: toRfc3339(s.expiresAt),
         limits: {
           assessmentsPerHour: ASSESSMENTS_PER_SESSION_PER_HOUR, maxActiveWatches: cfg.maxWatchesPerSession, maxWatchSec: MAX_WATCH_SEC, sessionTtlSec: SESSION_TTL_MS / 1000,
+          assessmentsPerHourPerClient: ASSESSMENTS_PER_CLIENT_PER_HOUR, assessmentsPerHourPerNetwork: ASSESSMENTS_PER_NETWORK_PER_HOUR,
           maxActiveWatchesPerClient: WATCHES_PER_CLIENT.live,
           aiDailyUnitsPerClient: Math.max(1, Math.floor(cfg.aiDailyCap * BUCKET_SHARE.WORKERS_AI!.day)),
           coingeckoDailyCallsPerClient: Math.max(1, Math.floor(cfg.restDailyCap * BUCKET_SHARE.COINGECKO_REST!.day)),
@@ -252,7 +263,9 @@ export class SentinelCore extends DurableObject<Env> {
         return { status: 200 as const, assessment: await running.done };
       }
       if (this.killSwitch()) throw new ApiError('KILL_SWITCH', 'SENTINEL is paused by its operator (kill switch)');
-      if (!tryConsume(this.db, `rl:assess:${p.sessionId}`, 1, ASSESSMENTS_PER_SESSION_PER_HOUR, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'session assessment quota reached', 600);
+      this.guardStorage();
+      const refused = this.db.tx(() => consumeAllInTx(this.db, this.assessmentLimits(p), 1, Date.now(), HOUR));
+      if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
       // Concurrent duplicates of one requestId join the running assessment (idempotency; matrix watch_race 'duplicate').
       const done = runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null })
         .then((a) => { this.store!.recordIdempotency(p.sessionId, v.value.requestId, ih, a.assessmentId, Date.now()); return a; });
@@ -351,7 +364,35 @@ export class SentinelCore extends DurableObject<Env> {
    * Capacity checks, the start quota and the watch row in ONE transaction: a start refused for capacity spends no quota
    * unit, and a start refused for quota creates nothing (all-or-nothing).
    */
-  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: { key: string; cap: number; message: string }): { id: string; subjectKey: string } {
+  /**
+   * Hourly limits of interactive live assessments (a watch start counts as one), consumed all-or-nothing: per session, per client
+   * (IPv6 /64 or IPv4 address, across its sessions) and per network (IPv6 /48 or IPv4 /24).
+   */
+  private assessmentLimits(p: Principal): Limit[] {
+    return [
+      { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' },
+      { key: `rl:assess:cli:${bucketOf(p)}`, cap: ASSESSMENTS_PER_CLIENT_PER_HOUR, message: 'assessment quota for this client address (IPv6 /64 or IPv4 address) reached' },
+      { key: `rl:assess:net:${networkOf(p)}`, cap: ASSESSMENTS_PER_NETWORK_PER_HOUR, message: 'assessment quota for this network (IPv6 /48 or IPv4 /24) reached' },
+    ];
+  }
+
+  /** Bytes of this environment's Durable Object storage (SQLite database incl. its free pages). */
+  private storageBytes(): number {
+    return this.ctx.storage.sql.databaseSize;
+  }
+
+  /**
+   * Storage guard: refuses new stored work (interactive assessments, watch starts, Lab injections) while this environment's storage
+   * is at or above its guard (Settings.storageGuardBytes). Reads, receipt status, keysets, sessions, the kill switch, stops and the
+   * re-checks of watches already running are never refused by it; the retention purge frees space.
+   */
+  private guardStorage(): void {
+    if (this.storageBytes() >= this.cfg!.storageGuardBytes) {
+      throw new ApiError('BUDGET_EXHAUSTED', 'the storage budget of this environment is used up; new assessments, watches and injections are paused until the automatic retention purge frees space', 3600);
+    }
+  }
+
+  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: readonly Limit[]): { id: string; subjectKey: string } {
     const now = Date.now();
     const id = randomId('wch_', 16);
     const bucket = bucketOf(p);
@@ -364,7 +405,8 @@ export class SentinelCore extends DurableObject<Env> {
       if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
       if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this client address (IPv6 /64 or IPv4 address) reached; stop a watch or try later', 120);
       if (this.activeCountForNetwork(network) >= WATCHES_PER_NETWORK[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network (IPv6 /48 or IPv4 /24) reached; stop a watch or try later', 120);
-      if (!consumeInTx(this.db, quota.key, 1, quota.cap, now, HOUR)) throw new ApiError('QUOTA_EXCEEDED', quota.message, 600);
+      const refused = consumeAllInTx(this.db, quota, 1, now, HOUR);
+      if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
       this.db.run('INSERT OR REPLACE INTO watch_owners (watch_id, bucket, network) VALUES (?, ?, ?)', id, bucket, network);
       this.db.run(
         `INSERT INTO watches (id, principal, subject_key, intent, intent_hash, mint, lifecycle, created_at, expires_at, next_check_at, replay_state)
@@ -386,8 +428,9 @@ export class SentinelCore extends DurableObject<Env> {
       if (!v.ok) throw new ApiError('INVALID_REQUEST', v.errors.join('; ').slice(0, 500));
       const intent = normalizeIntent(v.value);
       const ih = await computeIntentHash(intent);
-      // The start uses one unit of the session's hourly assessment quota, consumed only once capacity is confirmed.
-      const { id, subjectKey } = this.createWatchRow(p, intent, ih, durationSec, null, { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' });
+      this.guardStorage();
+      // The start uses one unit of the hourly assessment limits (session, client, network), consumed only once capacity is confirmed.
+      const { id, subjectKey } = this.createWatchRow(p, intent, ih, durationSec, null, this.assessmentLimits(p));
       const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, subjectKey });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
@@ -469,7 +512,12 @@ export class SentinelCore extends DurableObject<Env> {
       if (!isPlainObject(body) || exactKeys(body, ['scenario']).length || body.scenario !== 'baseline-pass') throw new ApiError('INVALID_REQUEST', "body must be {\"scenario\":\"baseline-pass\"}");
       const intent: NormalizedIntent = { chain: 'solana', mint: await replayMint(), side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' };
       const ih = await computeIntentHash(intent);
-      const { id, subjectKey } = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE, { key: `rl:replay:${p.sessionId}`, cap: REPLAY_STARTS_PER_SESSION_PER_HOUR, message: 'replay quota reached' });
+      this.guardStorage();
+      const { id, subjectKey } = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE, [
+        { key: `rl:replay:${p.sessionId}`, cap: REPLAY_STARTS_PER_HOUR.session, message: 'replay quota reached' },
+        { key: `rl:replay:cli:${bucketOf(p)}`, cap: REPLAY_STARTS_PER_HOUR.client, message: 'Challenge Lab start quota for this client address (IPv6 /64 or IPv4 address) reached' },
+        { key: `rl:replay:net:${networkOf(p)}`, cap: REPLAY_STARTS_PER_HOUR.network, message: 'Challenge Lab start quota for this network (IPv6 /48 or IPv4 /24) reached' },
+      ]);
       const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: REPLAY_BASELINE, subjectKey });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
@@ -483,6 +531,7 @@ export class SentinelCore extends DurableObject<Env> {
       if (w.lifecycle !== 'ACTIVE' || Date.now() >= w.expires_at) throw new ApiError('CONFLICT', 'watch is not active');
       if (!isPlainObject(body) || exactKeys(body, ['change']).length || !REPLAY_CHANGES.includes(body.change as ReplayChange)) throw new ApiError('INVALID_REQUEST', `change must be one of ${REPLAY_CHANGES.join(', ')}`);
       const change = body.change as ReplayChange;
+      this.guardStorage();
       const refused = this.db.tx(() => consumeAllInTx(this.db, [
         { key: `rl:inject:ses:${p.sessionId}`, cap: REPLAY_INJECTIONS_PER_HOUR.session, message: 'Challenge Lab injection quota of this session reached' },
         { key: `rl:inject:cli:${bucketOf(p)}`, cap: REPLAY_INJECTIONS_PER_HOUR.client, message: 'Challenge Lab injection quota for this client address (IPv6 /64 or IPv4 address) reached' },
@@ -548,19 +597,24 @@ export class SentinelCore extends DurableObject<Env> {
         solanaRpc: { state: pstate('SOLANA_RPC'), lastSuccessAt: coarse(ph('SOLANA_RPC')?.last_success_at) },
       };
       const ai = { state: pstate('WORKERS_AI'), provider: 'cloudflare-workers-ai', model: cfg.aiModel, lastSuccessAt: coarse(ph('WORKERS_AI')?.last_success_at) };
-      const degraded = this.killSwitch() || !cfg.liveEnabled || providers.coingeckoRest.state !== 'OK' || providers.solanaRpc.state !== 'OK';
+      const degraded = this.killSwitch() || !cfg.liveEnabled || providers.coingeckoRest.state !== 'OK' || providers.solanaRpc.state !== 'OK' || this.storageBytes() >= cfg.storageGuardBytes;
       // Retention purge state of this environment: FAILING while the last attempts failed (they retry with backoff and never
       // stall the scheduler), so a persistent failure is visible here instead of being retried silently.
       const purgeFailures = Number(this.db.getMeta(PURGE_FAILURES_META) ?? '0') || 0;
       const lastPurge = Number(this.db.getMeta(LAST_PURGE_META) ?? '0') || null;
       const nextPurge = Number(this.db.getMeta(NEXT_PURGE_META) ?? '0') || null;
       const retention = { state: purgeFailures > 0 ? 'FAILING' : lastPurge ? 'OK' : 'PENDING', retentionDays: retentionMsFor(this.environment!) / DAY, consecutiveFailures: purgeFailures, lastPurgeAt: coarse(lastPurge), nextPurgeAt: coarse(nextPurge) };
+      // Storage guard, coarsely: FULL means new assessments, watch starts and injections are refused (503 BUDGET_EXHAUSTED), so a
+      // client or operator can tell why; the share is reported in 10 % steps only (no byte counts), which tells nothing about any
+      // one session's activity.
+      const share = this.storageBytes() / cfg.storageGuardBytes;
+      const storage = { state: share >= 1 ? 'FULL' : share >= STORAGE_HIGH_SHARE ? 'HIGH' : 'OK', usedPercent: Math.min(100, Math.floor(share * 10) * 10) };
       return {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
         policy: { id: 'demo-conservative-v1', version: 1, hash: await currentPolicyHash() }, ai, providers,
         budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: cfg.restRpmCap, restDailyUsed: u.restDailyUsed, restDailyCap: cfg.restDailyCap, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
-        watches: { active: this.activeCount(), max: cfg.maxWatches }, retention,
+        watches: { active: this.activeCount(), max: cfg.maxWatches }, retention, storage,
       };
     });
   }

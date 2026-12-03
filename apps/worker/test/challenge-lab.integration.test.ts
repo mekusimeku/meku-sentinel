@@ -4,13 +4,13 @@
 import { describe, expect, it } from 'vitest';
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import type { WatchEvent } from '@sentinel/contracts';
-import { REPLAY_INJECTIONS_PER_HOUR, type RpcResult, type SentinelCore } from '../src/core';
+import { REPLAY_INJECTIONS_PER_HOUR, REPLAY_STARTS_PER_HOUR, type RpcResult, type SentinelCore } from '../src/core';
 import { HOUR, windowStart } from '../src/counters';
 import type { Db } from '../src/db';
 import { REPLAY_RETENTION_MS, RETENTION_MS } from '../src/retention';
 import type { Principal } from '../src/service';
 
-type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'replayStart' | 'replayInject' | 'getWatch' | 'stopWatch' | 'receiptStatus' | 'startWatch' | 'health'>;
+type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'replayStart' | 'replayInject' | 'getWatch' | 'stopWatch' | 'receiptStatus' | 'startWatch' | 'health' | 'getAssessment'>;
 interface Inst { db: Db; alarm(): Promise<void> }
 
 let seq = 0;
@@ -274,6 +274,94 @@ describe('the Challenge Lab keeps its synthetic data one day; live data keeps se
       expect(((await ok(api.health('live'))) as { retention: { retentionDays: number } }).retention.retentionDays).toBe(7);
     } finally {
       await quiesce(stub);
+    }
+  });
+});
+
+// ---------- stored size of the Challenge Lab (release review SECURITY-MISSED, low) ----------
+const stored = (stub: DurableObjectStub, id: string) => runInDurableObject(stub, (raw) => (raw as unknown as Inst).db.first<{ decision: string; body: string }>('SELECT decision, body FROM assessments WHERE id = ?', id)!);
+const issued = (stub: DurableObjectStub, watchId: string) => runInDurableObject(stub, (raw) => ((raw as unknown as Inst).db.all('SELECT type, data FROM events WHERE watch_id = ? ORDER BY seq', watchId) as Array<{ type: string; data: string }>)
+  .filter((e) => e.type === 'ASSESSMENT_ISSUED').map((e) => JSON.parse(e.data) as { assessmentId: string; decision: string; origin: string }));
+
+describe('Challenge Lab re-checks that change nothing store a compact record (release review SECURITY-MISSED, low)', () => {
+  it('a NO_CHANGE re-check stores a few hundred bytes; starts, injections and changed decisions keep their full body', async () => {
+    const live = fresh('compact-sessions');
+    const { stub, api } = fresh('compact');
+    try {
+      const p = await principal(live.api, '198.18.102.1');
+      const start = await ok(api.replayStart('replay', p, { scenario: 'baseline-pass' }));
+      const w = start.watch.watchId;
+      await recheckOnly(stub, w); // ALLOW -> ALLOW
+      const inj = await ok(api.replayInject('replay', p, w, { change: 'LOWER_RESERVE' })); // ALLOW -> BLOCK (interactive)
+      await recheckOnly(stub, w); // BLOCK -> BLOCK
+      const ids = await issued(stub, w);
+      expect(ids.map((e) => [e.decision, e.origin])).toEqual([['ALLOW', 'THIS_WATCH'], ['ALLOW', 'THIS_WATCH'], ['BLOCK', 'THIS_WATCH'], ['BLOCK', 'THIS_WATCH']]);
+      const [first, same, injected, sameAgain] = await Promise.all(ids.map((e) => stored(stub, e.assessmentId)));
+      for (const full of [first!, injected!]) {
+        expect(full.body.length).toBeGreaterThan(10_000);
+        expect(JSON.parse(full.body)).toHaveProperty('evidence');
+      }
+      expect(ids[0]!.assessmentId).toBe(start.assessment.assessmentId);
+      expect(ids[2]!.assessmentId).toBe(inj.assessment.assessmentId);
+      for (const [row, e] of [[same!, ids[1]!], [sameAgain!, ids[3]!]] as const) {
+        expect(row.body.length).toBeLessThan(400);
+        expect(JSON.parse(row.body)).toMatchObject({ compact: 'NO_CHANGE_RECHECK', assessmentId: e.assessmentId, decision: e.decision });
+        // a compact record has no assessment body: looked up by id it is absent, like a purged one
+        expect(await api.getAssessment('replay', p, e.assessmentId)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      }
+      expect((await ok(api.getAssessment('replay', p, inj.assessment.assessmentId))).assessment.assessmentId).toBe(inj.assessment.assessmentId);
+      // the watch state is unaffected: it reports the current receipt and decision as before
+      expect((await ok(api.getWatch('replay', p, w))).watch).toMatchObject({ currentDecision: 'BLOCK', checks: 4, revision: 4, currentReceiptState: 'CURRENT' });
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
+    }
+  });
+
+  it('live (control): a NO_CHANGE re-check keeps its full assessment, which GET /assessments/:id serves', async () => {
+    const { stub, api } = fresh('compact-live');
+    try {
+      const p = await principal(api, '198.18.103.1');
+      const intent = { chain: 'solana', mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1', requestId: `req_cmp_${Date.now()}` };
+      const w = (await ok(api.startWatch('live', p, { intent, durationSec: 60 }))).watch.watchId;
+      await recheckOnly(stub, w);
+      const ids = await issued(stub, w);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]!.decision).toBe(ids[0]!.decision);
+      const row = await stored(stub, ids[1]!.assessmentId);
+      expect(row.body.length).toBeGreaterThan(10_000);
+      expect((await ok(api.getAssessment('live', p, ids[1]!.assessmentId))).assessment.assessmentId).toBe(ids[1]!.assessmentId);
+    } finally {
+      await quiesce(stub);
+    }
+  });
+});
+
+describe('Challenge Lab starts are limited per client and per network too (release review SECURITY-MISSED, low)', () => {
+  const startKey = (p: Principal, k: 'cli' | 'net') => `rl:replay:${k}:${k === 'cli' ? p.bucket : p.network}`;
+  const seed = (stub: DurableObjectStub, key: string, n: number) => runInDurableObject(stub, (raw) => {
+    (raw as unknown as Inst).db.run('INSERT INTO counters (key, window_start, count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count', key, windowStart(Date.now(), HOUR), n);
+  });
+  it('120 per client and 240 per network an hour, all-or-nothing; another network is not affected', async () => {
+    const live = fresh('starts-sessions');
+    const { stub, api } = fresh('starts');
+    try {
+      expect(REPLAY_STARTS_PER_HOUR).toEqual({ session: 60, client: 120, network: 240 });
+      const a = await principal(live.api, '198.18.104.1');
+      const a2 = await principal(live.api, '198.18.104.1');
+      const b = await principal(live.api, '198.18.104.2');
+      const elsewhere = await principal(live.api, '198.19.104.2');
+      await seed(stub, startKey(a, 'cli'), REPLAY_STARTS_PER_HOUR.client);
+      expect(await api.replayStart('replay', a2, { scenario: 'baseline-pass' })).toMatchObject({ ok: false, error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('client address'), retryAfterSec: 600 } });
+      await seed(stub, startKey(a, 'net'), REPLAY_STARTS_PER_HOUR.network);
+      expect(await api.replayStart('replay', b, { scenario: 'baseline-pass' })).toMatchObject({ ok: false, error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('network') } });
+      const sessionUnits = await runInDurableObject(stub, (raw) => (raw as unknown as Inst).db.all("SELECT key FROM counters WHERE key LIKE 'rl:replay:ses_%'") as unknown[]);
+      expect(sessionUnits).toEqual([]); // refused starts consumed nothing
+      expect(await runInDurableObject(stub, (raw) => (raw as unknown as Inst).db.first<{ n: number }>('SELECT COUNT(*) AS n FROM watches')!.n)).toBe(0);
+      await ok(api.replayStart('replay', elsewhere, { scenario: 'baseline-pass' }));
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
     }
   });
 });

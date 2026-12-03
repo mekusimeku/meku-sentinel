@@ -9,6 +9,13 @@ export const SESSIONS_PER_IP_PER_HOUR = 12;
 /** Per client network: one IPv6 /48 or one IPv4 /24, so no single allocation can take more than 10 % of the global cap. */
 export const SESSIONS_PER_NETWORK_PER_HOUR = 60;
 export const ASSESSMENTS_PER_SESSION_PER_HOUR = 30;
+/**
+ * Interactive live assessments (a watch start counts as one) per hour across all sessions of one client (IPv6 /64 or IPv4
+ * address) and of one network (IPv6 /48 or IPv4 /24): every assessment is stored for the retention period, so one network must
+ * not be able to fill the live Durable Object's storage by rotating sessions (release review SECURITY-MISSED, medium).
+ */
+export const ASSESSMENTS_PER_CLIENT_PER_HOUR = 60;
+export const ASSESSMENTS_PER_NETWORK_PER_HOUR = 120;
 export const GLOBAL_SESSIONS_PER_HOUR = 600;
 /** Session rows (and the keyed bucket hash they hold) are deleted this long after the session expired. */
 export const SESSION_ROW_RETENTION_MS = 24 * HOUR;

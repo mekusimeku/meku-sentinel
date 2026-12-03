@@ -328,7 +328,7 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
         ...(ctx.environment === 'replay' ? ['REPLAY / CONTROLLED TEST: synthetic fixture evidence, separate keys and storage; never live market truth.'] : []),
       ],
     };
-    const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents, evidenceAt: col.evidenceAt }, signAt);
+    const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents, evidenceAt: col.evidenceAt, compactUnchanged: opts.priority === 'background' && opts.replay !== undefined }, signAt);
     if (committed.ok) return assessment;
     // Lost CAS: re-read the head; STALE_EVIDENCE: re-collect (next iteration); KILL_SWITCH: the next iteration
     // re-reads the conditions, so the decision becomes REVIEW (KILL_SWITCH_ACTIVE). Nothing was written in any case.
