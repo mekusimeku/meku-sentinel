@@ -81,12 +81,12 @@ test('REPLAY banner, baseline, injected change, superseded receipt and refusing 
 test('Start stays disabled while this page holds an active Lab watch; expiry or a watch the server reports as ended frees it', async ({ page }) => {
   const problems = await watchPage(page);
   const base = await makeAssessment(w, { decision: 'ALLOW', env: 'replay', revision: 1 });
-  // The first watch expires 2 s after it is issued (server time); the second one is reported as no longer active on inject.
-  const short = watchFor(w, base, { expiresAt: new Date(Date.now() + 2_000).toISOString() });
+  // The first watch expires 2 s after the start request is answered (its expiry is computed then, so page load time does not
+  // count); the second one is reported as no longer active on inject.
   const long = watchFor(w, base, { watchId: 'wch_replay_fixture0000002' });
   let starts = 0;
   const log = await mockApi(page, w, {
-    'POST /api/v1/replay/watches': () => ({ status: 201, body: { watch: starts++ === 0 ? short : long, assessment: base } }),
+    'POST /api/v1/replay/watches': () => ({ status: 201, body: { watch: starts++ === 0 ? watchFor(w, base, { expiresAt: new Date(Date.now() + 2_000).toISOString() }) : long, assessment: base } }),
     [`POST /api/v1/replay/watches/${long.watchId}/inject`]: () => ({ status: 409, body: { error: { code: 'CONFLICT', message: 'watch is not active', requestId: 'req_fixture', retryable: false } } }),
   });
   await page.goto(`${server.url}/#/lab`);
