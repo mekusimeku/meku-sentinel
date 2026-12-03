@@ -456,6 +456,15 @@ describe('runPlanner: tool results', () => {
   });
   // Ops follow-up to HOSTED-4: the evidence gate records a switched-off provider (no key, live disabled, kill switch, access
   // ended) as the call outcome DISABLED, no longer as BUDGET_DENIED. Such a tool never checked anything.
+  it('a provider call refused by an open circuit => tool SKIPPED/BUDGET_DENIED (never OK), no second round', async () => {
+    const open = { provider: 'COINGECKO_REST' as const, route: 'GET /onchain/x', at: new Date(T0).toISOString(), ms: 0, httpStatus: null, outcome: 'CIRCUIT_OPEN' as const };
+    const tools = fakeTools((tool) => okToolResult(tool, 1, [], [open]));
+    const provider = fakeProvider([validPlan(), validPlan({ tool_calls: [{ tool: 'cg_token_info_crosscheck', args: {} }] })]);
+    const out = await runPlanner(provider, tools, await input({ deadlineMs: T0 + 60_000 }));
+    expect(out.trace.toolCalls.map((c) => [c.tool, c.outcome, c.rejectionReason])).toEqual([['pool_price_crosscheck', 'SKIPPED', 'BUDGET_DENIED']]);
+    expect(provider.requests).toHaveLength(1);
+    expect(out.trace.note).toContain(NO_OPTIONAL_CHECK_NOTE);
+  });
   it('a provider call refused as DISABLED => tool SKIPPED/PROVIDER_DISABLED (never OK), DEGRADED, no second round', async () => {
     const off = { provider: 'COINGECKO_REST' as const, route: 'GET /onchain/x', at: new Date(T0).toISOString(), ms: 0, httpStatus: null, outcome: 'DISABLED' as const };
     const tools = fakeTools((tool) => okToolResult(tool, 1, [], [off]));

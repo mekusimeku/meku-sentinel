@@ -342,7 +342,8 @@ export async function runPlanner(provider: ModelProvider | null, tools: AgentToo
         try {
           const raw = await raceTimeout(attempt(() => tools.run(c.tool, c.args)), Math.min(AGENT_LIMITS.toolCallCapMs, left));
           const result = normalizeToolResult(raw, c.tool);
-          const budget = result.calls.some((x) => x.outcome === 'BUDGET_DENIED');
+          // A call refused by an open circuit never ran either; it is treated like a budget refusal, consistent with the thrown path.
+          const budget = result.calls.some((x) => x.outcome === 'BUDGET_DENIED' || x.outcome === 'CIRCUIT_OPEN');
           // A provider call refused because the provider is switched off or its access ended (gate outcome DISABLED) never
           // ran: the tool did not check anything, so it is SKIPPED (not OK) and no further round can do better.
           const disabled = !budget && result.calls.some((x) => x.outcome === 'DISABLED');
