@@ -36,7 +36,9 @@ Which build: a **paid key works on the current deployment**. A **Demo key works 
 7. Tell the agent "Cloudflare secret added". It runs one hosted assessment and reads `/api/v1/health` once, without ever seeing the key:
    `providers.coingeckoRest` should show `state: OK`, `plan: pro` (paid key) or `plan: demo` (Demo key), and `reason: null`.
    If it shows `KEY_REJECTED`, the key was mistyped or revoked: copy it again and replace the secret (same steps, edit the existing
-   secret). Other reasons are explained in docs/RUNBOOK.md, "CoinGecko authentication troubleshooting".
+   secret), then tell the agent. CoinGecko calls pause for up to 10 minutes after a refused key, so `KEY_REJECTED` can stay shown
+   that long; the agent checks once after the pause, not repeatedly. Other reasons are explained in docs/RUNBOOK.md, "CoinGecko
+   authentication troubleshooting".
 
 ## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
 Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:

@@ -203,9 +203,9 @@ additive for clients unless noted.
   passes the effective caps (Demo: `min(restRpmCap, 30)`, `min(restDailyCap, 300)`); all shares apply to them. `POST /api/v1/sessions`
   `limits.coingeckoDailyCallsPerClient` / `PerNetwork` follow the effective daily cap.
 - `StreamDeps.plan?: () => CgPlan`: under `demo` the stream never connects and the paid key header is never sent.
-  `StreamDeps.keyConfirmed?: () => boolean` (default true; round-2 fix): while false the stream opens no connection. The SentinelCore
-  passes `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)`: a fixed plan is confirmed by configuration; under `auto` only a CoinGecko REST
-  success in this Durable Object instance confirms it, so after a restart a Demo key is never sent to the stream as the paid key.
+  `StreamDeps.keyConfirmed?: () => boolean` (default true; round-2 fix, widened in round 3 below): while false the stream opens no
+  connection. The SentinelCore passes `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)`: only a CoinGecko REST success in this Durable
+  Object instance confirms it, so after a restart a Demo key is never sent to the stream as the paid key.
   `StreamReason` gains `PLAN_NOT_SUPPORTED` (health `providers.coingeckoWs.reason`, `GET /api/v1/stream/status` `reason`), checked
   after `ACCESS_ENDED` and before `WS_DISABLED`.
 - `GET /api/v1/health` `providers.coingeckoRest` gains `plan` (`'pro'|'demo'|null`), `planSource` (`'config'|'detected'|'default'|null`)
@@ -214,3 +214,10 @@ additive for clients unless noted.
   effective caps. The web guard (`apps/web/src/guards.ts`) accepts the new optional fields; the Developers screen shows the plan.
 - Test seam: the fake providers (`apps/worker/test/fake-providers.mjs`) serve both CoinGecko hosts, enforce the key header per host
   (`keyPlan` in `/scenario`), and `/calls` returns `{ calls, auth }` (which header reached which host; never the key).
+- Round 3 (2026-12-03, behaviour only; no field, route or enum added): `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)` is the same for
+  every `COINGECKO_API_PLAN` (a pinned plan is no longer confirmed by configuration) and is false while the last key refusal
+  (`KEY_REJECTED` / `WRONG_KEY_TYPE`, meta `coingecko_auth_failure`) is as new as or newer than the last CoinGecko REST success.
+  While it is false `StreamSupervisor.sync()` also closes an open socket and reports `DISCONNECTED`. New `StreamSupervisor.suspend(reason)`
+  (close and report `DISCONNECTED`); the SentinelCore calls it as soon as evidence collection reports a key refusal. A socket the
+  supervisor has let go no longer turns its own late `close`/`error` event into `DEGRADED` with a reconnect. Health: while REST shows
+  `KEY_REJECTED` or `WRONG_KEY_TYPE`, `providers.coingeckoWs` reads `DISCONNECTED` with `reason: null` (watches active).

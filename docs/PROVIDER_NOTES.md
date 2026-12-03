@@ -14,7 +14,7 @@ https://docs.coingecko.com/demo/reference/endpoint-overview.md, https://docs.coi
   parameter; SENTINEL never puts a key in a URL.
 - A key used against the other plan's root is refused with a numeric code in the JSON body (`{"status":{"error_code":...}}`):
   10011 = Demo key at the paid root (use `api.coingecko.com`); 10010 = paid key at the Demo root (use `pro-api.coingecko.com`).
-  10002 = key missing or not accepted. 10005 = the endpoint is not included in the plan.
+  10002 = API key missing (CoinGecko's wording; SENTINEL reports it as a refused key). 10005 = the endpoint is not included in the plan.
 - Demo limits: 100 calls per minute and 10,000 call credits per month. The WebSocket API needs a paid plan (Basic and above); Demo has none.
 - Every onchain endpoint SENTINEL uses is in the Demo plan (lead-verified 2026-12-03 against
   https://docs.coingecko.com/demo/reference/endpoint-overview.md): `/onchain/networks/{network}/tokens/{address}` (`include=top_pools`),
@@ -34,10 +34,12 @@ How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgpl
 - Each key header is bound to its host: `x-cg-pro-api-key` only to `pro-api.coingecko.com`, `x-cg-demo-api-key` only to
   `api.coingecko.com`, never both on one request, never a key query parameter (packages/evidence/src/http.ts refuses it before any fetch).
 - Under Demo the REST caps are clamped to 30 per minute and 300 per day (300 x 31 days stays under the 10,000 monthly credits), and the
-  WebSocket stays off (`PLAN_NOT_SUPPORTED`). Under `auto` the WebSocket also waits, after every Durable Object start, until CoinGecko
-  REST has accepted the key in that instance (a paid key never stores a detection, and a stored one may predate a key change), so a
-  Demo key is never sent to `stream.coingecko.com` as `x-cg-pro-api-key`. Watch rechecks run before the stream is reconciled, so a paid
-  key gets its stream in the same scheduler pass as its first recheck (at most 30 s after a start with active watches).
+  WebSocket stays off (`PLAN_NOT_SUPPORTED`). With any `COINGECKO_API_PLAN` the WebSocket also waits, after every Durable Object
+  start, until CoinGecko REST has accepted the key in that instance (a paid key never stores a detection, a stored one may predate a
+  key change, and a pinned plan may not match the key), and it closes and stays closed while REST reports the key refused
+  (`KEY_REJECTED` / `WRONG_KEY_TYPE`), so a Demo or refused key is never sent to `stream.coingecko.com` as `x-cg-pro-api-key`. Watch
+  rechecks run before the stream is reconciled, so a paid key gets its stream in the same scheduler pass as its first recheck (at most
+  30 s after a start with active watches).
 - Not yet observed LIVE with a Demo key (no key is installed on the hosted Worker); verified offline against fakes that answer with the
   documented codes (packages/evidence/test/cgplan.test.ts, tests/unit/cg-plan.test.ts, apps/worker/test/coingecko-plan.integration.test.ts).
 
