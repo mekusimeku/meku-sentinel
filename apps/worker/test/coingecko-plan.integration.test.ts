@@ -16,7 +16,9 @@ const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const PRO = 'pro-api.coingecko.com';
 const DEMO = 'api.coingecko.com';
 type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'assess' | 'health' | 'streamStatus' | 'demoMints'>;
-interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan }
+interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan; providerGate(p: 'COINGECKO_WS'): string | null }
+// The WebSocket's provider gate with the operator switch on (test bindings switch the stream off): null = the stream may run.
+const wsGate = (stub: DurableObjectStub) => runInDurableObject(stub, (raw) => { const i = raw as unknown as Inst; i.cfg.wsEnabled = true; return i.providerGate('COINGECKO_WS'); });
 interface RestHealth { state: string; plan: string | null; planSource: string | null; reason: string | null }
 interface HealthBody { providers: { coingeckoRest: RestHealth; coingeckoWs: { state: string; reason: string | null } }; budget: { restMinuteCap: number; restDailyCap: number } }
 
@@ -48,7 +50,7 @@ afterAll(async () => { await scenario({ scenario: 'healthy', reserve1: '1646298.
 
 describe('CoinGecko plan in the Durable Object', () => {
   it('paid key, plan auto: pro-api with x-cg-pro-api-key only; health plan pro (default), reason null, configured caps', async () => {
-    const { api } = fresh('paid');
+    const { stub, api } = fresh('paid');
     const { p, limits } = await principal(api, '198.18.140.1');
     const a = await assess(api, p);
     expect(a.providerCalls.filter((c) => c.provider === 'COINGECKO_REST').every((c) => c.route.endsWith(`[${PRO}]`) && c.outcome === 'OK')).toBe(true);
@@ -60,11 +62,13 @@ describe('CoinGecko plan in the Durable Object', () => {
     expect(h.budget).toMatchObject({ restMinuteCap: 60, restDailyCap: 5000 });
     expect(h.providers.coingeckoWs.reason).toBe('WS_DISABLED'); // test bindings switch the stream off; a paid plan is not the reason
     expect(limits.coingeckoDailyCallsPerClient).toBe(1000);
+    expect(await wsGate(stub)).toBeNull(); // a paid plan may stream once the operator switch is on
+    expect((await health(api)).providers.coingeckoWs.reason).toBeNull();
   });
 
   it('Demo key, plan auto: one 401 (10011) at pro-api, switch persisted, Demo root only after that; Demo caps and no WebSocket', async () => {
     await scenario({ scenario: 'healthy', keyPlan: 'demo' });
-    const { api } = fresh('demo');
+    const { stub, api } = fresh('demo');
     const { p } = await principal(api, '198.18.140.2');
     const a1 = await assess(api, p);
     const cg1 = a1.providerCalls.filter((c) => c.provider === 'COINGECKO_REST');
@@ -82,6 +86,9 @@ describe('CoinGecko plan in the Durable Object', () => {
     expect(h.providers.coingeckoWs).toMatchObject({ state: 'DISABLED', reason: 'PLAN_NOT_SUPPORTED' });
     const s = await ok(api.streamStatus('live'));
     expect(s).toMatchObject({ state: 'DISABLED', reason: 'PLAN_NOT_SUPPORTED' });
+    // even with the operator switch on, the Demo plan keeps the stream (and its message budget) closed
+    expect(await wsGate(stub)).toBe('DISABLED');
+    expect((await health(api)).providers.coingeckoWs).toMatchObject({ state: 'DISABLED', reason: 'PLAN_NOT_SUPPORTED' });
 
     // the next assessment (and the demo catalog) go straight to the Demo root: no 401 first
     await scenario({ scenario: 'healthy', keyPlan: 'demo' });

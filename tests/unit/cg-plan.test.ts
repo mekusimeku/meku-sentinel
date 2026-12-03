@@ -40,6 +40,12 @@ describe('CoinGeckoPlan (effective plan and source)', () => {
     fixed.detected('demo');
     expect(fixed.current()).toEqual({ plan: 'pro', source: 'config' });
     expect(new CoinGeckoPlan(db, 'demo', () => NOW_MS).current()).toEqual({ plan: 'demo', source: 'config' });
+    // a fixed plan stores nothing either, so switching COINGECKO_API_PLAN back to auto starts from a real detection only
+    const db2 = memoryDb();
+    new CoinGeckoPlan(db2, 'pro', () => NOW_MS).detected('demo');
+    new CoinGeckoPlan(db2, 'demo', () => NOW_MS).detected('pro');
+    expect(db2.getMeta(CG_PLAN_META)).toBeNull();
+    expect(new CoinGeckoPlan(db2, 'auto', () => NOW_MS).current()).toEqual({ plan: 'pro', source: 'default' });
   });
 
   it('COINGECKO_API_PLAN: auto (default) | pro | demo; anything else is auto', () => {
