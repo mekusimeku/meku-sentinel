@@ -72,8 +72,8 @@ and aborts on timeout. The request is built per model family (`buildWorkersAiInp
 | legacy JSON mode | `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/mistralai/mistral-small-3.1-24b-instruct`, unknown models | `{ type: 'json_schema', json_schema: <JSON Schema> }` | none |
 | chat-completions style | `@cf/openai/gpt-oss-20b` (default), `@cf/openai/gpt-oss-120b`, `@cf/qwen/qwen3.8-27b` | `{ type: 'json_schema', json_schema: { name: 'sentinel_output', schema, strict: true } }` | gpt-oss: `reasoning_effort: 'low'`, a max_tokens allowance for hidden reasoning (+350 for 20b, +600 for 120b); qwen3.8: `chat_template_kwargs.enable_thinking: false` |
 
-All requests: `messages: [{role:'system'}, {role:'user'}]`, `temperature: 0`, `max_tokens` (PLAN 450, EXPLAIN 450,
-plus the reasoning allowance: 800 in total for the default gpt-oss-20b). The family split comes from `@cloudflare/workers-types` 5.20261201.1 (legacy
+All requests: `messages: [{role:'system'}, {role:'user'}]`, `temperature: 0`, `max_tokens` (PLAN 320, EXPLAIN 450,
+plus the reasoning allowance: 670 and 800 in total for the default gpt-oss-20b). The family split comes from `@cloudflare/workers-types` 5.20261201.1 (legacy
 models type `json_schema` as the raw schema; chat-style models type it as `{ name, schema, strict }`) and the
 Workers AI JSON Mode docs; both were exercised live (below).
 
@@ -210,6 +210,30 @@ has changed twice. One rule says to attribute the decision only to reasons of ma
 on 2026-12-02. Rule 3 now states the one-to-six citation limit, and the EXPLAIN user JSON lists at most 6 evidence ids per reason or
 metric. The hosted rows at the release commit are the evidence for the current prompts.
 
+### PLAN output length and EXPLAIN wording (hosted, 2026-12-03, CoinGecko key installed)
+The first hosted assessment with the CoinGecko key (JUP, 06:24:52 UTC) offered PLAN the full tool catalog for the first time. PLAN
+timed out at 8,939 ms, and EXPLAIN finished in 3,236 ms but lost 2 of 6 sentences to the "negates the decision" guard.
+- **Reproduction:** the PLAN request was rebuilt from that assessment's evidence (two of its three eligible pools) and sent through
+  the REST `ai/run` endpoint. 3 of 3 runs took 4.6-7.2 s with 410-648 completion tokens. The model ignored the schema's
+  `maxItems` and wrote 6 to 12+ long questions, many with digits, which the prose guard would reject anyway. Output length was the
+  latency driver, and at 4 s or more the hedge doubled the request count of most PLAN calls.
+- **Fix:**
+  - PLAN rule 7 asks for at most 2 questions and 2 uncertainties of at most 15 words each, and at most 6 claim ids
+    (`AGENT_LIMITS.planAsk*`, below the trace caps that still bound what is kept).
+  - `planMaxTokens` is 320, 670 in total with the reasoning allowance.
+  - Provider decimals with more than 40 fraction digits are shown to the model cut to 18 digits instead of `null`. The
+    63-digit primary price had been shown as null, and the model asked for a price the evidence already had. This changes
+    prompt display only.
+- **Result:** the same request, 4 of 4 runs, took 2.2-3.5 s with 202-449 completion tokens (42-49 Neurons). Every answer kept to rule 7.
+- **EXPLAIN:** rule 2 now says the server already states the decision, so sentences should describe the evidence without naming
+  it. It also lists the words the guard treats as decisions (allowed, permitted, ...), as confidence wording (reliable,
+  confidence) and as number words (two, a few, several). The guard itself is unchanged.
+  - With the intermediate wording (3 of 3 runs, 2.2-2.8 s), every run's first sentence stated the main reason ("The mint account
+    could not be read ...").
+  - With the final wording (3 runs), every run stated the mint account error as the cause. Number-word sentences are still
+    rejected, as intended.
+  - One of those REST calls took 41.7 s for a 218-token answer: queueing on the provider side, which the 4 s hedge exists for.
+
 ## Time budget (`AGENT_LIMITS`)
 
 One absolute deadline (`AgentInput.deadlineMs` / `explain`'s `deadlineMs`, Clock ms) is shared by PLAN, tools and
@@ -245,7 +269,7 @@ deadline rather than their caps.
 - **Neurons** (gpt-oss-20b, fitted ~0.0182 per input token and ~0.0272 per output token from the measurements
   above). Prompt bounds: PLAN user JSON <= 12,000 characters (+ 2,150 system prompt + ~720 schema = ~14,900),
   EXPLAIN user JSON <= 10,000 characters (+ ~1,400 system prompt + up to ~3,100 schema); output <= 800 tokens
-  (450 + 350 reasoning allowance).
+  (EXPLAIN 450 + 350 reasoning allowance; PLAN 320 + 350 since 2026-12-03, so the worst case below is EXPLAIN's).
   - Measured typical: 22-39 Neurons per request -> ~1,100-2,000 Neurons/day at the cap of 50.
   - Worst case at the measured ~3.6 characters per token (~4,100 input tokens, schema counted, 800 output tokens): ~97 Neurons
     per request -> ~4,850 Neurons/day at the cap of 50.
