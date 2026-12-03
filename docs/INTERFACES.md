@@ -163,4 +163,8 @@ Behaviour changes (stricter or more accurate only):
   Stricter or more accurate only; no decision changes and no policy hash change.
 - Test harness: a matrix run stamp counts untracked, non-ignored files as `dirty` (tests/matrix/run-stamp.ts); policy and
   numeric matrix rows record `pass` only after every assertion of the case ran.
+- Round 3 (same day): `@sentinel/agent` `checkProse` also refuses character and accusation synonyms as allegation wording
+  (evil, sinister, suspicious, untrustworthy, corrupt, bad faith, abuse, seize, fleece, malware, backdoor, fake, liar, hack,
+  rigged, con man, rip off, trick, sketchy, dodgy, fishy, shifty and their listed forms; docs/AI_PROVIDER.md rule 6).
+  Stricter only: a refused model sentence is dropped, decisions never depend on model prose.
 

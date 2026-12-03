@@ -98,8 +98,9 @@ const ADVICE = new RegExp(
  * Each entry is anchored at the start of a word and, for a stem (`\w*`), covers every word that starts with it
  * ("malicious", "maliciousness", "scammed", "rugpulls", "confiscations"). Stems are chosen so that ordinary words pass:
  * "drain" and "steal" are whole words only ("drainage", "stealth" pass), "crimin" takes the criminal forms only
- * ("criminology" passes), "scam" excludes "scamp", "rob" excludes "robust". "scam" and "rug" are also refused with the
- * advice vocabulary above.
+ * ("criminology" passes), "scam" excludes "scamp", "rob" excludes "robust", "trick" excludes "trickle" and "tricky",
+ * "hack" excludes "hackathon", "evil" and "abus" match no ordinary word. "scam" and "rug" are also refused with the
+ * advice vocabulary above, which also refuses "trustworthy" ("untrustworthy" is refused here).
  */
 const ALLEGATION = new RegExp(
   '\\b(?:' +
@@ -113,6 +114,11 @@ const ALLEGATION = new RegExp(
       'honey[- ]?pot\\w*', 'exploit\\w*', 'rug[- ]?pull\\w*', 'rugged', 'pump[- ]and[- ]dump\\w*', 'ponzi\\w*', 'pyramid schemes?',
       'crimin(?:al|als|ally|ality)', 'crimes?', 'crook\\w*', 'illegal\\w*', 'illicit\\w*', 'unlawful\\w*', 'predator\\w*',
       'decei\\w*', 'decept\\w*', 'dishonest\\w*', 'cheat\\w*', 'manipulat\\w*', 'shady', 'traps?', 'hackers?', 'bad actors?',
+      // Round 3: character and accusation synonyms.
+      'evil\\w*', 'sinister\\w*', 'suspicio\\w*', 'untrustworth\\w*', 'corrupt\\w*', 'bad[- ]faith', 'abus\\w*', 'seiz\\w*',
+      'fleec\\w*', 'malware\\w*', 'back[- ]?doors?', 'backdoored', 'fake', 'fakes', 'faked', 'faking', 'fakery', 'liars?',
+      'hack', 'hacks', 'hacked', 'hacking', 'rigged', 'rigging', 'con[- ]?(?:wo)?m[ae]n', 'rip(?:s|ped|ping)?[- ]?offs?',
+      'trick', 'tricks', 'tricked', 'tricking', 'trickery', 'trickster\\w*', 'sketchy', 'dodgy', 'fishy', 'shifty',
     ].join('|') +
     ')\\b',
   'i',

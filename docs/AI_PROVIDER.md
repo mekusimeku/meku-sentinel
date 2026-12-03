@@ -59,13 +59,22 @@ dropped and recorded in `rejected`, and the server sentences always remain.
    - stems: malic\*, malevolen\*, nefarious\*, fraud\*, defraud\*, scam\* (not scamp), swindl\*, grift\*, theft\*,
      thief\* / thiev\*, robber\*, loot\*, plunder\*, siphon\*, embezzl\*, extort\*, launder\*, confiscat\*,
      honeypot\* (also "honey pot", "honey-pot"), exploit\*, rugpull\* (also "rug pull", "rug-pull"), pump and dump\*,
-     ponzi\*, crook\*, illegal\*, illicit\*, unlawful\*, predator\*, decei\*, decept\*, dishonest\*, cheat\*, manipulat\*;
+     ponzi\*, crook\*, illegal\*, illicit\*, unlawful\*, predator\*, decei\*, decept\*, dishonest\*, cheat\*, manipulat\*,
+     evil\*, sinister\*, suspicio\*, untrustworth\*, corrupt\*, abus\*, seiz\*, fleec\*, malware\*, trickster\*;
    - whole words only: steal, steals, stealer(s), stealing, stole, stolen, rob, robs, robbed, robbing, drain, drains,
      drained, draining, drainer(s), criminal, criminals, criminally, criminality, crime(s), rugged, pyramid scheme(s),
-     con artist(s), shady, trap(s), hacker(s), bad actor(s).
+     con artist(s), shady, trap(s), hacker(s), bad actor(s), bad faith (also "bad-faith"), backdoor(s) (also "back door"),
+     backdoored, fake, fakes, faked, faking, fakery, liar(s), hack, hacks, hacked, hacking, rigged, rigging, con man / con
+     men / con woman / con women (also "conman", "con-man"), rip off(s) (also "rip-off", "ripoff", "rips off", "ripped
+     off", "ripping off"), trick, tricks, tricked, tricking, trickery, sketchy, dodgy, fishy, shifty.
 
-   So "drainage", "stealth", "robust" (refused by rule 4 anyway), "criminology", "scampi", "trapezoid" and "exploration"
-   are not allegation wording (scam and rug are also refused by rule 4). Close variants are pinned by unit tests
+   Final review round 3 (2026-12-03) added the stems evil\* to trickster\* and the whole words from bad faith to shifty.
+   Some neutral sentences are refused too (for example "corrupted metadata", "liquidity could drain away"); that only drops
+   a model sentence, which is stricter.
+
+   So "drainage", "stealth", "robust" (refused by rule 4 anyway), "criminology", "scampi", "trapezoid", "exploration",
+   "trickle", "tricky", "hackathon", "backdrop" and "seismic" are not allegation wording ("trustworthy" is refused by
+   rule 4, "untrustworthy" here; scam and rug are also refused by rule 4). Close variants are pinned by unit tests
    (`packages/agent/test/text.test.ts`, "allegation wording is refused"). The EXPLAIN prompt says the same (rule 6:
    describe a capability only as a power an authority, delegate or program holds; a provider listing is not vetting
    of the issuer), and the EXPLAIN input lists the capabilities that triggered the decision as server labels
