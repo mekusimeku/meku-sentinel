@@ -105,8 +105,9 @@ on that basis.
 `GET /api/v1/health` → `buildSha` equals the deployed commit; no provider reads `DOWN` (an open circuit); `coingeckoRest` is `OK`.
 `solanaRpc` may read `DEGRADED`, and `status` `degraded`, right after a deploy or rollback: provider health is kept in Durable
 Object storage and stays `DEGRADED` while the most recent Solana RPC call failed, for example a fallback's 429/403 during failover
-(HEALTH-561271e). That is not a failed deploy and no reason to roll back; it clears on the next successful RPC call (run one
-assessment, e.g. `scripts/hosted-check.mjs`). `GET /api/v1/ready` → 200 (503 means the kill switch is on
+(HEALTH-561271e). That is not a failed deploy and no reason to roll back. It clears when an assessment's last Solana RPC call succeeds; a JUP
+assessment can leave it DEGRADED again (a top-accounts timeout or -32603 followed by fallback 429/403), so judge the deploy by
+`buildSha`, the absence of `DOWN`, and `coingeckoRest` `OK`. `GET /api/v1/ready` → 200 (503 means the kill switch is on
 or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason); `GET /.well-known/sentinel-keys.json`. Then run the hosted
 checks and record their results in docs/EVIDENCE_LEDGER.md:
 - `node scripts/hosted-check.mjs` (API battery: health, sessions, an assessment, idempotency, owner scoping, receipt status and

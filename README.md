@@ -22,8 +22,10 @@ configured policy at this instant"*. It is not financial advice, not a guarantee
 > **Current hosted state (read this first).** The hosted Worker runs release `561271e` with the CoinGecko API key installed
 > (paid plan): live CoinGecko onchain market data, WebSocket price triggers during watches, holder data, AI PLAN with read-only
 > tools, and AI EXPLAIN. Solana reads go to the founder's keyed Helius mainnet endpoint first, with public endpoints as ordered
-> fallbacks; health read `ok` right after deploy and during the release battery (ledger DEPLOY-561271e, OVERLAP-561271e), and
-> `degraded` after it (solanaRpc DEGRADED because the last Solana RPC call had failed; no circuit open; HEALTH-561271e). When evidence is missing, stale or conflicting,
+> fallbacks; health read `ok` right after deploy and during the release battery (ledger DEPLOY-561271e, OVERLAP-561271e), `degraded`
+> at 12:09:49Z (solanaRpc DEGRADED because the last Solana RPC call had failed; no circuit open; HEALTH-561271e), and `ok` again at
+> 12:25Z after the next assessment (solanaRpc OK, coingeckoRest OK; QUICKSTART-e5c2b02). It can flip between the two (see the
+> Deployed commit row below). When evidence is missing, stale or conflicting,
 > SENTINEL fails closed (`REVIEW`, with reasons) and never guesses. Workers AI runs under a small daily cap with per-client shares;
 > when a share is used up, the decision still comes from the policy and only server sentences are shown. `GET /api/v1/health` shows
 > each provider's state. The canonical URL and receipt issuer is `https://meku-sentinel.mekusi-team.workers.dev`. A forward from

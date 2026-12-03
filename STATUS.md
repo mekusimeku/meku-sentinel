@@ -1,6 +1,6 @@
 # STATUS: MEKU SENTINEL (kept current; used to resume work)
 
-Updated 2026-12-03 ~12:40 UTC by the lead. Release: code commit `561271e` (561271eba4c13e963c7864096e134fe441797fce), deployed
+Updated 2026-12-03 ~12:35 UTC by the lead. Release: code commit `561271e` (561271eba4c13e963c7864096e134fe441797fce), deployed
 and verified. `main` = `integration`. Commits after `561271e` change only docs (ledger, evidence files, release docs) and
 `scripts/live-market-sample.mjs` (new `--parallel` option, evidence tooling); apps/ and packages/ at `main` HEAD equal `561271e`.
 The release tag `v1.0.0` exists locally at `561271e`; the build session's git proxy refuses tag pushes (HTTP 403, TAG-561271e),
@@ -13,7 +13,8 @@ tests/unit/rpc-heavy-circuit.test.ts.
 
 ## Hosted
 - Deployed `561271e` at https://meku-sentinel.mekusi-team.workers.dev (`/api/v1/health` `buildSha` 561271e; status `ok` right after deploy and during the battery,
-  DEPLOY-561271e and OVERLAP-561271e; `degraded` with solanaRpc DEGRADED and no circuit open at 12:09:49Z, HEALTH-561271e), through
+  DEPLOY-561271e and OVERLAP-561271e; `degraded` with solanaRpc DEGRADED and no circuit open at 12:09:49Z, HEALTH-561271e; `ok` again, solanaRpc OK,
+  at 12:25Z after the README quickstart (JUP ALLOW 7/7, CLI exit 0, clone clean), QUICKSTART-e5c2b02), through
   the hash-verified relay (DEPLOY-561271e: manifest 1d6e6cb1…bbda, bundle e4266c1e…510f, secrets kept). Policy
   `demo-conservative-v1`, hash `3fb6309a…ebf3`. The workers.dev URL is the canonical URL and the receipt issuer.
 - Custom domain https://sentinel.meku.farm: a forward the founder configured at meku.farm's DNS provider. Not verified: the

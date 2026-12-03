@@ -2,8 +2,8 @@
 
 Status 2026-12-03: release `561271e` is deployed (DEPLOY-561271e). Done: B (CoinGecko Worker secret), B2 (Helius RPC secret),
 C steps 1-4 (the private repository with the full history on `main` and `integration`). Open:
-1. Confirm the two publication decisions (C, step 5); if the trailers are kept, create the release tag `v1.0.0` at `561271e`
-   (C, step 5); then make the repository public (C, step 6).
+1. Confirm the two publication decisions (C, step 5), then create the release tag `v1.0.0` at `561271e` on GitHub (C, step 5; after
+   a history rewrite, at the rewritten and redeployed release commit instead), then make the repository public (C, step 6).
 2. Enable GitHub Actions (E).
 3. Check the `sentinel.meku.farm` forward (F).
 4. Record the video (D, docs/VIDEO_SCRIPT.md).
@@ -81,12 +81,12 @@ almost no chain evidence.
    the `mekusimeku` organization with access to `meku-sentinel` (Only select repositories → `meku-sentinel`) → **Save**.
 4. Tell the agent "repo ready" → it requests access through the approval interface (you approve a card) and pushes the dated history.
    The repository becomes public only after the release review passes (it passed: PREPUB-364e976; the history to be published was
-   scanned again at `main` HEAD with 0 findings: SCAN-PUBLISH); MIT applies to the original SENTINEL code only (NOTICE.md).
+   scanned again with 0 findings: SCAN-PUBLISH; the agent re-runs it if commits land before you publish); MIT applies to the original SENTINEL code only (NOTICE.md).
 5. Before making it public, decide on two things the final review raised (docs/INDEPENDENT_REVIEW.md, round 6, SECURITY-7), in
    this order, and only then create the tag (removing the trailers changes every SHA, so a tag made first would keep the old
    commits reachable):
-   - Every non-merge commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers (12 merge commits with
-     default messages do not). The session link is
+   - Every non-merge commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers (12 of the 22 merge
+     commits do not). The session link is
      access-controlled and grants nothing, but it is an internal identifier. Keeping it is the default; removing it means rewriting
      history before the repository is made public (every SHA changes, including the deployed one, so the hosted app is redeployed
      and the ledger re-pinned).
@@ -97,7 +97,8 @@ almost no chain evidence.
      new release** once a release exists) → **Choose a tag** → type `v1.0.0` → **Create new tag** → **Target**:
      **Recent commits** → `561271e` ("evidence, worker: getTokenLargestAccounts failures never count toward the shared RPC
      circuit") → title `v1.0.0` → **Publish release**. Then open https://github.com/mekusimeku/meku-sentinel/tree/v1.0.0 and check
-     that the commit shown is `561271e`.
+     that the commit shown is `561271e`. If the trailers were removed, `561271e` no longer exists after the
+     rewrite: use the rewritten and redeployed release commit (its new SHA from the re-pinned ledger) in both places instead.
 6. Make it public: the repository → **Settings** → **General** → **Danger Zone** → **Change visibility** → **Make public** → confirm.
    Then tell the agent "repo public".
 
