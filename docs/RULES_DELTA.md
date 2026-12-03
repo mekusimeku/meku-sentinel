@@ -11,7 +11,7 @@ winner announcement by December 22, 2026.
 | Track lens: acts reliably on its own; answers grounded in data | Durable Object monitor (alarms + CoinGecko WebSocket), receipts expire/revoke automatically; model output cannot contain numbers |
 | Built during the hackathon; existing project only with a new separate feature built from 1 Dec, described in README | New standalone repo, first commit 2026-12-02; no prior MEKU code imported |
 | One project, one track | AI Agents track only (founder submits) |
-| CoinGecko API data must be core | Token/pools/trades/OHLCV/info REST + OnchainSimpleTokenPrice WebSocket drive every decision |
+| CoinGecko API data must be core | Token/pools/trades/OHLCV/info REST + OnchainSimpleTokenPrice WebSocket drive every decision; without the key (hosted today) market evidence is missing and no decision can be ALLOW (README status box) |
 | Must use Solana (onchain data qualifies) | Mainnet getGenesisHash/getAccountInfo/getTokenSupply/getTokenLargestAccounts; Token-2022 extension decoding |
 | Never commit API keys; leaked keys or fabricated results disqualify | Server-only secret; secret scans of source/history/bundle/deployed assets; evidence ledger labels every result |
 | Submit: live app link, public GitHub repo, <=3 min demo video, README with setup + .env.example, "How Coingecko API is used", "How Solana is used", 2–4 screenshots/GIFs, new-work description | Tracked in docs/SUBMISSION.md |
@@ -30,4 +30,5 @@ winner announcement by December 22, 2026.
 On-chain data must be attributed next to where it is shown, e.g. "On-chain data provided by GeckoTerminal" or "Powered by CoinGecko API",
 linked to https://www.geckoterminal.com or https://www.coingecko.com/en/api (optional `?utm_source=<project>&utm_medium=referral`).
 No claims of partnership, collaboration or endorsement. SENTINEL uses text attribution (no logo files) in API responses
-(`evidence.attribution`), beside every market number in the UI, in the README and in the demo video.
+(`evidence.attribution`), with the market evidence in each UI result (section "Evidence", with GeckoTerminal pool links) and in the
+page footer, in the README and in the demo video.

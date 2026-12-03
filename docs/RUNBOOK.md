@@ -20,9 +20,16 @@ both matrix projects (`pnpm test:matrix`, `pnpm test:all`, `npx vitest run`) fir
 `pnpm test:matrix` (or `pnpm test:all`), never `matrix-total.mjs` alone on reports from another run.
 
 ## Deploy
-Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean commit (`manifest.dirty === false`).
+Two paths. Both deploy exactly `dist/worker.js` as built by `pnpm build` from a clean commit (`manifest.dirty === false`), with the
+same bindings: the embedded web UI, the `SENTINEL_CORE` Durable Object with SQLite migration `v1`, Workers AI (`AI`), the KV
+namespace of the deploy relay, and the plain-text vars including `BUILD_SHA` and `SENTINEL_LIVE_ENABLED=true`.
 
-1. **Wrangler** (any machine with a Cloudflare API token): `cd apps/worker && npx wrangler deploy --var BUILD_SHA:$(git rev-parse HEAD) --var SENTINEL_LIVE_ENABLED:true`.
+1. **Wrangler** (any machine with a Cloudflare API token in `CLOUDFLARE_API_TOKEN`, or after `wrangler login`):
+   `pnpm build && node scripts/deploy/wrangler-deploy.mjs`. The script refuses (and deploys nothing) unless the build is from a
+   clean tree at the current HEAD and `dist/worker.js` matches the manifest's bundle hash. It then runs `wrangler deploy` with the
+   generated `dist/wrangler.jsonc`, which points at `dist/worker.js` with `no_bundle` (Wrangler uploads it unchanged) and declares
+   the bindings above. `--dry-run` shows the bindings without deploying. Do **not** run `wrangler deploy` in `apps/worker`: that
+   config is for local development and tests; it bundles the sources with a placeholder UI and no Workers AI binding.
 2. **Hash-verified chunk upload** (used from the build session, which has no Cloudflare token but has the owner-authorized Cloudflare
    MCP connection): every 20,000-character chunk of `dist/worker.js` is written to the KV namespace `meku-sentinel-deploy-staging` only
    after its SHA-256 matches the manifest. The authenticated call first writes the record `expected = { hashes, until, token }` (the
@@ -30,9 +37,12 @@ Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean co
    machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
    refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
    the record at most every 30 s per isolate and never rewrites a stored chunk (scripts/deploy/README.md). The relay of the Worker
-   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
-   manifest's bindings (`SENTINEL_CORE` Durable Object with SQLite migration `v1`, `AI`, plain-text vars incl. `BUILD_SHA`).
-   The workers.dev route is then enabled for `meku-sentinel` only. No other Worker, route, zone or DNS record is touched.
+   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies
+   `bundleSha256`, and uploads the module with the manifest's bindings. The workers.dev route is then enabled for `meku-sentinel`
+   only. No other Worker, route, zone or DNS record is touched.
+
+Either path keeps secrets (path 2 sends `keep_bindings: ["secret_text"]`; Wrangler does not touch secrets) but **resets every
+plain-text var to the build's values**, including `SENTINEL_LIVE_ENABLED=true`. See "Kill switch / disable".
 
 Secrets (set by the owner; never by the build agent, never in git):
 | Secret | Required | Notes |
@@ -63,8 +73,12 @@ Secrets (set by the owner; never by the build agent, never in git):
 
 ## Verify after deploy
 `GET /api/v1/health` → `buildSha` equals the deployed commit; providers OK; `GET /api/v1/ready` → 200 (503 means the kill switch is on
-or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason); `GET /.well-known/sentinel-keys.json`; run the Developers
-screen self-check; record results in docs/EVIDENCE_LEDGER.md.
+or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason); `GET /.well-known/sentinel-keys.json`. Then run the hosted
+checks and record their results in docs/EVIDENCE_LEDGER.md:
+- `node scripts/hosted-check.mjs` (API battery: health, sessions, an assessment, idempotency, owner scoping, receipt status and
+  expiry, the CLI verifier, the Challenge Lab, SSE and an autonomous watch through to its revocation);
+- `node scripts/mcp-client-transcript.mjs` (the official MCP client, both protocol eras);
+- `node scripts/hosted-ui-check.mjs` (Chromium: every screen at desktop and phone width, in-browser verification, the Lab).
 
 ## Abuse limits (hosted guest demo)
 - Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
@@ -120,6 +134,9 @@ Cloudflare dashboard (Workers → meku-sentinel → Logs) for the storage error,
 
 ## Kill switch / disable
 - Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.
+  **The next deploy undoes it**: both deploy paths write the build's vars, and the build sets `SENTINEL_LIVE_ENABLED=true`. To keep
+  live calls off across a deploy, use the admin kill switch below (it is stored in Durable Object storage and survives deploys),
+  or set the var again right after the deploy and check `GET /api/v1/ready` (503 with the reason).
 - With admin token: `POST /api/v1/admin/kill-switch {"enabled":true}` — also revokes current watch receipts. `GET /api/v1/ready` then answers 503.
 
 Kill-switch scope (release review CORRECTNESS-1): turning it on revokes, in one transaction, every current live ALLOW receipt
@@ -130,6 +147,12 @@ Turning it off does not restore revoked receipts.
 
 ## Rollback
 Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).
+A rollback keeps the vars of the version rolled back to, and secrets stay as they are.
+Drill (safe environment, before relying on a rollback): `node scripts/rollback-drill.mjs <previous-sha>` builds the previous commit and
+HEAD from clean worktrees and runs them in turn in local workerd (`wrangler dev --local`) on one persisted Durable Object state:
+HEAD creates a session, a signed assessment and a Challenge Lab revocation; the previous build must then serve the same signing key,
+session, assessment, receipt statuses and Lab watch and sign new work with the same key; then HEAD again. It is offline (live
+provider calls off, no Workers AI) and writes `docs/evidence/rollback-drill-<UTC>Z.json`.
 On rollback: receipts already issued expire within ≤30 s by construction; active watches resume on the next alarm and re-check before any
 favorable result. Durable Object storage is preserved across versions (schema migrations are additive only).
 Receipt status and `payloadHash`: a version from before the status-to-payload binding serves statuses without `payloadHash`, which

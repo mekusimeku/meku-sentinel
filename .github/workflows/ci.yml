@@ -1,0 +1,37 @@
+# Release gates on every push to main and every pull request (docs/EVIDENCE_LEDGER.md G33). Offline: no provider keys, no deploy.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the secret scan reads every blob in the full history
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # All vitest projects (unit, integration, worker and the matrix in workerd), then scripts/matrix-total.mjs:
+      # fails unless one clean run at this SHA totals 1000/1000.
+      - run: pnpm test:all
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:ui # web build with the strict size budget, then Playwright with synthetic fixtures
+      - run: pnpm build
+      - name: Build is clean and bound to this commit
+        # GITHUB_SHA is the commit actions/checkout checked out (for a pull request, its merge commit).
+        run: node -e "const m=require('./dist/deploy/manifest.json'); if (m.dirty !== false || m.gitSha !== process.env.GITHUB_SHA) { console.error('manifest', m.gitSha, 'dirty', m.dirty); process.exit(1) } console.log(m.gitSha, m.bundleSha256)"
+      - run: pnpm scan:secrets

@@ -170,9 +170,10 @@ is now gpt-oss-20b, with two changes:
   still leaves at least `minModelCallMs` after the EXPLAIN reserve. Both attempts are recorded in `trace.modelCalls`, and the
   malformed one is also recorded in `trace.rejected`. A timeout or provider error is never retried. Unit tests pin all four paths.
 
-The model id remains configuration (`AI_PROVIDER_MODEL`), and every profile is still supported. Worst-case cost with 20b is about 121 Neurons
-per request at the measured token ratio and about 187 at a pessimistic 2 characters per token. The worker cap is therefore 50
-requests per day (clamped to at most 53), which keeps even the pessimistic case under the docs-stated 10,000 Neurons per day.
+The model id remains configuration (`AI_PROVIDER_MODEL`), and every profile is still supported. At the time of this decision (before the
+output caps were reduced), the worst-case cost with 20b was about 121 Neurons per request at the measured token ratio and about 187 at a
+pessimistic 2 characters per token, so the worker cap was set to 50 requests per day (clamped to at most 53). Those figures are
+historical: the current bound is ~97 / ~157 Neurons per request (section "Usage cap" below and `packages/agent/src/limits.ts`).
 
 ### Runaway hidden reasoning (found on hosted, 2026-12-02 15:41–15:50 UTC)
 After the switch, hosted PLAN calls at 678e28b timed out again: 8.5–8.9 s, 3 of 3 assessments. EXPLAIN calls mostly finished in about 3 s.

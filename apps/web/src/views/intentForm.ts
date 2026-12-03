@@ -3,6 +3,7 @@ import { POLICY_ID } from '@sentinel/contracts';
 import type { AppCtx } from '../context';
 import { h, type El, type InputEl } from '../dom';
 import { validateMint, validateUsd } from '../format';
+import type { Health } from '../guards';
 import type { Scope } from '../ui';
 
 export interface IntentValues {
@@ -12,6 +13,15 @@ export interface IntentValues {
 }
 
 const CUSTOM = '__custom__';
+
+/** Watch recheck hint: claims price-triggered rechecks only while health says the CoinGecko price stream is usable. */
+export function recheckHint(health: Health | null): string {
+  const ws = health?.providers.coingeckoWs.state;
+  if (!ws) return 'Rechecks every 30 s, and sooner on CoinGecko price updates when the price stream is available.';
+  if (ws === 'OK') return 'Rechecks every 30 s, sooner on CoinGecko price updates.';
+  if (ws === 'DISABLED') return 'Rechecks every 30 s. The CoinGecko price stream is not available on this deployment, so there are no earlier, price-triggered rechecks.';
+  return 'Rechecks every 30 s. Earlier, price-triggered rechecks resume when the CoinGecko price stream reconnects.';
+}
 
 export function intentForm(
   ctx: AppCtx,
@@ -36,7 +46,7 @@ export function intentForm(
       h('div.field', h('label', { for: id('usd') }, 'USD amount (hypothetical)'), h('div.usd', h('span.usd-sign', { 'aria-hidden': 'true' }, '$'), usd),
         h('p.hint', { id: id('uh') }, 'Up to 12 digits and 6 decimals. Exact, never rounded.'), usdErr),
       h('div.field', h('label', { for: id('p') }, 'Policy preset'), h('select.input', { id: id('p') }, h('option', { value: POLICY_ID }, `${POLICY_ID} (published, versioned)`)))),
-    duration && h('div.field', h('label', { for: id('d') }, 'Watch duration'), duration, h('p.hint', 'Rechecks every 30 s, sooner on CoinGecko price updates.')),
+    duration && h('div.field', h('label', { for: id('d') }, 'Watch duration'), duration, h('p.hint', recheckHint(ctx.health()))),
     h('p.hypothetical', h('b', 'Hypothetical intent. '), 'No wallet, no signature, no money moves — SENTINEL only returns a signed, expiring decision receipt.'),
     h('div.actions', submit),
   );
