@@ -119,6 +119,26 @@ describe('verifyForAction - each refusal code', () => {
     expect((await verifyForAction(forged, INTENT, w.cfg())).refusals).toEqual(['BAD_SIGNATURE']);
   });
 
+  // Final review TESTS-6: the key must also have been valid when the receipt was issued, not only at check time.
+  it('REVOKED_KEY when issuedAt falls outside the key window, although the key is valid at check time', async () => {
+    const w = await makeWorld();
+    const now = w.clock.now();
+    const { key } = await generateSigningKey('live', now - DAY);
+    const publish = (notBeforeMs: number, notAfterMs: number) => {
+      w.server.liveKeysetBody = { ...w.liveKeyset, keys: [...w.liveKeyset.keys, publicKeyEntry(key, 'active', notBeforeMs, notAfterMs)] };
+    };
+    // Control: issued 1 s ago inside the window => proceeds.
+    publish(now - 5_000, now + DAY);
+    expect(await verifyForAction(await w.issue({ key, issuedAtMs: now - 1_000 }), INTENT, w.cfg())).toMatchObject(PROCEED);
+    // Issued 1 s ago, but the key's window only opened 500 ms ago (valid now, not at issuedAt).
+    publish(now - 500, now + DAY);
+    expect((await verifyForAction(await w.issue({ key, issuedAtMs: now - 1_000 }), INTENT, w.cfg())).refusals).toEqual(['REVOKED_KEY']);
+    // Issued 2 s in the future (inside the clock-skew allowance), after the key's window closes 1 s from now.
+    publish(now - DAY, now + 1_000);
+    expect(2_000).toBeLessThanOrEqual(CLOCK_SKEW_MS);
+    expect((await verifyForAction(await w.issue({ key, issuedAtMs: now + 2_000, expiresAtMs: now + 60_000 }), INTENT, w.cfg())).refusals).toEqual(['REVOKED_KEY']);
+  });
+
   it('WRONG_ISSUER / WRONG_AUDIENCE / NOT_LIVE / INTENT_MISMATCH / POLICY_MISMATCH', async () => {
     const w = await makeWorld();
     expect((await verifyForAction(await w.issue({ issuer: 'https://evil.example' }), INTENT, w.cfg())).refusals).toEqual(['WRONG_ISSUER']);

@@ -32,7 +32,8 @@ every attempt including retries.
 - Matrix re-run on the calibrated policy: policy 600/600, numeric 50/50, provider_fault 50/50 (fixture counterpart = real USDC mint,
   consistent with the oracle's "all other required facts valid").
 - C5 (owner request 2026-12-02): explainable, context-aware Token-2022 capabilities (docs/TOKEN_CAPABILITIES.md). Active permanent
-  delegate / transfer hook: REVIEW when CoinGecko reports an established issuer context (listed coin or GT-verified), otherwise
+  delegate / transfer hook: REVIEW when CoinGecko reports an established issuer context (listed coin or GT-verified; renamed
+  provider-listed on 2026-12-03, a listing is not vetting of the issuer, see the final-review section below), otherwise
   BLOCK; hard incompatibilities stay BLOCK; CoinGecko honeypot flag → BLOCK (attributed). Published as
   `administrativeCapabilityContext`; context never yields ALLOW (property-tested).
 - Policy hash after C2+C4+C5: `aab0d56b342fa29e24e4a54b3788f42352cf777d4fd9b29020795c2088058bc3`.
@@ -73,3 +74,32 @@ the call. It must not stand in for chain accounts that are **inconsistent**, suc
 above the supply, because an RPC answer like that is a data-integrity signal. The kernel now adds `REQUIRED_EVIDENCE_INVALID` on
 `topAccounts` (REVIEW) in that case, and the INFO reason says "inconsistent" instead of "unavailable". The configuration is
 unchanged, so the hash stays `d2eb236c…815e`. A test pins this in packages/policy/test/calibration.test.ts.
+
+## Token-2022 capability model, final release review (applied 2026-12-03)
+The final review (TOKEN2022-1 to -6) found the capability model stricter than described in places and too generous in one.
+Every change makes a decision stricter or an explanation more accurate; none makes ALLOW easier to obtain.
+
+- TransferFeeConfig with a zero fee and a live transfer fee config authority was ALLOW and shown inactive with no
+  controller. It is now latent: REVIEW (`REVIEW_EXTENSION`), `active: true`, controller = the fee config authority. Only a
+  zero fee with no fee config authority is ALLOW; an authority that was not decoded is REVIEW. The basis states the older
+  and newer basis points and maximum fee and who can change them. The earlier "residual, accepted" rationale compared the
+  two-epoch delay with the 30 s receipt, not with how long the agent holds the asset, and is withdrawn.
+- "Established issuer context" is renamed to what it is, a provider listing (a CoinGecko coin id or GeckoTerminal-verified
+  metadata). The outcome is unchanged (REVIEW instead of BLOCK for an active permanent delegate or transfer hook, never
+  ALLOW), but the reason code is now `PROVIDER_LISTED_ADMIN_CAPABILITY` (was `ISSUER_ADMINISTERED_ASSET`), the config
+  value is `PROVIDER_LISTED_SELECTS_REVIEW` (was `ESTABLISHED_ISSUER_SELECTS_REVIEW`), and every basis says a listing is not
+  vetting of the issuer, what the power lets its holder do to every holder, and that a human must verify the issuer.
+- Metadata and group types (18-23) now follow the policy's rule for their type (they ignored it before; only reachable
+  with a non-published policy). With the published rules (ALLOW) nothing changes.
+- Capabilities held by a decoded authority now report it as `controller` (transfer fee, mint close, confidential
+  transfers and fees, interest-bearing, scaled UI amount, pausable, permissioned burn).
+- The published description stated an older reading of the rules ("PermanentDelegate and TransferHook apply only when a
+  delegate / hook program is set"), kept so the hash would not change. It now states the latent transfer-hook and
+  transfer-fee REVIEW, the provider-listing context rule (REVIEW instead of BLOCK, never ALLOW; not vetting) and the
+  provider honeypot BLOCK.
+- Policy hash: `d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e` ->
+  `3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3` (2026-12-03; description and context value changed).
+  The policy id `demo-conservative-v1` and version 1 are kept. Receipts signed before the redeploy carry the old hash, so
+  `policyCurrent: false` marks them as issued under a superseded policy. Pinned in packages/policy/test/config.test.ts.
+- Matrix: no expected outcome changed (no matrix case carries a TransferFeeConfig extension).
+

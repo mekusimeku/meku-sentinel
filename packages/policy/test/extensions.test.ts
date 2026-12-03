@@ -50,8 +50,14 @@ describe('unconditional extension rules', () => {
 });
 
 describe('conditional extension rules', () => {
-  it('TransferFeeConfig (1): REVIEW only with a nonzero fee', () => {
-    expect(withExt(ext(1, { olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('ALLOW');
+  it('TransferFeeConfig (1): ALLOW only with a zero fee and no fee config authority; REVIEW otherwise', () => {
+    expect(withExt(ext(1, { transferFeeConfigAuthority: null, olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('ALLOW');
+    expect(withExt(ext(1, { transferFeeConfigAuthority: ZERO_KEY, olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('ALLOW');
+    // Final review TOKEN2022-1: a zero fee with a live fee config authority is a latent power (REVIEW), and a zero fee whose
+    // authority was not decoded (absent or malformed) cannot be proven inert (REVIEW).
+    expect(actionable(withExt(ext(1, { transferFeeConfigAuthority: SYNTH.authority, olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })))).toEqual(['REVIEW_EXTENSION']);
+    expect(withExt(ext(1, { olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
+    expect(withExt(ext(1, { transferFeeConfigAuthority: 'not-an-address', olderTransferFeeBasisPoints: 0, newerTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
     // Only both exact keys at zero prove a zero fee; a partial decode is unverified (REVIEW), never ALLOW.
     expect(withExt(ext(1, { transferFeeBasisPoints: 0 })).decision).toBe('REVIEW');
     expect(withExt(ext(1, { newerTransferFeeBasisPoints: 0 })).decision).toBe('REVIEW');

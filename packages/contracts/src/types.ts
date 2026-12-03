@@ -145,12 +145,13 @@ export interface HolderConcentrationInput {
 }
 
 /**
- * Provider-reported issuer context (CoinGecko token info). Used ONLY to choose between refusal types (BLOCK vs REVIEW)
- * for administrative Token-2022 capabilities; it can never produce or upgrade to ALLOW.
+ * Provider-reported listing context (CoinGecko token info). Used ONLY to choose between refusal types (BLOCK vs REVIEW)
+ * for administrative Token-2022 capabilities; it can never produce or upgrade to ALLOW. A listing is not vetting of the
+ * issuer: CoinGecko states that token metadata is unvetted unless GeckoTerminal-verified, and meme coins can carry both.
  */
 export interface IssuerContextInput {
-  listedOnCoinGecko: boolean | null; // a CoinGecko coin id exists for this token (main aggregator listing)
-  gtVerified: boolean | null; // GeckoTerminal verification badge
+  listedOnCoinGecko: boolean | null; // a CoinGecko coin id exists for this token (a listing, not an issuer vetting)
+  gtVerified: boolean | null; // GeckoTerminal-verified metadata (image, links, description), not an issuer vetting
   honeypot: 'yes' | 'no' | 'unknown' | null; // CoinGecko security flag `is_honeypot`
 }
 
@@ -191,7 +192,7 @@ export interface PolicyEvidence {
   mintAccount: EvidenceField<MintAccountInfo>;
   supplyCheck: EvidenceField<{ supplyRaw: string; decimals: number; slot: string | null }>;
   topAccounts: EvidenceField<TopAccountsInput>;
-  /** Optional issuer context (calibration C5). Missing/not OK => context not established (stricter refusal type). */
+  /** Optional provider listing context (calibration C5). Missing/not OK => not provider-listed (stricter refusal type). */
   issuerContext?: EvidenceField<IssuerContextInput>;
   /** Optional alternative concentration source (calibration C2). Undefined/not OK => not available. */
   holderConcentration?: EvidenceField<HolderConcentrationInput>;
@@ -240,7 +241,7 @@ export const REASON_CODES = [
   'FREEZE_AUTHORITY_ACTIVE',
   'CHALLENGE_DISCREPANCY',
   'RECEIPT_WINDOW_CLOSED',
-  'ISSUER_ADMINISTERED_ASSET',
+  'PROVIDER_LISTED_ADMIN_CAPABILITY',
   // INFO
   'RETURN_5M_UNAVAILABLE',
   'SINGLE_PROVIDER_FAMILY',
@@ -285,8 +286,11 @@ export interface PolicyConfig {
   requireTopAccounts: boolean; // concentration evidence required (chain top accounts OR CoinGecko holders, see C2)
   holderConcentrationMaxAgeSec?: number; // C2: max age of CoinGecko holders data (provider last_updated)
   eligibleCounterpartMints?: string[]; // pools must pair the mint with one of these assets (anti reserve-inflation)
-  /** C5: when set, an established provider issuer context turns contextual administrative BLOCKs into REVIEW (never ALLOW). */
-  administrativeCapabilityContext?: 'ESTABLISHED_ISSUER_SELECTS_REVIEW';
+  /**
+   * C5: when set, a provider listing (CoinGecko coin id or GeckoTerminal-verified metadata) turns contextual administrative
+   * BLOCKs into REVIEW (never ALLOW). A listing is not vetting of the issuer and does not establish legitimacy.
+   */
+  administrativeCapabilityContext?: 'PROVIDER_LISTED_SELECTS_REVIEW';
   requirePriceCrossCheck: boolean;
   marketPriceMaxAgeSec: number;
   marketSnapshotMaxAgeSec: number;

@@ -5,7 +5,7 @@ merged. `main` is merged from `integration` at release.
 
 ## Hosted
 - Deployed `a909f00` at https://meku-sentinel.mekusi-team.workers.dev. `/api/v1/health` reports `buildSha`.
-- Policy `demo-conservative-v1`, hash `d2eb236c…815e`.
+- Policy `demo-conservative-v1`, hash `3fb6309a…ebf3` (changed 2026-12-03 by the final-review policy fixes; was `d2eb236c…815e`).
 - Verified on hosted at `a909f00` (docs/EVIDENCE_LEDGER.md: HC-, G22-, G36-a909f00):
   - `scripts/hosted-check.mjs`: 22/22 checks. They cover:
     - health, ready, HEAD and 405, keysets, session body validation;

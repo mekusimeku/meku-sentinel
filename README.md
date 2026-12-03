@@ -116,7 +116,7 @@ Mainnet only, read-only, with no wallets and no transactions.
 Slots are recorded. Endpoints are tried in order per method, and each must prove mainnet first. Call records name the endpoint host,
 never the URL or a key.
 
-## Policy (demo-conservative-v1, hash `d2eb236c…815e`)
+## Policy (demo-conservative-v1, hash `3fb6309a…ebf3`)
 | Rule | Threshold |
 |---|---|
 | Notional cap | $10,000 |

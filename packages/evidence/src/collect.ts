@@ -129,10 +129,22 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   };
   const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number, routeVariant?: 'jsonParsed'): Promise<RpcCallResult | null> => {
     let last: RpcCallResult | null = null;
+    let rateLimited: string | null = null;
     for (const [i, url] of urls.entries()) {
       if (!(await prove(url))) continue;
       // Fail fast (no 429 retry, short attempt) only while a later endpoint can still be tried.
-      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: i < urls.length - 1, routeVariant });
+      const failoverAvailable = i < urls.length - 1;
+      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable, routeVariant });
+      if (r.ok) return r;
+      last = r;
+      if (failoverAvailable && rateLimited === null && r.transport?.httpStatus === 429) rateLimited = url;
+    }
+    // Every later endpoint failed or never proved mainnet, so the fail-fast 429 above gave the read away for nothing (seen on
+    // hosted, 2026-12-03: the only proven public endpoint answered the jsonParsed read, then 429'd the base64 mint read, and the
+    // three fallbacks could not prove mainnet). The first proven endpoint that only rate-limited gets one ordinary attempt with
+    // the normal 429 backoff, bounded by the collection deadline like every other request.
+    if (rateLimited !== null) {
+      const r = await rpcCall(ctx.env, rateLimited, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: false, routeVariant });
       if (r.ok) return r;
       last = r;
     }

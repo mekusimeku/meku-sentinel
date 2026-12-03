@@ -135,6 +135,39 @@ Further release-review additions:
     further PLAN rounds).
   - Within one scheduler pass, an evidence bundle with a `BUDGET_DENIED` call is never reused for another watch of the same mint.
 
+## Final-review fixes (policy lane, 2026-12-03)
+Breaking contract changes (`@sentinel/contracts`):
+- `REASON_CODES`: `ISSUER_ADMINISTERED_ASSET` is renamed `PROVIDER_LISTED_ADMIN_CAPABILITY` (same position in the canonical
+  order, severity REVIEW). A consumer that matches the old string must match the new one.
+- `PolicyConfig.administrativeCapabilityContext`: the only accepted value is now `'PROVIDER_LISTED_SELECTS_REVIEW'` (was
+  `'ESTABLISHED_ISSUER_SELECTS_REVIEW'`); `validatePolicyConfig` refuses the old value. The published policy hash changes to
+  `3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3` (id and version unchanged).
+
+Behaviour changes (stricter or more accurate only):
+- `@sentinel/policy`: TransferFeeConfig with a zero fee and a live `transferFeeConfigAuthority` is latent (REVIEW, never
+  ALLOW); an undecoded fee authority is REVIEW. `CapabilityAssessment.controller` is set for TRANSFER_FEE, MINT_CLOSE_AUTHORITY,
+  CONFIDENTIAL_TRANSFERS, CONFIDENTIAL_TRANSFER_FEES, INTEREST_BEARING, SCALED_UI_AMOUNT, PAUSABLE and PERMISSIONED_BURN.
+  Metadata / group types (18-23) use the policy's rule for their type and add its reason code when not ALLOW. Basis texts
+  and the `ADMINISTRATIVE_CAPABILITY_NOT_ALLEGATION` message are reworded (provider listing, not vetting; who holds which
+  power). `IssuerContextView.established` is replaced by `providerListed`, `listedOnCoinGecko` and `gtVerified` (internal).
+- `@sentinel/agent`: `checkProse` refuses allegation wording as `POLICY_OVERRIDE`. The EXPLAIN system prompt gains rule 6,
+  and the EXPLAIN user JSON gains `capabilities[]` (`name`, `class`, `disposition`, `active`, `evidence_ids`) for the
+  capabilities that are not ALLOW (additive).
+- Round 2 (same day, after the lane's adversarial verification): the allegation vocabulary covers close variants (stems
+  anchored at a word start; the exact list is in docs/AI_PROVIDER.md rule 6). In the EXPLAIN input, the capability
+  `PROVIDER_HONEYPOT_FLAG` is named "provider reported transfer restrictions" instead of its enum label. In
+  `@sentinel/policy`, `CapabilityAssessment.controller` is a decoded authority only when it is a valid Solana address other
+  than the all-zero key (a malformed value gives `null`). Where the activation reads that authority (transfer fee config
+  authority, transfer hook authority while no program is set, permanent delegate) the basis also says it was not decoded
+  and the capability is not ALLOW; for the other capabilities the policy rule applies unchanged (mint close stays ALLOW).
+  Stricter or more accurate only; no decision changes and no policy hash change.
+- Test harness: a matrix run stamp counts untracked, non-ignored files as `dirty` (tests/matrix/run-stamp.ts); policy and
+  numeric matrix rows record `pass` only after every assertion of the case ran.
+- Round 3 (same day): `@sentinel/agent` `checkProse` also refuses character and accusation synonyms as allegation wording
+  (evil, sinister, suspicious, untrustworthy, corrupt, bad faith, abuse, seize, fleece, malware, backdoor, fake, liar, hack,
+  rigged, con man, rip off, trick, sketchy, dodgy, fishy, shifty and their listed forms; docs/AI_PROVIDER.md rule 6).
+  Stricter only: a refused model sentence is dropped, decisions never depend on model prose.
+
 ## Final-review fixes (worker), 2026-12-03
 Contract and behaviour changes of the worker lane's final-review fixes (all additive for clients unless noted):
 - Challenge Lab subjects (DELTA-1): every Lab watch commits to its own subject, `replaySubjectKey(principal, watchId, intentHash)`
