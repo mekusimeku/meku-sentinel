@@ -66,7 +66,9 @@ function checkOrigin(env: Env, req: Request): void {
 
 function staticAsset(path: string): Response | null {
   const key = path === '/' || path === '/index.html' ? 'index.html' : path.slice(1);
-  const a = UI_ASSETS[key];
+  // Own entries only: the asset map is a plain object literal, so `/constructor`, `/__proto__`, `/toString` ... would otherwise
+  // resolve to Object.prototype members (release review SECURITY-5) instead of falling through to the JSON 404.
+  const a = Object.hasOwn(UI_ASSETS, key) ? UI_ASSETS[key] : undefined;
   if (!a) return null;
   // index.html pins app.js/app.css (fixed names) by sha384, so those three always revalidate: a deploy must never pair a
   // new index.html with a cached old app.js (SRI would block the boot). Content-hashed lazy files can be cached.
