@@ -44,6 +44,11 @@ export interface AssessOptions {
   replay?: SyntheticParams;
   bundleCache?: Map<string, { at: number; bundle: EvidenceBundle }>;
   extraEvents?: PendingEvent[];
+  /**
+   * The subject this assessment commits to; default `subjectKeyFor(principal, intentHash)`. A Challenge Lab watch has its own
+   * subject (`replaySubjectKey`), because each Lab watch has its own synthetic world (release review DELTA-1).
+   */
+  subjectKey?: string;
 }
 
 let POLICY_HASH: string | null = null;
@@ -54,6 +59,15 @@ export async function currentPolicyHash(): Promise<string> {
 
 export function subjectKeyFor(principal: string, intentHash: string): string {
   return `${principal}|${intentHash}`;
+}
+
+/**
+ * Subject of a Challenge Lab (replay) watch: bound to the watch, not only to the session and intent. Every Lab watch has the
+ * same fixed intent but its own synthetic world (`watches.replay_state`), so two Lab watches of one session must never share a
+ * revision chain: a baseline re-check of one would otherwise supersede an injected BLOCK of the other (release review DELTA-1).
+ */
+export function replaySubjectKey(principal: string, watchId: string, intentHash: string): string {
+  return subjectKeyFor(`${principal}|${watchId}`, intentHash);
 }
 
 function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'): EvidenceDeps {
@@ -187,7 +201,7 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
   const policy = DEMO_CONSERVATIVE_V1;
   const policyHash = await currentPolicyHash();
   const intentHash = await computeIntentHash(intent);
-  const subjectKey = subjectKeyFor(opts.principal, intentHash);
+  const subjectKey = opts.subjectKey ?? subjectKeyFor(opts.principal, intentHash);
   const priority = opts.priority;
 
   // 1. COLLECT

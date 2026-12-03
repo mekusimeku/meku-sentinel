@@ -37,8 +37,11 @@ test('REPLAY banner, baseline, injected change, superseded receipt and refusing 
   await expect(page.locator('.replay-banner')).toContainText('REPLAY · CONTROLLED TEST');
   await expect(page.locator('#live-badge')).toHaveText('REPLAY');
   await expect(page.locator('html')).toHaveClass(/is-replay/);
-  await page.getByRole('button', { name: 'Start controlled replay' }).click();
+  const start = page.getByRole('button', { name: 'Start controlled replay' });
+  await start.click();
   await expect(page.locator('.decision-word')).toHaveText('ALLOW');
+  // While this page holds an active Lab watch, Start stays disabled (release review DELTA-1): no second watch of the session.
+  await expect(start).toBeDisabled();
   await expect(page.locator('.replay-ribbon')).toBeVisible();
   await expect(page.locator('.decision-env')).toHaveText('REPLAY');
   await page.getByRole('button', { name: /Lower reserve/ }).click();
@@ -68,7 +71,37 @@ test('REPLAY banner, baseline, injected change, superseded receipt and refusing 
 
   await page.getByRole('button', { name: 'End replay' }).click();
   await expect(page.locator('.status-line')).toContainText('Replay ended');
+  await expect(start).toBeEnabled();
+  expect(log.filter((r) => r.method === 'POST' && r.path === '/api/v1/replay/watches')).toHaveLength(1);
   await expect(page.getByText('Revocation is only as fast as consumers check status', { exact: false })).toBeVisible();
   expect(problems).toEqual([]);
   expect(resourceErrors).toEqual([]);
+});
+
+test('Start stays disabled while this page holds an active Lab watch; expiry or a watch the server reports as ended frees it', async ({ page }) => {
+  const problems = await watchPage(page);
+  const base = await makeAssessment(w, { decision: 'ALLOW', env: 'replay', revision: 1 });
+  // The first watch expires 2 s after it is issued (server time); the second one is reported as no longer active on inject.
+  const short = watchFor(w, base, { expiresAt: new Date(Date.now() + 2_000).toISOString() });
+  const long = watchFor(w, base, { watchId: 'wch_replay_fixture0000002' });
+  let starts = 0;
+  const log = await mockApi(page, w, {
+    'POST /api/v1/replay/watches': () => ({ status: 201, body: { watch: starts++ === 0 ? short : long, assessment: base } }),
+    [`POST /api/v1/replay/watches/${long.watchId}/inject`]: () => ({ status: 409, body: { error: { code: 'CONFLICT', message: 'watch is not active', requestId: 'req_fixture', retryable: false } } }),
+  });
+  await page.goto(`${server.url}/#/lab`);
+  const start = page.getByRole('button', { name: 'Start controlled replay' });
+  await start.click();
+  await expect(page.locator('.decision-word')).toHaveText('ALLOW');
+  await expect(start).toBeDisabled();
+  await expect(page.locator('.status-line')).toContainText('Replay watch expired');
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByRole('button', { name: /Lower reserve/ })).toBeVisible();
+  await expect(start).toBeDisabled();
+  await page.getByRole('button', { name: /Lower reserve/ }).click();
+  await expect(page.locator('.lab-controls')).toContainText('Replay watch is no longer active');
+  await expect(start).toBeEnabled();
+  expect(log.filter((r) => r.method === 'POST' && r.path === '/api/v1/replay/watches')).toHaveLength(2);
+  expect(problems).toEqual([]);
 });

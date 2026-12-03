@@ -10,7 +10,7 @@ import { settings, type Env, type Settings } from './env';
 import { SqlBudget } from './budget';
 import { KeyRing } from './keys';
 import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
-import { currentPolicyHash, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
+import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
 import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
 import { HOUR, MINUTE, consumeInTx, tryConsume, DAY } from './counters';
@@ -323,11 +323,14 @@ export class SentinelCore extends DurableObject<Env> {
    * Capacity checks, the start quota and the watch row in ONE transaction: a start refused for capacity spends no quota
    * unit, and a start refused for quota creates nothing (all-or-nothing).
    */
-  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: { key: string; cap: number; message: string }): string {
+  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: { key: string; cap: number; message: string }): { id: string; subjectKey: string } {
     const now = Date.now();
     const id = randomId('wch_', 16);
     const bucket = bucketOf(p);
     const network = networkOf(p);
+    // Live: the session's watches and assessments of one intent share a subject. Challenge Lab: every watch has its own subject,
+    // because every Lab watch has its own synthetic world (release review DELTA-1).
+    const subjectKey = this.environment === 'replay' ? replaySubjectKey(p.sessionId, id, ih) : subjectKeyFor(p.sessionId, ih);
     this.db.tx(() => {
       if (this.activeCount() >= this.maxWatches()) throw new ApiError('QUOTA_EXCEEDED', 'global watch capacity reached; try later', 120);
       if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
@@ -338,12 +341,12 @@ export class SentinelCore extends DurableObject<Env> {
       this.db.run(
         `INSERT INTO watches (id, principal, subject_key, intent, intent_hash, mint, lifecycle, created_at, expires_at, next_check_at, replay_state)
          VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)`,
-        id, p.sessionId, subjectKeyFor(p.sessionId, ih), JSON.stringify(intent), ih, intent.mint, now, now + durationSec * 1000, now + RECHECK_INTERVAL_MS,
+        id, p.sessionId, subjectKey, JSON.stringify(intent), ih, intent.mint, now, now + durationSec * 1000, now + RECHECK_INTERVAL_MS,
         replayState ? JSON.stringify(replayState) : null,
       );
-      this.store!.appendEventInTx(id, 'WATCH_STARTED', this.store!.subjectRevision(subjectKeyFor(p.sessionId, ih)), { expiresAt: toRfc3339(now + durationSec * 1000), mint: intent.mint, environment: this.environment! }, now);
+      this.store!.appendEventInTx(id, 'WATCH_STARTED', this.store!.subjectRevision(subjectKey), { expiresAt: toRfc3339(now + durationSec * 1000), mint: intent.mint, environment: this.environment! }, now);
     });
-    return id;
+    return { id, subjectKey };
   }
 
   async startWatch(environment: Environment, p: Principal, body: unknown): Promise<RpcResult<{ watch: WatchState; assessment: Assessment }>> {
@@ -356,8 +359,8 @@ export class SentinelCore extends DurableObject<Env> {
       const intent = normalizeIntent(v.value);
       const ih = await computeIntentHash(intent);
       // The start uses one unit of the session's hourly assessment quota, consumed only once capacity is confirmed.
-      const id = this.createWatchRow(p, intent, ih, durationSec, null, { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' });
-      const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
+      const { id, subjectKey } = this.createWatchRow(p, intent, ih, durationSec, null, { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' });
+      const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, subjectKey });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -432,8 +435,8 @@ export class SentinelCore extends DurableObject<Env> {
       if (!isPlainObject(body) || exactKeys(body, ['scenario']).length || body.scenario !== 'baseline-pass') throw new ApiError('INVALID_REQUEST', "body must be {\"scenario\":\"baseline-pass\"}");
       const intent: NormalizedIntent = { chain: 'solana', mint: await replayMint(), side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' };
       const ih = await computeIntentHash(intent);
-      const id = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE, { key: `rl:replay:${p.sessionId}`, cap: REPLAY_STARTS_PER_SESSION_PER_HOUR, message: 'replay quota reached' });
-      const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: REPLAY_BASELINE });
+      const { id, subjectKey } = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE, { key: `rl:replay:${p.sessionId}`, cap: REPLAY_STARTS_PER_SESSION_PER_HOUR, message: 'replay quota reached' });
+      const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: REPLAY_BASELINE, subjectKey });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -457,7 +460,7 @@ export class SentinelCore extends DurableObject<Env> {
       const prevId = this.db.first<{ current_receipt_id: string | null }>('SELECT current_receipt_id FROM subjects WHERE subject_key = ?', w.subject_key)?.current_receipt_id ?? null;
       const assessment = await runAssessment(this.engine(), JSON.parse(w.intent) as NormalizedIntent, {
         principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: next,
-        extraEvents: [{ type: 'REPLAY_INJECTION', data: { change, label: 'CONTROLLED TEST INPUT (synthetic)' } }],
+        extraEvents: [{ type: 'REPLAY_INJECTION', data: { change, label: 'CONTROLLED TEST INPUT (synthetic)' } }], subjectKey: w.subject_key,
       });
       const prevStatus = prevId ? this.store!.receiptStatus(prevId, Date.now(), await currentPolicyHash()) : null;
       const previousReceiptStatus = prevStatus ? await this.withPayloadHash(prevStatus) : null;
@@ -674,6 +677,8 @@ export class SentinelCore extends DurableObject<Env> {
         await runAssessment(this.engine(bucket, owner?.network ?? `own:${bucket}`), JSON.parse(fresh.intent) as NormalizedIntent, {
           principal: fresh.principal, requestId: `watch_${w.id}`, watchId: w.id, priority: 'background', nextCheckAt: before + RECHECK_INTERVAL_MS, bundleCache: cache,
           replay: fresh.replay_state ? (JSON.parse(fresh.replay_state) as SyntheticParams) : undefined,
+          // The watch row is the source of truth for its subject (a Challenge Lab watch has its own; live rows hold the shared one).
+          subjectKey: fresh.subject_key,
         });
         const after = this.watchRow(w.id);
         if (after && after.lifecycle !== 'ACTIVE') {

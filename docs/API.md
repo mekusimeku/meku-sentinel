@@ -62,7 +62,8 @@ gets the same assessment with 200, so one requestId never yields two assessments
 `assessment.providerCalls[].outcome` names the real cause of a call that was not made: `DISABLED` (provider switched off or not
 configured: no CoinGecko key, live calls disabled, kill switch, access ended), `CIRCUIT_OPEN`, or `BUDGET_DENIED` (minute/daily
 cap exhausted). The jsonParsed supply cross-check is recorded as `RPC getAccountInfo(jsonParsed) [host]`.
-Subject ordering: the session's assessments and watches of one intent share a subject (`subject.revision`). Its current decision is
+Subject ordering: the session's live assessments and watches of one intent share a subject (`subject.revision`); every Challenge Lab
+watch has a subject of its own (see Replay below). Its current decision is
 ordered by evidence time, not commit time: an assessment whose evidence is older than the current decision's (e.g. it awaited the
 model while a watch re-check committed) collects the mandatory evidence again before signing (the AI trace note says so) instead of
 superseding newer evidence; a second such race in one request gives `409 CONFLICT` (retryable).
@@ -92,7 +93,8 @@ by the kill switch, an adverse re-check or a stop, or one that expired (e.g. whi
 Any commit on the subject (this watch's re-check, an interactive assessment of the same intent, another watch of it) becomes the watch's
 current receipt and is announced on every ACTIVE watch of the subject: `ASSESSMENT_ISSUED`, then `DECISION_CHANGED` or `NO_CHANGE`,
 then `RECEIPT_REVOKED` / `RECEIPT_SUPERSEDED` for the previous receipt; the first two carry `origin: THIS_WATCH | OTHER_WATCH | INTERACTIVE`
-(only `THIS_WATCH` advances `checks`). Stopping a watch revokes the subject's current receipt; the subject's other active watches get
+(only `THIS_WATCH` advances `checks`). Challenge Lab (replay) watches never share a subject, so they only ever announce their own
+commits (`THIS_WATCH`; see Replay below). Stopping a watch revokes the subject's current receipt; the subject's other active watches get
 `RECEIPT_REVOKED` with `byWatchId`. The same holds for a receipt that a re-check of the watch committed after the stop (the re-check was
 already in flight): it is revoked at once (`WATCH_STOPPED`), the stopped watch gets `RECEIPT_REVOKED` with reason
 `STOPPED_DURING_RECHECK`, and the other active watches get `RECEIPT_REVOKED` with `byWatchId`.
@@ -137,6 +139,9 @@ configuration consumers pin (`maxTtlSec` 60 is the verifier's TTL ceiling; SENTI
 
 ## Replay / Challenge Lab (environment = replay; separate Durable Object, storage, signing key, issuer path, UI banner)
 `POST /api/v1/replay/watches` (auth) body `{ scenario: 'baseline-pass' }` -> 201 `{ watch, assessment }` built from synthetic fixtures (REPLAY_FIXTURE facts).
+Every Lab watch is its own subject (revision chain starting at 1, its own receipts), although all Lab watches assess the same fixed
+replay intent: each has its own synthetic world, so a re-check, injection or stop of one Lab watch never supersedes, revokes or is
+announced on another Lab watch of the same session (release review DELTA-1).
 Capacity: the Challenge Lab has its own watch capacity (separate Durable Object), which live watches can never consume: 40 active in
 total, 8 per network, 4 per client, 2 per session, 900 s each, 60 starts per session per hour (a start refused for capacity does not
 count). Replay spends no provider or AI budget.
