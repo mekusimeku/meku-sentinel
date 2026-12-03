@@ -223,6 +223,20 @@ function enumLabel(v: string): string {
   return v.replace(/[^A-Za-z_]/g, '').replace(/_+/g, ' ').trim().toLowerCase().slice(0, 48);
 }
 
+/**
+ * Capability names whose enum label would read as allegation wording, which model prose may not contain (text.ts
+ * ALLEGATION): the model sees the same neutral words as in the reason description, so echoing a server label never
+ * loses a sentence (final review round 2).
+ */
+const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  PROVIDER_HONEYPOT_FLAG: 'provider reported transfer restrictions',
+};
+
+/** Label of a capability name for the EXPLAIN input. */
+function capabilityLabel(capability: string): string {
+  return CAPABILITY_LABELS[capability] ?? enumLabel(capability);
+}
+
 /** Digit-free description of a reason code for the model. */
 export function reasonDescription(code: string): string {
   return REASON_DESCRIPTIONS[code] ?? code.toLowerCase().replace(/_/g, ' ').replace(/\p{N}/gu, '');
@@ -262,7 +276,7 @@ export function buildExplainUser(a: { intent: NormalizedIntent; result: PolicyRe
     capabilities: (a.result.capabilities ?? [])
       .filter((c) => c.disposition !== 'ALLOW')
       .slice(0, 16)
-      .map((c) => ({ name: enumLabel(c.capability), class: enumLabel(c.class), disposition: c.disposition, active: c.active === true, evidence_ids: ids(c.factIds) })),
+      .map((c) => ({ name: capabilityLabel(c.capability), class: enumLabel(c.class), disposition: c.disposition, active: c.active === true, evidence_ids: ids(c.factIds) })),
     evidence: a.facts.slice(0, 64).map((f) => ({ id: f.id, metric: dataText(f.metric, 64), source: f.source, status: f.status })),
   };
   return fitJson(payload, AGENT_LIMITS.maxExplainUserChars, [() => popFrom(payload, 'evidence', null), () => popFrom(payload, 'capabilities', null)]);

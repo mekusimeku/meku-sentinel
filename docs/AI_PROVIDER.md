@@ -70,8 +70,15 @@ dropped and recorded in `rejected`, and the server sentences always remain.
    describe a capability only as a power an authority, delegate or program holds; a provider listing is not vetting
    of the issuer), and the EXPLAIN input lists the capabilities that triggered the decision as server labels
    (`capabilities[]`: name, class, disposition, active, evidence ids; no addresses or numbers), so the model can
-   describe the power instead of guessing from a reason code. The provider honeypot reason is described to the model
-   as "transfer restrictions reported by the provider".
+   describe the power instead of guessing from a reason code. The provider honeypot flag is described to the model
+   only as transfer restrictions reported by the provider: reason meaning "the market data provider reports transfer
+   restrictions for this token", capability name "provider reported transfer restrictions" (not the enum label, which
+   would be allegation wording). A unit test (`tests/unit/explain-capability-labels.test.ts`) takes every capability
+   name and class the kernel can emit through the EXPLAIN input builder and checks that a model sentence echoing it
+   passes these rules, and that no reason meaning contains allegation wording. The reason `code` field still carries
+   the enum identifier (`PROVIDER_HONEYPOT_FLAG`); a model that copies it into prose loses that sentence (underscores
+   are outside the character allowlist, and the spelled-out words are allegation wording), which is stricter, not
+   weaker.
 
 Word lists cannot be complete; the decision never depends on model prose, and the character allowlist is the
 structural part of the defence. Model sentences are marked `origin: 'MODEL'` in the trace.
