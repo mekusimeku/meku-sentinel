@@ -38,7 +38,9 @@ Secrets (set by the owner; never by the build agent, never in git):
   in `/.well-known/sentinel-keys.json` with its `notAfter` cut to 1 h after the rotation (receipts it signed live ≤ 30 s, keysets are
   cached ≤ 60 s), its private half is deleted, and the new key signs from then on. Its kid is `live-<yyyymmdd>-<8 chars of
   SHA-256(x)>` unless the JWK carries an unused kid in that format. Re-deploying with the same secret changes nothing.
-- **Removing the secret** does not switch keys: the stored copy of the last provisioned key keeps signing until another secret is set.
+- **Removing the secret** does not switch keys at once. The stored copy of the last provisioned key keeps signing, but it is now managed
+  like a Durable-Object-generated key: 7 days before its `notAfter` it is replaced automatically by a newly generated key, with the
+  same overlap rules. Setting a secret again rotates to that secret (above).
 - **Key validity**: every key is valid for 90 days from first use. A Durable-Object-generated key is replaced automatically 7 days
   before its `notAfter` (same overlap rules). A provisioned key is never replaced automatically: past its `notAfter` SENTINEL stops
   signing (assessments fail closed) until a new secret is provisioned, so rotate it before then.

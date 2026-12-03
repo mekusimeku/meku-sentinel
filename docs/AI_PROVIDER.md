@@ -278,7 +278,8 @@ value, and the agent package is deliberately catalog-agnostic. Optional findings
 | no optional check finished OK (any cause) | unchanged | `NO_OPTIONAL_CHECK_NOTE` appended to `note` |
 | provider error | `DEGRADED` | same for the failed phase |
 | deadline hit (model or tool) | `TIMEOUT` | whatever completed is kept |
-| AI budget denied, or tool gateway budget denial | `BUDGET_EXHAUSTED` | further rounds stop |
+| AI budget denied, or tool gateway budget denial (including a call refused by an open circuit) | `BUDGET_EXHAUSTED` | further rounds stop |
+| a tool's provider call refused as `DISABLED` (no key, live disabled, kill switch, access ended) | `DEGRADED` | the tool is `SKIPPED` with `PROVIDER_DISABLED`; further rounds stop |
 | malformed JSON / schema mismatch / every sentence rejected | `INVALID_OUTPUT` | nothing from that output is used |
 | individual bad items (unknown tool, bad args, over budget, unknown ids, numbers, decision/advice words, override fields) | unchanged, listed in `rejected` | item ignored |
 

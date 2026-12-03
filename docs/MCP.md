@@ -217,8 +217,9 @@ as trustworthy as the hosted verifier, not independent. Serves both legacy and 2
 * Same safety rules as the hosted endpoint: the provenance note on every successful result, a stopped/expired
   watch's receipt named `NOT current`, and `currentReceipt: null` unless the watch is `ACTIVE`. Because the REST API
   sets `currentDecision` and returns `currentReceipt` only for a `CURRENT` receipt of an `ACTIVE` watch, the bridge
-  never presents a revoked or expired receipt's decision as current; its own summary wording for those cases is
-  older (`Current decision none` / `Last decision none; receipt R is NOT current ...`). Ids are checked
+  never presents a revoked or expired receipt's decision as current. Its summary wording matches the hosted tools: it reads the
+  watch's `currentReceiptState` (strict enum) and names a decision as current only for an `ACTIVE` watch with a `CURRENT` receipt;
+  a missing or unknown state fails closed (`INVALID_RESPONSE`). Ids are checked
   with the same `OPAQUE_ID_RE` pattern (copied into the self-contained file; a unit test pins it to the contracts).
 
 Environment:
