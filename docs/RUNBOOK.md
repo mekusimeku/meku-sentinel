@@ -25,7 +25,12 @@ Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean co
 1. **Wrangler** (any machine with a Cloudflare API token): `cd apps/worker && npx wrangler deploy --var BUILD_SHA:$(git rev-parse HEAD) --var SENTINEL_LIVE_ENABLED:true`.
 2. **Hash-verified chunk upload** (used from the build session, which has no Cloudflare token but has the owner-authorized Cloudflare
    MCP connection): every 20,000-character chunk of `dist/worker.js` is written to the KV namespace `meku-sentinel-deploy-staging` only
-   after its SHA-256 matches the manifest; a final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
+   after its SHA-256 matches the manifest. The authenticated call first writes the record `expected = { hashes, until, token }` (the
+   chunk hashes, an end time at most 1 h ahead, and a fresh random token for this deploy, e.g. `openssl rand -hex 32`); the build
+   machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
+   refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
+   the record at most every 30 s per isolate and never rewrites a stored chunk (scripts/deploy/README.md). The relay of the Worker
+   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
    manifest's bindings (`SENTINEL_CORE` Durable Object with SQLite migration `v1`, `AI`, plain-text vars incl. `BUILD_SHA`).
    The workers.dev route is then enabled for `meku-sentinel` only. No other Worker, route, zone or DNS record is touched.
 

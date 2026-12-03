@@ -1,4 +1,5 @@
-// Prints the hash list to authorize (chunks + minimal manifest) for the Cloudflare API "expected" write.
+// Prints the hash list to authorize (chunks + minimal manifest) for the Cloudflare API "expected" write; that record also needs
+// `until` (at most 1 h ahead) and a fresh random `token` for this deploy (scripts/deploy/README.md).
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const m = JSON.parse(readFileSync('dist/deploy/manifest.json', 'utf8'));

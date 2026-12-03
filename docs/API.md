@@ -168,8 +168,11 @@ both sides are compared as SHA-256 digests in constant time. A secret outside th
 Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revokes current watch receipts.
 
 ## Deploy staging relay (operator tooling, not an application API)
-`PUT /__stage/<sha256 hex>` (body: one chunk of the build) -> 204 only when the hash is on an unexpired list that an authenticated
-Cloudflare API call wrote beforehand and the body hashes to the path; otherwise 404 (400 when the body does not match, 413 above 64 KiB). It stores
+`PUT /__stage/<sha256 hex>` (body: one chunk of the build; header `x-stage-token`: the per-deploy token) -> 204 only when the token
+matches the unexpired record `{ hashes, until, token }` that an authenticated Cloudflare API call wrote beforehand, the hash is on
+its list and the body hashes to the path; otherwise 404 (no or malformed token, checked before any storage read; no current record,
+or one without a token; unlisted hash), 403 (wrong token), 400 (body does not match) or 413 (above 64 KiB). The record, or its
+absence, is cached per isolate for 30 s, and a chunk already stored is not written again (release review SECURITY-6). It stores
 content-addressed chunks of `dist/worker.js` for the hash-verified deploy path (docs/RUNBOOK.md). It cannot change the running Worker.
 
 ## Data retention
