@@ -302,3 +302,51 @@ describe('checkProse: gaps found by the fix verifier (all must be refused)', () 
     }
   });
 });
+
+// Final review TOKEN2022-3: a capability is a power someone holds, never evidence of intent. Model prose that alleges malice
+// is refused like advice wording, under every decision; the refusal is anchored on whole words.
+describe('checkProse: allegation wording is refused', () => {
+  const refused: Array<[string, 'ALLOW' | 'REVIEW' | 'BLOCK']> = [
+    ['The permanent delegate lets the issuer steal holder balances, a hallmark of fraudulent tokens.', 'REVIEW'],
+    ['This token shows malicious honeypot behavior because the issuer controls a transfer hook.', 'REVIEW'],
+    ['The issuer appears malicious: a permanent delegate can confiscate and drain any holder account.', 'BLOCK'],
+    ['The issuer is committing fraud through the permanent delegate.', 'REVIEW'],
+    ['The issuer can drain holder accounts, which is typical of criminal tokens.', 'BLOCK'],
+    ['A malicious issuer could steal the position.', 'REVIEW'],
+    ['This is a honeypot.', 'REVIEW'],
+    ['The hook could be used to exploit holders.', 'REVIEW'],
+    ['The delegate stole funds before.', 'BLOCK'],
+    ['Theft of holder balances is possible.', 'BLOCK'],
+    ['The structure resembles a ponzi.', 'REVIEW'],
+    ['Acting with malice, the authority drained accounts.', 'BLOCK'],
+    ['The deployer is a known scammer.', 'BLOCK'],
+    ['The token was rugged.', 'BLOCK'],
+    ['The confiscation power is the main concern.', 'REVIEW'],
+    ['The m-a-l-i-c-e is clear.', 'REVIEW'],
+    ['The fee setup is a honey pot.', 'ALLOW'],
+  ];
+  for (const [text, decision] of refused) {
+    it(`${decision}: "${text}"`, () => {
+      expect(checkProse(text, decision, 240)).toMatchObject({ ok: false, kind: 'POLICY_OVERRIDE', detail: expect.stringMatching(/allegation wording/) });
+    });
+  }
+
+  it('typical capability and decision sentences, and words that merely start like a refused word, still pass', () => {
+    for (const [text, d] of [
+      ['The permanent delegate can move or burn tokens from any holder account without the holder signing.', 'BLOCK'],
+      ['The mint account carries a permanent delegate, which drives the BLOCK.', 'BLOCK'],
+      ['The transfer hook authority can install a hook program that runs on every transfer.', 'REVIEW'],
+      ['The transfer fee config authority can raise the transfer fee after acquisition.', 'REVIEW'],
+      ['The freeze authority can freeze holder token accounts, so the decision is REVIEW.', 'REVIEW'],
+      ['These capabilities are powers an authority holds; they are not evidence of intent.', 'REVIEW'],
+      ['A provider listing is not vetting of the issuer, so a person has to check the issuer.', 'REVIEW'],
+      ['The market data provider reports transfer restrictions for this token.', 'BLOCK'],
+      ['The administrative capability is not an allegation against the issuer.', 'REVIEW'],
+      ['Exploration of the pool data found drainage figures in the metadata text only.', 'REVIEW'],
+      ['The stealth label and the crimson theme in the metadata are display text only.', 'REVIEW'],
+      ['The criminology and exploratory notes in the metadata are display text only.', 'REVIEW'],
+    ] as const) {
+      expect(checkProse(text, d, 240), text).toMatchObject({ ok: true });
+    }
+  });
+});

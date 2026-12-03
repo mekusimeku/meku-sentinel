@@ -53,6 +53,18 @@ dropped and recorded in `rejected`, and the server sentences always remain.
    decision positively and describe missing evidence in a separate sentence. All 55 planner questions and
    uncertainties from the same captures still pass.
 
+6. No allegations (`POLICY_OVERRIDE`, detail "contains allegation wording", final review TOKEN2022-3, 2026-12-03): a
+   capability is a power someone holds, never evidence of intent. Refused whole words (word boundaries, so
+   "drainage", "exploration" or "stealth" pass): malicious, malice, nefarious, fraud, fraudulent, defraud, steal,
+   stole, stolen, theft, thief, confiscate, confiscation, drain, drained, honeypot, exploit, exploitation, criminal,
+   crime, ponzi, pyramid scheme, scammer, rugged, rug pull, swindle, embezzle, illicit, predatory, deceptive, cheat
+   and their close variants (scam and rug are already refused by rule 4). The EXPLAIN prompt says the same (rule 6:
+   describe a capability only as a power an authority, delegate or program holds; a provider listing is not vetting
+   of the issuer), and the EXPLAIN input lists the capabilities that triggered the decision as server labels
+   (`capabilities[]`: name, class, disposition, active, evidence ids; no addresses or numbers), so the model can
+   describe the power instead of guessing from a reason code. The provider honeypot reason is described to the model
+   as "transfer restrictions reported by the provider".
+
 Word lists cannot be complete; the decision never depends on model prose, and the character allowlist is the
 structural part of the defence. Model sentences are marked `origin: 'MODEL'` in the trace.
 
