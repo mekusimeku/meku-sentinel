@@ -23,7 +23,7 @@
 }
 .agent-note { margin: 12px 0 4px; padding-left: 12px; border-left: 3px solid var(--or); font-weight: 600; }
 .sentences li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
-.sentence { flex: 1 1 22rem; min-width: 0; }
+.sentence { flex: 1 1 22rem; min-width: 0; overflow-wrap: anywhere; }
 .attribution { border: 1px solid var(--ink); border-left: 6px solid var(--or); padding: 12px 16px; margin-bottom: 16px; display: grid; gap: 6px; }
 .pool-links { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .9rem; }
 .drawer { border-top: 2px solid var(--ink); border-bottom: 1px solid var(--rule); }
