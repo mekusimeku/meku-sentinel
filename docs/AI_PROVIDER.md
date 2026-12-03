@@ -203,6 +203,12 @@ generation. The worker therefore hedges:
 
 Hedges count against the daily cap like any other request, so the Neuron bound above still holds.
 
+### Prompt changes after the live measurements
+The live latency and quality measurements above used the prompts as they stood at 2856890. Since then the EXPLAIN system prompt
+has changed twice. One rule says to attribute the decision only to reasons of matching severity, checked on hosted at 15:55Z
+on 2026-12-02. Rule 3 now states the one-to-six citation limit, and the EXPLAIN user JSON lists at most 6 evidence ids per reason or
+metric. The hosted rows at the release commit are the evidence for the current prompts.
+
 ## Time budget (`AGENT_LIMITS`)
 
 One absolute deadline (`AgentInput.deadlineMs` / `explain`'s `deadlineMs`, Clock ms) is shared by PLAN, tools and
@@ -225,10 +231,11 @@ deadline rather than their caps.
   assessment continues deterministically with AI status `BUDGET_EXHAUSTED` (server sentences only). No paid
   overage is ever requested by the agent. The cap value lives in the worker (`apps/worker/src/env.ts`,
   `wrangler.jsonc`); the agent constant is documentation and a default only.
-- **Shared**: the cap is one counter per deployment, shared by every user and every session. AI runs only for
-  interactive assessments: the worker passes no provider for background watch re-checks, so re-checks never
-  spend it (their trace says `DISABLED`). Usage is visible in `GET /api/v1/health` (`budget.aiDailyUnitsUsed` /
-  `budget.aiDailyUnitsCap`).
+- **Shared, with a per-client share**: the cap is one counter per deployment. A single client (one IPv6 /64 or IPv4 address,
+  across all of its sessions) may use at most 20 % of it per day, i.e. 10 requests at the default cap; see docs/API.md "Budget
+  shares" for the network-level rules. AI runs only for interactive assessments: the worker passes no provider for background watch
+  re-checks, so re-checks never spend it (their trace says `DISABLED`). Usage is visible in `GET /api/v1/health`
+  (`budget.aiDailyUnitsUsed` / `budget.aiDailyUnitsCap`), and a session's share is listed in its `limits`.
 - **Requests per assessment**: 1 (EXPLAIN only, when no optional tool can run, which is the state without the CoinGecko key) or
   typically 2 (PLAN and EXPLAIN). The theoretical maximum is 12: two PLAN rounds and one EXPLAIN, each with one repair attempt, and
   every request possibly hedged once. In practice the 20 s + 5 s deadlines allow far fewer. Every request, hedges included, counts

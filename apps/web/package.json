@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "MEKU SENTINEL judge-facing web UI (vanilla TypeScript, bundled by esbuild into dist/).",
+  "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
     "test": "vitest run --config vitest.config.ts",

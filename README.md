@@ -175,5 +175,5 @@ pnpm scan:secrets # tree, history, dist
 See [STATUS.md](STATUS.md) and the evidence ledger. This section is finalized at release.
 
 ## License
-MIT, for the original SENTINEL hackathon code only. See [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is
+MIT, for the original SENTINEL hackathon code and its documentation only. See [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is
 included or relicensed. CoinGecko, GeckoTerminal and Solana are trademarks of their owners. SENTINEL is not affiliated with or endorsed by them.

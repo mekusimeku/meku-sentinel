@@ -13,8 +13,9 @@ deterministic, versioned policy `demo-conservative-v1` does.
 
 ## Hosted endpoint
 
-* URL: `https://meku-sentinel.mekusi-team.workers.dev/mcp` once the lead wires the handler into the Worker router
-  (this lane delivers and tests the handler; it did not verify the hosted deployment).
+* URL: `https://meku-sentinel.mekusi-team.workers.dev/mcp`. It is wired into the Worker router and built per request, and was
+  exercised on hosted with the official client in both eras (docs/EVIDENCE_LEDGER.md, G22-hosted; re-run at the release commit
+  pending).
 * Transport: MCP Streamable HTTP, **POST only**. Each request is answered with a single `application/json` object
   (the only SSE response is the `subscriptions/listen` acknowledgement, see below). `GET`, `DELETE` and other
   methods get `405` with `Allow: POST`: there is no standalone SSE stream and no session to delete.
@@ -22,7 +23,7 @@ deterministic, versioned policy `demo-conservative-v1` does.
   accepted without a prior `initialize` (the protocol version comes from the `MCP-Protocol-Version` header).
 * Request checks, in order: `Origin` (if present) must be in `allowedOrigins`, else `403`; method must be `POST`;
   `Content-Type: application/json` (charset, if given, UTF-8), else `415`; `Accept` must allow `application/json`
-  (absent Accept is accepted), else `406`; body at most `maxBodyBytes` (recommended 32 KiB), else `413`;
+  (absent Accept is accepted), else `406`; body at most `maxBodyBytes` (16 KiB on the hosted Worker), else `413`;
   invalid UTF-8 or JSON gives `400` / `-32700`; a message that is not a JSON-RPC 2.0 request, notification or
   response gives `400` / `-32600` (ids must be strings of at most 256 characters or integers, never `null`; an
   over-long string id gets the message `id string exceeds 256 characters`).
@@ -38,7 +39,7 @@ const mcp = createMcpHttpHandler(service, authenticate, {
   serverName: 'meku-sentinel',
   serverVersion: buildSha,
   allowedOrigins: [publicOrigin],
-  maxBodyBytes: 32 * 1024,
+  maxBodyBytes: 16_384, // as deployed (apps/worker/src/index.ts)
   verifyReceipt: (receipt, intent) => verifyForAction(receipt, intent, verifierConfig), // @sentinel/client
 });
 if (url.pathname === '/mcp') return mcp(request);
@@ -168,8 +169,8 @@ Results (`2025-06-18` and later):
   arguments and errors are withheld). Ids, numbers, digests, reasons and the exact signed receipt are kept, so the
   receipt can still be passed to `sentinel_receipt_verify`. The text item is still valid JSON. Precisely
   (release review HOSTED-9):
-  * kept: every non-text fact value; the `genesis_hash` text fact (a server-verified base58 constant compared with
-    mainnet); in Token-2022 extension details, numbers and booleans, decimal strings as the decoder emits them
+  * kept: every non-text fact value; the `genesis_hash` text fact (the RPC-reported genesis hash, base58; the fact's status
+    says whether it matched mainnet); in Token-2022 extension details, numbers and booleans, decimal strings as the decoder emits them
     (u64 / i64 amounts and epochs such as `withheldAmount: "0"`, `newerTransferFeeEpoch: "605"`, exact decimals),
     well-formed addresses and the decoder's `DefaultAccountState` names;
   * withheld: every other text fact (token and pool names, even when they look like an address) and every other
@@ -193,7 +194,7 @@ Errors:
 `sentinel_receipt_verify` is fail-closed: `proceed` is `true` only when the injected verifier returns
 `proceed: true` with no refusals. A structurally invalid receipt returns `proceed: false, refusals: ["SCHEMA"]`
 without calling the verifier. If no verifier is wired the tool returns a `PROVIDER_UNAVAILABLE` tool error; if the
-verifier throws, an `INTERNAL` tool error that says not to act. The lead wires `@sentinel/client`'s
+verifier throws, an `INTERNAL` tool error that says not to act. The hosted handler is wired to `@sentinel/client`'s
 `verifyForAction` (signature against the published live keyset, issuer, audience, environment, intent and policy
 hash, validity window and live status). For fully independent verification an executor should run
 `@sentinel/client` itself.
@@ -304,8 +305,8 @@ The integration test spawns Node child processes and must run in a Node environm
 ## Limitations
 
 * MCP registry listing was **NOT** done (no submission to the MCP Registry or any directory).
-* The hosted `/mcp` endpoint was not exercised by this lane: all interop evidence is local (the transcript script is
-  ready to capture hosted evidence once deployed).
+* Hosted interop evidence: the official-client transcripts in docs/evidence/ (legacy and modern era, e67aabb) and the release
+  review's hosted pass at 7039975. A fresh transcript is captured at the release commit.
 * No OAuth-based MCP authorization; guest bearer sessions only (60-minute TTL). MCP calls go through the same
   `SentinelService` as REST, so the service-side quotas and rate limits apply to them as well.
 * No resources, prompts, completions, logging, progress notifications or tasks; `tools.listChanged` is `false`.

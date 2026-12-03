@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "MEKU SENTINEL \u2014 an evidence-backed, revocable decision firewall for AI agents around Solana long-tail assets.",
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "engines": {

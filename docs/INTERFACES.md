@@ -108,3 +108,19 @@ the kill switch is on and refuses a decision whose evidence is older than the su
 the engine then collects again once). `ProviderCallRecord.outcome` gains `'DISABLED'` (provider switched off / not configured);
 `WatchState` gains optional `currentReceiptState` and `currentDecision` is non-null only for a CURRENT receipt of an ACTIVE watch;
 `DECISION_CHANGED` data gains `direction`, `basis`, `note`, `origin`, and `ASSESSMENT_ISSUED` / `NO_CHANGE` gain `origin`.
+Further release-review additions:
+- `ReceiptStatus.payloadHash` (SHA-256 of the JCS of the stored signed payload) is sent on every status. `@sentinel/client` refuses a
+  mismatch as `STATUS_NOT_CURRENT`. Strict status parsers built before this change reject the new field. See docs/API.md for the
+  compatibility note.
+- `Principal.bucket` (keyed client bucket) is internal to the Worker. `POST /api/v1/sessions` `limits` gains
+  `maxActiveWatchesPerClient`, `aiDailyUnitsPerClient` and `coingeckoDailyCallsPerClient`. `GET /api/v1/ready` gains `reasons[]` and
+  answers 503 when not ready.
+- `@sentinel/evidence` also exports `requestJson`, `defaultSleep`, `defaultRandom` and `CG_API_KEY_HEADER`, with the `HttpEnv` /
+  `HttpRequest` / `HttpResult` types, so demo-catalog calls use the same hardened transport.
+- A concurrent duplicate of an in-flight `requestId` joins the running assessment and gets 200 with the same assessment, as the
+  idempotency contract requires. The CoinGecko WebSocket stays closed once its daily message budget is spent (`WS_DAILY_MESSAGES`).
+- `@sentinel/agent`:
+  - exports `NO_USABLE_TOOL_NOTE`; PLAN is skipped when no offered tool could run;
+  - PLAN and EXPLAIN each make one bounded repair attempt for an empty or malformed output;
+  - `workersAiProvider` takes optional hedge options;
+  - an EXPLAIN citation-count violation is rejected as `SCHEMA`.
