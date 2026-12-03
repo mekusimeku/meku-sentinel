@@ -64,7 +64,7 @@ deployed commit are re-run at the release commit before submission.
 | Own SPL Token / Token-2022 mint decoder with TLV extensions | `packages/evidence/src/mint-decoder.ts` | cross-checked against `@solana/spl-token`; live PYUSD (8 extensions) |
 | Deterministic policy kernel, exact bigint rationals, no floats | `packages/policy` | 600-case policy matrix and 50-case numeric matrix; independent review applied |
 | Explainable, context-aware Token-2022 capability model (administrative authority ≠ allegation) | `packages/policy/src/capabilities.ts`, [docs/TOKEN_CAPABILITIES.md](docs/TOKEN_CAPABILITIES.md) | unit and property tests; live PYUSD |
-| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` EXPLAIN 2.2–3.6 s (2856890, 7039975). Hosted PLAN was observed at fd42751 (2.2–2.7 s), before planning was gated on usable tools; **PLAN and tool results are BLOCKED on the CoinGecko key**, because every optional tool reads CoinGecko data |
+| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` EXPLAIN 2.2–3.5 s (ledger G16-fixed, 2856890) and 3.6 s (HC-a909f00). Hosted PLAN was observed at fd42751 (2.2–2.7 s), before planning was gated on usable tools; **PLAN and tool results are BLOCKED on the CoinGecko key**, because every optional tool reads CoinGecko data |
 | Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted G13 (c608177) and G12 (c608177 → e67aabb) |
 | Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI runs (7039975 in-browser, fd42751 CLI) |
 | Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted 10-minute watch: 20 rechecks across 3 redeploys, then revoked on expiry (c608177 → e67aabb); SSE (fd42751) |
@@ -156,6 +156,11 @@ pnpm scan:secrets # tree, history, dist
 `.env.example` lists every variable the Worker reads: secrets left blank, non-secret defaults shown. Live provider tests are opt-in
 (`SENTINEL_LIVE_TESTS=1`) and need your own key.
 
+## Screenshots and video
+- Screenshots of the hosted app, taken by `scripts/hosted-ui-check.mjs` at the deployed commit, are in [docs/screenshots](docs/screenshots).
+  They show the hosted state named in their captions (today: no CoinGecko key, so decisions are `REVIEW`).
+- Demo video (≤ 3 min): recorded by the team from [docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md); the link is added here when published.
+
 ## Limitations (read before relying on it)
 - **The hosted deployment has no CoinGecko key yet.** Market data, WebSocket triggers, holder data, issuer context, AI PLAN and AI tools
   are unavailable, so hosted decisions are `REVIEW` or `BLOCK`. These paths are implemented and tested against fakes and earlier live
@@ -179,3 +184,7 @@ See [STATUS.md](STATUS.md) and the evidence ledger. This section is finalized at
 ## License
 MIT, for the original SENTINEL hackathon code and its documentation only. See [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is
 included or relicensed. CoinGecko, GeckoTerminal and Solana are trademarks of their owners. SENTINEL is not affiliated with or endorsed by them.
+
+## Contact
+MEKU SI team. Questions and bug reports: open an issue in this repository. For a suspected vulnerability, open an issue that asks
+for a private contact, without details; do not post exploit details publicly.

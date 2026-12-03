@@ -7,14 +7,14 @@
 3. Scroll to **Network secrets** (older app versions: **API credentials**) → **Add**.
 4. Host: `pro-api.coingecko.com` · Header name: `x-cg-pro-api-key` · Value: your CoinGecko Analyst key (no prefix) → **Save**.
 5. Add a second secret: Host `stream.coingecko.com`, same header and key → **Save**.
-6. Optional cleanup: switch the menu to **Default** → **Edit** → Network secrets → delete the `pro-api.coingecko.com` entry, so the
-   sponsor key lives only in `meku-sentinel`.
+6. **Required**: switch the menu to **Default** → **Edit** → Network secrets → delete any `pro-api.coingecko.com` or
+   `stream.coingecko.com` entry, so the sponsor key lives only in `meku-sentinel` (the sponsor key may be used for SENTINEL only).
 7. Tell the agent "done". A **new** session picks up network secrets (the running session may not see the key). The hosted app
    does not need this step: it needs step B. This step only enables live CoinGecko runs from the build container (G03/G04/G06).
 Never paste the key into chat, code, screenshots or commit messages.
 
 ## B. CoinGecko key as a Cloudflare Worker secret (hosted app; the Worker now exists)
-1. Safari → **dash.cloudflare.com** → sign in to the MEKU Cloudflare account.
+1. Safari → **dash.cloudflare.com** → sign in to the Cloudflare account that hosts the `meku-sentinel` Worker.
 2. Menu (☰) → **Compute (Workers)** → **Workers & Pages** → **meku-sentinel**.
 3. **Settings** → **Variables and Secrets** → **+ Add**.
 4. Type **Secret** · Variable name `COINGECKO_API_KEY` · Value: your key → **Deploy** (or **Save and deploy**).
@@ -45,6 +45,12 @@ almost no chain evidence. A free keyed endpoint fixes this; it matters as much a
    the `mekusimeku` organization with access to `meku-sentinel` (Only select repositories → `meku-sentinel`) → **Save**.
 4. Tell the agent "repo ready" → it requests access through the approval interface (you approve a card) and pushes the dated history.
    The repository becomes public only after the release review passes; MIT applies to the original SENTINEL code only (NOTICE.md).
+5. Before making it public, decide on two things the final review raised (docs/INDEPENDENT_REVIEW.md, round 6, SECURITY-7):
+   - Every commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers. The session link is
+     access-controlled and grants nothing, but it is an internal identifier. Keeping it is the default; removing it means rewriting
+     history before the first public push (every SHA changes, including the deployed one, so the hosted app is redeployed and the
+     ledger re-pinned).
+   - Push only `main` and the release tag, not the internal lane, fix and review branches.
 
 ## D. Hackathon submission (founder only)
 The agent prepares `docs/SUBMISSION.md` (links, description, screenshots, video script). Submitting the form and any social posts are yours.
