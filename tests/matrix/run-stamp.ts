@@ -59,28 +59,32 @@ export function workingTreeDirty(cwd: string = ROOT): boolean | null {
 
 /**
  * Starts (or, later in the same process, reuses) the run stamp. `clear` deletes every family report first: done when the
- * invocation runs both matrix projects, so a full run never leaves an older family report behind.
+ * invocation runs both matrix projects, so a full run never leaves an older family report behind. `root` is the checkout
+ * whose HEAD and working tree are stamped and whose test-results/ receives the stamp (the repository root; tests pass a
+ * temporary repository).
  */
-export function beginMatrixRun(projects: string[], clear: boolean): RunStamp {
+export function beginMatrixRun(projects: string[], clear: boolean, root: string = ROOT): RunStamp {
+  const resultsDir = join(root, 'test-results');
+  const stampFile = join(resultsDir, 'run-stamp.json');
   const existing = process.env[RUN_ENV];
   if (existing) {
-    const cur = readRunStamp();
+    const cur = readRunStamp(stampFile);
     if (cur && cur.id === existing) return cur;
   }
-  mkdirSync(RESULTS_DIR, { recursive: true });
-  if (clear) for (const f of readdirSync(RESULTS_DIR)) if (REPORT_FILE_RE.test(f)) rmSync(join(RESULTS_DIR, f), { force: true });
-  const head = git(['rev-parse', 'HEAD']);
-  const stamp: RunStamp = { id: randomUUID(), head, dirty: head === null ? null : workingTreeDirty(ROOT), startedAt: new Date().toISOString(), projects: [...projects].sort() };
-  writeFileSync(RUN_STAMP_FILE, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
+  mkdirSync(resultsDir, { recursive: true });
+  if (clear) for (const f of readdirSync(resultsDir)) if (REPORT_FILE_RE.test(f)) rmSync(join(resultsDir, f), { force: true });
+  const head = git(['rev-parse', 'HEAD'], root);
+  const stamp: RunStamp = { id: randomUUID(), head, dirty: head === null ? null : workingTreeDirty(root), startedAt: new Date().toISOString(), projects: [...projects].sort() };
+  writeFileSync(stampFile, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
   process.env[RUN_ENV] = stamp.id;
   return stamp;
 }
 
 /** The stamp of the current run, or null (no run stamped yet, or an unreadable file). */
-export function readRunStamp(): RunStamp | null {
+export function readRunStamp(file: string = RUN_STAMP_FILE): RunStamp | null {
   try {
-    if (!existsSync(RUN_STAMP_FILE)) return null;
-    const v = JSON.parse(readFileSync(RUN_STAMP_FILE, 'utf8')) as Partial<RunStamp>;
+    if (!existsSync(file)) return null;
+    const v = JSON.parse(readFileSync(file, 'utf8')) as Partial<RunStamp>;
     if (typeof v.id !== 'string' || typeof v.startedAt !== 'string') return null;
     return { id: v.id, head: typeof v.head === 'string' ? v.head : null, dirty: typeof v.dirty === 'boolean' ? v.dirty : null, startedAt: v.startedAt, projects: Array.isArray(v.projects) ? v.projects.filter((x): x is string => typeof x === 'string') : [] };
   } catch {

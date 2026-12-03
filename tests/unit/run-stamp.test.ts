@@ -6,10 +6,10 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { workingTreeDirty } from '../matrix/run-stamp';
+import { RUN_ENV, beginMatrixRun, readRunStamp, workingTreeDirty } from '../matrix/run-stamp';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -69,5 +69,42 @@ describe('workingTreeDirty (matrix run stamp)', () => {
       if (prev === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
       else process.env.GIT_CEILING_DIRECTORIES = prev;
     }
+  });
+});
+
+// The wiring: beginMatrixRun writes the stamp matrix-total.mjs reads, and its `dirty` must come from the same rule.
+describe('beginMatrixRun stamps the working-tree state it found', () => {
+  /** Runs beginMatrixRun on `dir` as a fresh invocation (no run id inherited), restoring the process marker afterwards. */
+  function stampFresh(dir: string, projects: string[], clear: boolean) {
+    const prev = process.env[RUN_ENV];
+    delete process.env[RUN_ENV];
+    try {
+      const stamp = beginMatrixRun(projects, clear, dir);
+      const file = join(dir, 'test-results', 'run-stamp.json');
+      return { stamp, written: JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>, read: readRunStamp(file) };
+    } finally {
+      if (prev === undefined) delete process.env[RUN_ENV];
+      else process.env[RUN_ENV] = prev;
+    }
+  }
+
+  it.runIf(hasGit())('an untracked, non-ignored file makes the written stamp dirty:true at the checkout HEAD', () => {
+    const { dir, git } = repo();
+    writeFileSync(join(dir, 'packages', 'policy', 'src', 'evaluate.mjs'), "export * from './evaluate.ts';\n");
+    const { stamp, written, read } = stampFresh(dir, ['matrix-worker', 'matrix'], false);
+    expect(stamp).toMatchObject({ head: git('rev-parse', 'HEAD'), dirty: true, projects: ['matrix', 'matrix-worker'] });
+    expect(written).toMatchObject({ id: stamp.id, head: stamp.head, dirty: true });
+    expect(read).toMatchObject({ id: stamp.id, dirty: true });
+  });
+
+  it.runIf(hasGit())('a clean checkout is stamped dirty:false (the stamp itself lands in ignored test-results/), and clear removes old family reports', () => {
+    const { dir, git } = repo();
+    mkdirSync(join(dir, 'test-results'));
+    writeFileSync(join(dir, 'test-results', 'matrix-policy.json'), '{}');
+    const { stamp, written } = stampFresh(dir, ['matrix', 'matrix-worker'], true);
+    expect(stamp).toMatchObject({ head: git('rev-parse', 'HEAD'), dirty: false });
+    expect(written).toMatchObject({ id: stamp.id, dirty: false });
+    expect(existsSync(join(dir, 'test-results', 'matrix-policy.json'))).toBe(false);
+    expect(workingTreeDirty(dir)).toBe(false);
   });
 });
