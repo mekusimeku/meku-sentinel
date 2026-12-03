@@ -175,8 +175,9 @@ export async function verifyReceiptInBrowser(receipt: unknown, cfg: BrowserVerif
 
   if (st.status === 'fulfilled') {
     const s = (status = st.value);
-    // payloadHash (when the issuer sends it): SHA-256 of the JCS payload, binding the status to this exact signed payload.
-    const payloadBound = s.payloadHash == null || s.payloadHash === (await sha256HexOf(utf8(canonicalize(p))));
+    // payloadHash (when the issuer sends it): SHA-256 of the JCS payload, binding the status to this exact signed payload. Only an
+    // absent field means "no binding" (older issuer); readReceiptStatus already refuses null, and anything else must match.
+    const payloadBound = s.payloadHash === undefined || s.payloadHash === (await sha256HexOf(utf8(canonicalize(p))));
     const same = s.receiptId === p.receiptId && s.environment === p.environment && s.decision === p.decision && s.issuedAt === p.issuedAt && s.expiresAt === p.expiresAt && payloadBound;
     add('status', same && s.state === 'CURRENT', same ? `${s.state}${s.revokedReason ? ` (${s.revokedReason})` : ''} at ${s.checkedAt}` : 'Status document does not describe this receipt.', 'STATUS_NOT_CURRENT');
     add('rev', s.revision === p.revision && s.currentRevision === p.revision, `receipt revision ${p.revision}; current ${s.currentRevision}`, 'REVISION_MISMATCH');
