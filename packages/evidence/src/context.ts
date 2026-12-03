@@ -1,19 +1,18 @@
 /** Shared request context: allowlist, limits and provider helpers built from EvidenceDeps. */
 import { toRfc3339, type FactStatus, type ProviderCallRecord } from '@sentinel/contracts';
 import {
-  CG_API_KEY_HEADER,
   clampRetries,
+  COINGECKO_DEMO_HOST,
   COINGECKO_PRO_HOST,
   DEFAULT_CG_MAX_BODY_BYTES,
   DEFAULT_RPC_MAX_BODY_BYTES,
   DEFAULT_TIMEOUT_MS,
   defaultRandom,
   defaultSleep,
-  requestJson,
   type HttpEnv,
 } from './http';
 import { normalizeCgBaseUrl } from './coingecko';
-import { httpFailureNote } from './solana';
+import { cgFailureNote, cgPathOf, cgPlanOfBase, cgRequest, cgSession, CG_ENDPOINTS, type CgSession } from './cgplan';
 import type { EvidenceDeps } from './types';
 
 /** Upper bound for EvidenceDeps.limits.collectionBudgetMs. */
@@ -23,6 +22,8 @@ export interface EvidenceContext {
   env: HttpEnv;
   cgBase: string | null; // null => refused configuration
   apiKey: string | null;
+  /** CoinGecko plan state shared by this collection's requests (one switch per request at most, see cgplan.ts). */
+  cg: CgSession;
   rpcUrl: string | null; // null => refused configuration
   rpcUrls: string[]; // validated ordered endpoints (primary first); empty => refused configuration
   cgMaxBody: number;
@@ -43,7 +44,8 @@ function rpcHost(url: string): string | null {
 export function buildContext(deps: EvidenceDeps): EvidenceContext {
   const cgBase = normalizeCgBaseUrl(deps.coingecko.baseUrl);
   const host = rpcHost(deps.solana.rpcUrl);
-  const allowed = new Set<string>([COINGECKO_PRO_HOST]);
+  // Both CoinGecko REST hosts: the paid-plan root and the Demo root. The key header is bound to its host in requestJson.
+  const allowed = new Set<string>([COINGECKO_PRO_HOST, COINGECKO_DEMO_HOST]);
   if (host !== null) allowed.add(host);
   const rpcUrls: string[] = host === null ? [] : [deps.solana.rpcUrl];
   for (const u of (deps.solana.fallbackRpcUrls ?? []).slice(0, 3)) {
@@ -68,10 +70,18 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
     deadlineAtMs,
   };
   const apiKey = typeof deps.coingecko.apiKey === 'string' && deps.coingecko.apiKey.length > 0 && !/[\r\n]/.test(deps.coingecko.apiKey) ? deps.coingecko.apiKey : null;
+  const cg = cgSession({
+    setting: deps.coingecko.plan,
+    start: cgPlanOfBase(cgBase),
+    apiKey,
+    ...(deps.coingecko.onPlanDetected ? { onPlanDetected: deps.coingecko.onPlanDetected } : {}),
+    ...(deps.coingecko.onAuthFailure ? { onAuthFailure: deps.coingecko.onAuthFailure } : {}),
+  });
   return {
     env,
     cgBase,
     apiKey,
+    cg,
     rpcUrl: rpcUrls[0] ?? null,
     rpcUrls,
     cgMaxBody: cap !== undefined && cap > 0 ? cap : DEFAULT_CG_MAX_BODY_BYTES,
@@ -84,15 +94,18 @@ export type CgGetResult =
   | { ok: true; data: unknown; fetchedAtMs: number }
   | { ok: false; status: Exclude<FactStatus, 'OK' | 'STALE'>; note: string; fetchedAtMs: number | null };
 
-/** GET a CoinGecko onchain resource. 404 => MISSING (not indexed), INVALID body => INVALID, else ERROR. */
+/**
+ * GET a CoinGecko onchain resource. 404 => MISSING (not indexed), INVALID body => INVALID, else ERROR.
+ * `url` is built on ctx.cgBase; the request goes to the root of the session's CURRENT plan (cgplan.ts), so a plan detected by
+ * a concurrent request of this collection applies at once.
+ */
 export async function cgGet(ctx: EvidenceContext, route: string, url: string | null, calls: ProviderCallRecord[], exactNumbers = false): Promise<CgGetResult> {
-  if (ctx.cgBase === null || url === null) {
-    return { ok: false, status: 'ERROR', note: 'refused: CoinGecko base URL must be https://pro-api.coingecko.com/api/v3', fetchedAtMs: null };
+  const path = url === null ? null : cgPathOf(url);
+  if (ctx.cgBase === null || path === null) {
+    return { ok: false, status: 'ERROR', note: `refused: CoinGecko base URL must be ${CG_ENDPOINTS.pro.root} or ${CG_ENDPOINTS.demo.root}`, fetchedAtMs: null };
   }
-  const headers: Record<string, string> = { accept: 'application/json' };
-  if (ctx.apiKey !== null) headers[CG_API_KEY_HEADER] = ctx.apiKey;
-  const r = await requestJson(ctx.env, { provider: 'COINGECKO_REST', route, url, method: 'GET', headers, maxBodyBytes: ctx.cgMaxBody, exactNumbers }, calls);
+  const r = await cgRequest(ctx.env, ctx.cg, { route, path, maxBodyBytes: ctx.cgMaxBody, exactNumbers }, calls);
   if (r.ok) return { ok: true, data: r.data, fetchedAtMs: r.fetchedAtMs };
   if (r.outcome === 'HTTP_ERROR' && r.httpStatus === 404) return { ok: false, status: 'MISSING', note: 'provider returned 404 (not indexed)', fetchedAtMs: r.fetchedAtMs };
-  return { ok: false, status: r.outcome === 'INVALID' ? 'INVALID' : 'ERROR', note: httpFailureNote(r), fetchedAtMs: r.fetchedAtMs };
+  return { ok: false, status: r.outcome === 'INVALID' ? 'INVALID' : 'ERROR', note: cgFailureNote(r), fetchedAtMs: r.fetchedAtMs };
 }

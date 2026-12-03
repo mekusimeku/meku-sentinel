@@ -14,13 +14,31 @@
 Never paste the key into chat, code, screenshots or commit messages.
 
 ## B. CoinGecko key as a Cloudflare Worker secret (hosted app; the Worker now exists)
-1. Safari → **dash.cloudflare.com** → sign in to the Cloudflare account that hosts the `meku-sentinel` Worker.
-2. Menu (☰) → **Compute (Workers)** → **Workers & Pages** → **meku-sentinel**.
-3. **Settings** → **Variables and Secrets** → **+ Add**.
-4. Type **Secret** · Variable name `COINGECKO_API_KEY` · Value: your key → **Deploy** (or **Save and deploy**).
-5. Do not edit the other variables. Later deploys keep secrets (`keep_bindings: secret_text`).
+Diagnosis (2026-12-03): the hosted Worker has **no** `COINGECKO_API_KEY` secret, so CoinGecko is never called and health shows
+`reason: NO_API_KEY`. The code now accepts **either** key type: a paid-plan key (the sponsored Analyst key) or a free CoinGecko
+**Demo** key. The CoinGecko token listing application is separate: it does not create, change or approve an API key, and no API
+key depends on it. No paid subscription is needed for this step.
+Which build: a **paid key works on the current deployment**. A **Demo key works only once the CoinGecko plan support build (branch
+`fx/cg`) is deployed**; the deployment running now knows only `pro-api.coingecko.com` and would refuse a Demo key on every call (error
+10011, then a 10-minute pause). The agent deploys that build and confirms its `buildSha` in `/api/v1/health` before step 7.
+1. Get the key: CoinGecko developer dashboard (coingecko.com → sign in → **Developer's Dashboard**) → copy the API key. A Demo key
+   works; it gives REST data only (no WebSocket price stream, lower limits), so the Analyst key is better if you have it.
+2. Open the Worker settings directly:
+   **https://dash.cloudflare.com/?to=/:account/workers/services/view/meku-sentinel/production/settings**
+   (or: dash.cloudflare.com → sign in → Menu (☰) → **Compute (Workers)** → **Workers & Pages** → **meku-sentinel** → **Settings**).
+3. **Variables and Secrets** → **+ Add**.
+4. Type **Secret** · Variable name exactly `COINGECKO_API_KEY` · Value: the key only (no quotes, no spaces) → **Deploy**
+   (or **Save and deploy**).
+5. Do not add or edit any other variable. In particular leave `COINGECKO_API_PLAN` alone: it is `auto` in the build and detects the key
+   type by itself. If you ever want it fixed to `pro` or `demo`, ask the agent; it changes `apps/worker/wrangler.jsonc`, because every
+   deploy resets plain variables to the build's values. Later deploys keep secrets (`keep_bindings: secret_text`).
 6. Optional: add Secret `SENTINEL_ADMIN_TOKEN` = a long random string (≥ 24 characters) you keep privately; it enables the kill-switch API.
-7. Tell the agent "Cloudflare secret added" — it verifies via `/api/v1/health` (`coingeckoRest: OK`) without ever seeing the key.
+7. Tell the agent "Cloudflare secret added". It runs one hosted assessment and reads `/api/v1/health` once, without ever seeing the key:
+   `providers.coingeckoRest` should show `state: OK`, `plan: pro` (paid key) or `plan: demo` (Demo key), and `reason: null`.
+   If it shows `KEY_REJECTED`, the key was mistyped or revoked: copy it again and replace the secret (same steps, edit the existing
+   secret), then tell the agent. CoinGecko calls pause for up to 10 minutes after a refused key, so `KEY_REJECTED` can stay shown
+   that long; the agent checks once after the pause, not repeatedly. Other reasons are explained in docs/RUNBOOK.md, "CoinGecko
+   authentication troubleshooting".
 
 ## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
 Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:

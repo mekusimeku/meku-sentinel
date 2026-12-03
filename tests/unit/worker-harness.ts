@@ -12,6 +12,7 @@ import { Db } from '../../apps/worker/src/db';
 import { KILL_SWITCH_META, Store } from '../../apps/worker/src/store';
 import { KeyRing } from '../../apps/worker/src/keys';
 import { settings, type Env } from '../../apps/worker/src/env';
+import { CoinGeckoPlan } from '../../apps/worker/src/cgplan';
 import { currentPolicyHash, type EngineContext, type StreamObservation } from '../../apps/worker/src/engine';
 import { baseWorld, MINT, NOW_MS, POOL_A, POOL_B, POOL_C, type FixturePool, type World } from '../../packages/evidence/test/fixtures/world';
 
@@ -92,8 +93,11 @@ export function shared(env: Partial<Env> = {}): Shared {
 
 /** EngineContext wired like SentinelCore.engine(): conditions() reads the persisted kill switch at call time. */
 export function engineCtx(sh: Shared, fetch: FetchLike, budget: BudgetGate, stream: StreamObservation | null = null): EngineContext {
+  const cfg = settings(sh.env, 'live');
   return {
-    environment: 'live', settings: settings(sh.env, 'live'), env: sh.env, store: sh.store, keys: sh.keys, budget: budget as unknown as EngineContext['budget'], clock: sh.clock, fetch,
+    environment: 'live', settings: cfg, env: sh.env, store: sh.store, keys: sh.keys, budget: budget as unknown as EngineContext['budget'], clock: sh.clock, fetch,
+    // the CoinGecko plan state lives in the shared database, as in the Durable Object (meta)
+    cgPlan: new CoinGeckoPlan(sh.db, cfg.coingeckoPlan, () => sh.clock.now()),
     conditions: () => {
       const c: PolicyEvidence['conditions'] = [];
       if (sh.db.getMeta(KILL_SWITCH_META) === '1') c.push('KILL_SWITCH_ACTIVE');

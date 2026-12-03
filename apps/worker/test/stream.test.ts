@@ -15,24 +15,27 @@ class FakeSocket extends EventTarget {
 const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const POOL = 'C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg';
 
-function setup(opts: { allowed?: boolean; budget?: number } = {}) {
+function setup(opts: { allowed?: boolean; budget?: number; plan?: () => 'pro' | 'demo'; keyConfirmed?: () => boolean } = {}) {
   let now = 1_796_213_300_000;
   const sock = new FakeSocket();
   const obs: unknown[] = [];
   const states: string[] = [];
   let budget = opts.budget ?? 1000;
   let headersSeen: Record<string, string> = {};
+  let connects = 0;
   const sup = new StreamSupervisor({
     url: 'https://stream.coingecko.com/v1',
     apiKey: () => 'test-key-not-real',
+    ...(opts.plan ? { plan: opts.plan } : {}),
+    ...(opts.keyConfirmed ? { keyConfirmed: opts.keyConfirmed } : {}),
     allowed: () => opts.allowed ?? true,
     now: () => now,
     onObservation: (o) => obs.push(o),
     onStateChange: (s) => states.push(s),
     countMessage: () => budget-- > 0,
-    connect: async (_url, headers) => { headersSeen = headers; return sock as unknown as WebSocket; },
+    connect: async (_url, headers) => { connects++; headersSeen = headers; return sock as unknown as WebSocket; },
   });
-  return { sup, sock, obs, states, advance: (ms: number) => { now += ms; }, now: () => now, headers: () => headersSeen };
+  return { sup, sock, obs, states, advance: (ms: number) => { now += ms; }, now: () => now, headers: () => headersSeen, connects: () => connects };
 }
 
 describe('StreamSupervisor (fixture)', () => {
@@ -40,9 +43,82 @@ describe('StreamSupervisor (fixture)', () => {
     expect(parseExact('{"p":0.24153117016379202123,"t":1796213220}')).toEqual({ p: '0.24153117016379202123', t: '1796213220' });
   });
 
-  it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {
-    const t = setup();
+  it('Demo plan (no WebSocket access on Demo): never connects, never sends a key header, state DISABLED', async () => {
+    const t = setup({ plan: () => 'demo' });
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(0);
+    expect(t.headers()).toEqual({});
+    expect(t.sup.status()).toBe('DISABLED');
+  });
+
+  it('a plan that turns out to be Demo while connected closes the socket at the next sync', async () => {
+    let plan: 'pro' | 'demo' = 'pro';
+    const t = setup({ plan: () => plan });
     await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(1);
+    plan = 'demo';
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISABLED');
+    t.advance(120_000);
+    await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(1);
+  });
+
+  it('key type not confirmed yet (auto, no CoinGecko REST success in this instance): no connection, no key sent, no extra tick', async () => {
+    let confirmed = false;
+    const t = setup({ plan: () => 'pro', keyConfirmed: () => confirmed });
+    expect(await t.sup.sync([MINT])).toBeNull();
+    t.advance(120_000);
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(0);
+    expect(t.headers()).toEqual({});
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    // once REST has accepted the key the next pass connects, with the paid-plan header
+    confirmed = true;
+    expect(await t.sup.sync([MINT])).toBe(t.now() + 30_000);
+    expect(t.connects()).toBe(1);
+    expect(Object.keys(t.headers()).filter((k) => k.startsWith('x-cg-'))).toEqual(['x-cg-pro-api-key']);
+  });
+
+  it('key refused by CoinGecko REST while connected (keyConfirmed turns false): socket closed, DISCONNECTED, no reconnect until confirmed again', async () => {
+    let confirmed = true;
+    const t = setup({ plan: () => 'pro', keyConfirmed: () => confirmed });
+    await t.sup.sync([MINT]);
+    t.sock.emit({ type: 'confirm_subscription', identifier: '{"channel":"OnchainSimpleTokenPrice"}' });
+    expect(t.connects()).toBe(1);
+    confirmed = false; // e.g. REST answered KEY_REJECTED / WRONG_KEY_TYPE after the stream had opened
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    // the closed socket's own late 'close' event (a real WebSocket sends one) is not a drop: no DEGRADED, no reconnect timer
+    t.sock.dispatchEvent(Object.assign(new Event('close'), { code: 1000 }));
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    expect(t.states).not.toContain('DEGRADED');
+    expect(t.sup.diagnostics().nextReconnectAt).toBeNull();
+    t.advance(120_000);
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(1); // the key is not sent again while refused
+    confirmed = true;
+    t.sock.closed = false;
+    await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(2);
+    expect(t.sup.status()).toBe('CONNECTING');
+  });
+
+  it('suspend() (CoinGecko REST refused the key) closes at once and reports DISCONNECTED', async () => {
+    const t = setup({ plan: () => 'pro' });
+    await t.sup.sync([MINT]);
+    expect(t.sup.status()).toBe('CONNECTING');
+    t.sup.suspend('CoinGecko REST refused the key');
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISCONNECTED');
+  });
+
+  it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {
+    const t = setup({ plan: () => 'pro' });
+    await t.sup.sync([MINT]);
+    expect(Object.keys(t.headers()).filter((k) => k.startsWith('x-cg-'))).toEqual(['x-cg-pro-api-key']);
     expect(t.headers()['x-cg-pro-api-key']).toBe('test-key-not-real');
     expect(JSON.parse(t.sock.sent[0]!)).toEqual({ command: 'subscribe', identifier: '{"channel":"OnchainSimpleTokenPrice"}' });
     t.sock.emit({ code: 3000, message: 'Connection established', uuid: 'x' });

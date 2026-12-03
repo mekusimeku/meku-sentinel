@@ -31,12 +31,18 @@ independent verifier refuses anything that is not a current live ALLOW. It is av
 no trading, no wallets.
 
 ## How CoinGecko API is used (for the form)
-- REST, Analyst plan, server-side only:
+- Analyst plan: the hosted deployment works with the sponsor's paid (Analyst) key or with a free Demo key, server-side only, from the
+  Worker secret `COINGECKO_API_KEY`. The key type is detected (paid root `pro-api.coingecko.com` with `x-cg-pro-api-key`, Demo root
+  `api.coingecko.com` with `x-cg-demo-api-key`; each header only to its own host). With a Demo key there is no WebSocket price stream
+  (paid plans only), REST budgets are lower (30 calls per minute, 300 per day here) and any endpoint the Demo plan does not include
+  becomes a stated evidence gap (never a pass). `GET /api/v1/health` shows the plan in use.
+- REST:
   - `/onchain/networks/solana/tokens/{mint}?include=top_pools`: identity and eligible pools (WSOL, USDC or USDT counterparts only).
   - `/onchain/networks/solana/pools/{pool}/trades`: the timestamped price of the exact mint, in two independent pools.
   - `/onchain/networks/solana/pools/{pool}/ohlcv/minute`: the 5-minute return.
   - `/onchain/networks/solana/tokens/{mint}/info`: issuer context, the honeypot flag and the top-20 holder distribution.
-- WebSocket `OnchainSimpleTokenPrice`: watched mints are rechecked early on price moves (implemented; live verification pending the key).
+- WebSocket `OnchainSimpleTokenPrice` (paid plan): watched mints are rechecked early on price moves (implemented; live verification
+  pending the key).
 - The AI planner can call extra CoinGecko read tools (cross-pool price check, token-info authority cross-check, hourly OHLCV). They
   need the key: on the hosted app they are not live-verified until it is installed.
 - Budgets are enforced per minute and per day. Attribution ("On-chain data provided by GeckoTerminal · Powered by CoinGecko API")

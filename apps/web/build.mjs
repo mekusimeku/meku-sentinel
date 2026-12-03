@@ -45,7 +45,7 @@ const LAZY_SRC = new Map(Object.entries(LAZY).map(([k, rel]) => [path.join(here,
 const FORBIDDEN = [
   [/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write/, 'HTML injection sink'],
   [/\beval\(|new Function\(/, 'dynamic code evaluation'],
-  [/x-cg-pro-api-key|COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|BEGIN PRIVATE KEY/, 'secret marker'],
+  [/x-cg-(?:pro|demo)-api-key|COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|BEGIN PRIVATE KEY/, 'secret marker'],
   [/sendTransaction|signTransaction|swap\(/i, 'transaction code'],
 ];
 

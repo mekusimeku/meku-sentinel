@@ -1,9 +1,21 @@
 import { isSolanaAddress, parseProviderDecimal, type StreamStatus } from '@sentinel/contracts';
+import { CG_PRO_KEY_HEADER, type CgPlan } from '@sentinel/evidence';
 import type { StreamObservation } from './engine';
 
 export interface StreamDeps {
   url: string; // https://stream.coingecko.com/v1 (fetch-upgrade form of wss://)
   apiKey: () => string | null;
+  /**
+   * Effective CoinGecko plan (cgplan.ts); default 'pro'. The WebSocket API needs a paid plan (Basic and above; not on Demo:
+   * https://docs.coingecko.com/websocket), so under 'demo' the stream never connects and the paid-plan key header is never sent.
+   */
+  plan?: () => CgPlan;
+  /**
+   * Whether the key is confirmed for its plan (cgplan.ts keyConfirmed: CoinGecko REST has accepted the key in this instance and
+   * has not refused it since); default true. While false sync() closes any open socket, reports DISCONNECTED, opens no connection
+   * and asks for no extra tick: the next scheduler pass, after its REST rechecks, tries again.
+   */
+  keyConfirmed?: () => boolean;
   allowed: () => boolean; // live enabled, key present, kill switch off, access not ended, WS budget available
   now: () => number;
   onObservation: (o: StreamObservation) => void;
@@ -71,9 +83,14 @@ export class StreamSupervisor {
   async sync(mints: string[]): Promise<number | null> {
     this.desired = new Set(mints.filter((m) => isSolanaAddress(m)).slice(0, MAX_SUBSCRIPTIONS));
     const now = this.deps.now();
-    if (this.desired.size === 0 || !this.deps.allowed()) {
-      this.close(this.desired.size === 0 ? 'no active watches' : 'stream not allowed (disabled, no key, kill switch, access ended or budget)');
+    if (this.desired.size === 0 || !this.deps.allowed() || !this.paidPlan()) {
+      this.close(this.desired.size === 0 ? 'no active watches' : 'stream not allowed (disabled, no key, plan without WebSocket, kill switch, access ended or budget)');
       this.setState(this.desired.size === 0 ? 'DISCONNECTED' : 'DISABLED', 'sync');
+      return null;
+    }
+    if (!(this.deps.keyConfirmed?.() ?? true)) {
+      // key not confirmed yet, or refused by CoinGecko REST since: never send it as a paid-plan key, nor keep a socket opened with it
+      this.suspend('key not confirmed by CoinGecko REST');
       return null;
     }
     if (!this.ws) {
@@ -90,14 +107,20 @@ export class StreamSupervisor {
     return now + 30_000;
   }
 
+  /** The WebSocket is a paid-plan feature: never connect (nor send the paid-plan key header) under the Demo plan. */
+  private paidPlan(): boolean {
+    return (this.deps.plan?.() ?? 'pro') === 'pro';
+  }
+
   private async open(): Promise<void> {
     if (this.connecting) return;
     const key = this.deps.apiKey();
     if (!key) { this.setState('DISABLED', 'no key'); return; }
+    if (!this.paidPlan()) { this.setState('DISABLED', 'plan without WebSocket'); return; }
     this.connecting = true;
     this.setState('CONNECTING', 'open');
     try {
-      const headers = { Upgrade: 'websocket', 'x-cg-pro-api-key': key };
+      const headers = { Upgrade: 'websocket', [CG_PRO_KEY_HEADER]: key };
       let ws: WebSocket | null;
       if (this.deps.connect) ws = await this.deps.connect(this.deps.url, headers);
       else {
@@ -119,8 +142,10 @@ export class StreamSupervisor {
       this.subscribed.clear();
       this.handshake = { connectionEstablished: false, welcome: false, subscriptionConfirmed: false, tokensAcknowledged: 0 };
       ws.addEventListener('message', (ev: MessageEvent) => this.onMessage(ev));
-      ws.addEventListener('close', (ev: CloseEvent) => this.fail(`closed (${ev.code})`));
-      ws.addEventListener('error', () => this.fail('socket error'));
+      // Only the current socket's end counts: one this supervisor closed itself (close(), suspend(), fail()) has already been let go,
+      // and its later 'close' event must not turn a deliberate stop into DEGRADED with a reconnect.
+      ws.addEventListener('close', (ev: CloseEvent) => { if (this.ws === ws) this.fail(`closed (${ev.code})`); });
+      ws.addEventListener('error', () => { if (this.ws === ws) this.fail('socket error'); });
       this.send({ command: 'subscribe', identifier: CHANNEL });
     } catch (e) {
       this.fail(e instanceof Error ? e.message.replace(/[^\w .()-]/g, '').slice(0, 80) : 'connect failed');
@@ -215,6 +240,15 @@ export class StreamSupervisor {
     this.confirmed = false;
     this.lastError = this.lastError ?? null;
     void reason;
+  }
+
+  /**
+   * Closes the socket (if any) and reports DISCONNECTED: the key may not be used now (keyConfirmed() is false, e.g. CoinGecko REST
+   * refused it). sync() opens no new connection until keyConfirmed() is true again.
+   */
+  suspend(reason: string): void {
+    this.close(reason);
+    this.setState('DISCONNECTED', reason);
   }
 
   private setState(s: StreamStatus, reason: string): void {

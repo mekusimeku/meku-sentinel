@@ -4,6 +4,45 @@ All timestamps UTC. "LIVE" = observed against the real provider with the project
 documentation page named (fetched via Cloudflare Browser Rendering on the project owner's Cloudflare account because the
 build container's network policy does not allow docs.coingecko.com).
 
+## CoinGecko authentication: paid plans and Demo (added 2026-12-03)
+Sources (DOCS, as cited for the CoinGecko plan lane on 2026-12-03; not re-fetched from the build container, whose network policy does
+not allow docs.coingecko.com): https://docs.coingecko.com/demo/reference/authentication.md,
+https://docs.coingecko.com/reference/authentication.md, https://docs.coingecko.com/docs/errors-and-rate-limits.md,
+https://docs.coingecko.com/demo/reference/endpoint-overview.md, https://docs.coingecko.com/websocket.md.
+- Two REST roots, each with its own key header. Paid plans (Basic, Analyst, Lite, Pro, ...): `https://pro-api.coingecko.com/api/v3` with
+  `x-cg-pro-api-key`. Free Demo: `https://api.coingecko.com/api/v3` with `x-cg-demo-api-key`. Both also accept the key as a query
+  parameter; SENTINEL never puts a key in a URL.
+- A key used against the other plan's root is refused with a numeric code in the JSON body (`{"status":{"error_code":...}}`):
+  10011 = Demo key at the paid root (use `api.coingecko.com`); 10010 = paid key at the Demo root (use `pro-api.coingecko.com`).
+  10002 = API key missing (CoinGecko's wording; SENTINEL reports it as a refused key). 10005 = the endpoint is not included in the plan.
+- Demo limits: 100 calls per minute and 10,000 call credits per month. The WebSocket API needs a paid plan (Basic and above); Demo has none.
+- Every onchain endpoint SENTINEL uses is in the Demo plan (lead-verified 2026-12-03 against
+  https://docs.coingecko.com/demo/reference/endpoint-overview.md): `/onchain/networks/{network}/tokens/{address}` (`include=top_pools`),
+  `/pools/{pool}/trades`, `/pools/{pool}/ohlcv/{timeframe}`, `/tokens/{address}/info` (holders, beta) and `/trending_pools`. If CoinGecko
+  ever answers 10005 for one of them, SENTINEL records that evidence field as `ERROR` (never favourable evidence).
+
+How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgplan.ts):
+- `COINGECKO_API_PLAN` = `auto` (default) | `pro` (any paid plan) | `demo`. Under `auto` the first call goes to the stored detected plan,
+  else the paid root. An HTTP 401 with the wrong-root code of the plan in use (10011 at the paid root, 10010 at the Demo root) switches
+  to the other root once per request, stores the detected plan in the Durable Object, and retries the same call once; the retry
+  reserves its own budget unit first (a refused reservation is `BUDGET_DENIED`, no call). The switch attempt opens no circuit.
+- With `pro` or `demo` set, no switch happens: 10010/10011 become `WRONG_KEY_TYPE`, as does a 403 carrying them under `auto` (the
+  documented status for a key refusal is 401, so only a 401 switches). Other 401/403 codes (10002, none) are `KEY_REJECTED`. Both open
+  the 10-minute auth circuit. 10005 marks the field as not included in the plan, without a circuit.
+- Only the numeric `error_code` is parsed, from at most 4 KiB of the error body; CoinGecko's message text is never recorded.
+  Call notes read, for example, `HTTP 401 (CoinGecko error 10002) from pro-api.coingecko.com: CoinGecko API key missing or rejected`.
+- Each key header is bound to its host: `x-cg-pro-api-key` only to `pro-api.coingecko.com`, `x-cg-demo-api-key` only to
+  `api.coingecko.com`, never both on one request, never a key query parameter (packages/evidence/src/http.ts refuses it before any fetch).
+- Under Demo the REST caps are clamped to 30 per minute and 300 per day (300 x 31 days stays under the 10,000 monthly credits), and the
+  WebSocket stays off (`PLAN_NOT_SUPPORTED`). With any `COINGECKO_API_PLAN` the WebSocket also waits, after every Durable Object
+  start, until CoinGecko REST has accepted the key in that instance (a paid key never stores a detection, a stored one may predate a
+  key change, and a pinned plan may not match the key), and it closes and stays closed while REST reports the key refused
+  (`KEY_REJECTED` / `WRONG_KEY_TYPE`), so a Demo or refused key is never sent to `stream.coingecko.com` as `x-cg-pro-api-key`. Watch
+  rechecks run before the stream is reconciled, so a paid key gets its stream in the same scheduler pass as its first recheck (at most
+  30 s after a start with active watches).
+- Not yet observed LIVE with a Demo key (no key is installed on the hosted Worker); verified offline against fakes that answer with the
+  documented codes (packages/evidence/test/cgplan.test.ts, tests/unit/cg-plan.test.ts, apps/worker/test/coingecko-plan.integration.test.ts).
+
 ## CoinGecko REST (Analyst plan)
 - LIVE 2026-12-02T12:08:21Z `GET /api/v3/ping` -> 200. `GET /api/v3/key`: plan reported as "Other", 500 requests/minute,
   500,000 monthly call credits.
@@ -34,6 +73,8 @@ build container's network policy does not allow docs.coingecko.com).
 
 ## CoinGecko WebSocket (beta) — DOCS https://docs.coingecko.com/websocket/index.md and /websocket/onchainsimpletokenprice.md (read 2026-12-02)
 - Endpoint `wss://stream.coingecko.com/v1`; key as query `x_cg_pro_api_key` **or** header `x-cg-pro-api-key` (SENTINEL uses the header only).
+- Paid plans only (Basic and above; https://docs.coingecko.com/websocket.md). Under the Demo plan SENTINEL never opens the stream and never sends
+  the paid-plan header; health and `/api/v1/stream/status` report `DISABLED` with reason `PLAN_NOT_SUPPORTED`.
 - Analyst plan: 10 concurrent connections, 100 subscriptions per channel per socket, 0.1 credit per response returned.
 - Server pings every 10 s; connection closed if no pong within 20 s. Reconnect with exponential backoff on planned disconnects.
 - Beta; excluded from the CoinGecko API SLA.

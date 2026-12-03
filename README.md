@@ -88,9 +88,19 @@ deployed commit are re-run at the release commit before submission.
   trace says so, and only server sentences are shown.
 
 ## How CoinGecko API is used
-Analyst plan, server-side only (header `x-cg-pro-api-key`). The key is read from the Worker secret `COINGECKO_API_KEY` **once it is
-installed (not yet, see the status box above)**. It never reaches the browser, logs or this repo. Details and sampled latencies (measured
-from the build container with the key) are in [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md).
+Server-side only. The key is read from the Worker secret `COINGECKO_API_KEY` **once it is installed (not yet, see the status box
+above)**. It never reaches the browser, logs, call records, health output or this repo. Either key type works:
+
+| Key | REST root | Key header | WebSocket |
+|---|---|---|---|
+| Paid plan (Analyst and other paid plans) | `https://pro-api.coingecko.com/api/v3` | `x-cg-pro-api-key` | yes |
+| Demo (free) | `https://api.coingecko.com/api/v3` | `x-cg-demo-api-key` | no (paid plans only) |
+
+The optional plain variable `COINGECKO_API_PLAN` (`auto`, the default, `pro` or `demo`) selects the plan. Under `auto` SENTINEL starts
+at the paid root and, if CoinGecko answers that the key is a Demo key (HTTP 401, error 10011), switches to the Demo root once, stores
+that, and retries the same call once through the same budget gate (and symmetrically for 10010). Each header is sent only to its own
+host, never both, never in a URL. `GET /api/v1/health` shows `providers.coingeckoRest.plan`, `planSource` and `reason`. Details,
+error codes and sampled latencies (measured from the build container with the key) are in [docs/PROVIDER_NOTES.md](docs/PROVIDER_NOTES.md).
 | Endpoint / channel | Used for |
 |---|---|
 | `GET /onchain/networks/solana/tokens/{mint}?include=top_pools` | token identity and candidate pools. Only pools against recognized counterparts (WSOL, USDC, USDT) that traded in the last hour are eligible. The largest reported reserve among them is primary, the next is the cross-check, and excluded pools are counted in facts |
@@ -99,9 +109,13 @@ from the build container with the key) are in [docs/PROVIDER_NOTES.md](docs/PROV
 | `GET /onchain/networks/solana/tokens/{mint}/info` | issuer context (listed, GeckoTerminal-verified, honeypot flag) and top-20 holder distribution (beta) |
 | `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour` | AI tool `ohlcv_context_1h` (context only) |
 | `GET /onchain/networks/solana/trending_pools` | demo catalog: one long-tail sample selected by a fixed, outcome-blind rule |
-| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks. Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
+| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks (paid plan only; under Demo the stream stays off with reason `PLAN_NOT_SUPPORTED` and watches use scheduled rechecks; it opens only after CoinGecko REST has accepted the key since the Worker last started and stays closed while REST reports the key refused, so a Demo or refused key is never sent to it). Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
 
-Budgets: 60 REST calls per minute and 5,000 per day, with background work capped at 80 %. WebSocket messages are accounted at 0.1 credit each. A 401/403 opens a 10-minute circuit. Attribution
+Budgets: 60 REST calls per minute and 5,000 per day on a paid plan, clamped to 30 per minute and 300 per day under Demo (Demo allows
+100 calls per minute and 10,000 credits per month, so this keeps a hosted demo inside the month). Background work is capped at 80 %, and
+per-client and per-network shares are taken of the caps in force. WebSocket messages are accounted at 0.1 credit each. A key refusal
+(401/403, for example error 10002) opens a 10-minute circuit; the one-time plan switch and an endpoint outside the plan (10005) do not.
+No refusal ever produces `ALLOW`: the affected evidence becomes `ERROR`. Attribution
 ("On-chain data provided by GeckoTerminal · Powered by CoinGecko API") appears with the market evidence in each result, with GeckoTerminal
 pool links, and in the page footer.
 

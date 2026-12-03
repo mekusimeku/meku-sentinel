@@ -1,4 +1,5 @@
 import type { Environment } from '@sentinel/contracts';
+import { parseCgPlanSetting, type CgPlanSetting } from '@sentinel/evidence';
 
 export interface Env {
   SENTINEL_CORE: DurableObjectNamespace;
@@ -9,7 +10,9 @@ export interface Env {
   SENTINEL_PUBLIC_ORIGIN?: string; // e.g. https://meku-sentinel.mekusi-team.workers.dev
   SENTINEL_AUDIENCE?: string;
   SENTINEL_LIVE_ENABLED?: string; // 'true' to allow live provider calls
-  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339, CoinGecko Analyst access end
+  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339, end of the sponsored CoinGecko API access
+  /** 'auto' (default: detected from CoinGecko's error codes) | 'pro' (any paid plan) | 'demo'; anything else means 'auto'. */
+  COINGECKO_API_PLAN?: string;
   COINGECKO_REST_DAILY_CAP?: string;
   COINGECKO_REST_RPM_CAP?: string;
   COINGECKO_WS_URL?: string;
@@ -48,7 +51,8 @@ export interface Settings {
    * frees space. Far below Cloudflare's 10 GB per-object limit, so sessions, keys, receipt status and re-checks keep working.
    */
   storageGuardBytes: number;
-  coingeckoBase: string;
+  /** COINGECKO_API_PLAN: the configured plan; the effective plan (auto: detected and stored) is in cgplan.ts. */
+  coingeckoPlan: CgPlanSetting;
   coingeckoWsUrl: string;
   solanaRpcUrl: string;
   solanaRpcFallbacks: string[];
@@ -86,7 +90,7 @@ export function settings(env: Env, environment: Environment): Settings {
     maxWatches: int(env.SENTINEL_MAX_WATCHES, 10, 0, 25),
     maxWatchesPerSession: 2,
     storageGuardBytes: (environment === 'live' ? int(env.SENTINEL_STORAGE_GUARD_MB, 4096, 64, 8192) : int(env.SENTINEL_REPLAY_STORAGE_GUARD_MB, 1024, 64, 8192)) * 1024 * 1024,
-    coingeckoBase: 'https://pro-api.coingecko.com/api/v3',
+    coingeckoPlan: parseCgPlanSetting(env.COINGECKO_API_PLAN),
     coingeckoWsUrl: env.COINGECKO_WS_URL && /^https:\/\/stream\.coingecko\.com\/[A-Za-z0-9/_-]*$/.test(env.COINGECKO_WS_URL) ? env.COINGECKO_WS_URL : 'https://stream.coingecko.com/v1',
     // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe
     // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.

@@ -226,3 +226,56 @@ Contract and behaviour changes of the worker lane's final-review fixes (all addi
     no metadata or is 23 h old is written again).
   - The daily key change lets one network appear as two for up to 2 h (a session created just before 00:00 can start a 1 h watch at
     its end), not 1 h; docs/RUNBOOK.md and docs/THREAT_MODEL.md now say so, and the storage bounds count it.
+
+## CoinGecko plan support, 2026-12-03
+Paid plans and the free Demo plan, selected by `COINGECKO_API_PLAN` and detected from CoinGecko's documented error codes. All
+additive for clients unless noted.
+- Configuration: plain var `COINGECKO_API_PLAN` = `auto` (default; `apps/worker/wrangler.jsonc`, `.env.example`) | `pro` | `demo`;
+  anything else means `auto` (`parseCgPlanSetting`). Worker `Env.COINGECKO_API_PLAN?`. `Settings.coingeckoPlan: CgPlanSetting`
+  **replaces** `Settings.coingeckoBase` (internal; the root now follows the effective plan).
+- `@sentinel/evidence` `http.ts`: `COINGECKO_DEMO_HOST` (`api.coingecko.com`), `CG_PRO_KEY_HEADER` (`x-cg-pro-api-key`),
+  `CG_DEMO_KEY_HEADER` (`x-cg-demo-api-key`); `CG_API_KEY_HEADER` stays as an alias of the paid header. `requestJson` refuses with
+  `CONFIG` before any fetch: a key header for a host other than its own, more than one key header, and a key query parameter.
+  `HttpRequest` gains `readProviderErrorCode?` (on 401/403 read at most 4 KiB of the body for a numeric `status.error_code`) and
+  `unreportedErrors?: Array<{ status: 401 | 403; code }>` (attempts matching both the status and the code are not reported to the
+  budget gate, so they open no circuit; their budget unit stays spent. Round-2 fix: was `unreportedErrorCodes?`, matched on either
+  status). `HttpFailure` gains `providerErrorCode?`. A 401/403 failure detail with a code reads
+  `HTTP 401 (CoinGecko error 10002)`; the provider's message is never kept.
+- `@sentinel/evidence` `cgplan.ts` (new, exported): `CgPlan` (`'pro'|'demo'`), `CgPlanSetting`, `CG_ENDPOINTS` (root, host and key
+  header per plan), `CG_ERROR` (10002 / 10005 / 10010 / 10011), `WRONG_ROOT_CODE`, `otherCgPlan`, `cgSession(...)`, `cgRequest(env,
+  session, { route, path, maxBodyBytes, exactNumbers?, timeoutMs? }, calls)` (at most one plan switch per request, on HTTP 401 with
+  the wrong-root code only: a 403 with 10010/10011 is a `WRONG_KEY_TYPE` refusal, reported; the retry reserves budget like every
+  attempt), `cgFailureNote`, `cgRouteLabel`, types `CgSession`, `CgAuthFailure`, `CgAuthReason`
+  (`KEY_REJECTED`|`WRONG_KEY_TYPE`), `CgRefusal` (adds `PLAN_RESTRICTED`), `CgRequest`, `CgResult`.
+- `EvidenceDeps.coingecko` gains `plan?: CgPlanSetting` (default `'auto'`: it starts at `baseUrl`'s plan and may switch once per
+  request on 10010/10011; pass `'pro'` to keep the old fixed behaviour), `onPlanDetected?(plan)` and `onAuthFailure?(failure)`. `baseUrl` may be either root (`normalizeCgBaseUrl` accepts exactly the two).
+- `ProviderCallRecord.route` of CoinGecko REST calls now ends with ` [<host>]` (e.g. `GET /onchain/networks/solana/tokens/{mint}
+  [api.coingecko.com]`), like RPC records. Fact routes are unchanged (fact digests unaffected). Field notes for 401/403 name the
+  host and the code: `HTTP 401 (CoinGecko error 10002) from pro-api.coingecko.com: CoinGecko API key missing or rejected`; other
+  notes are unchanged. A 10005 refusal makes the field ERROR (`endpoint not included in this CoinGecko API plan`).
+- Worker `apps/worker/src/cgplan.ts` (new): `CoinGeckoPlan` (effective plan and `source`: `config` | `detected` | `default`;
+  detection stored in meta `coingecko_plan_detected`, last key refusal in meta `coingecko_auth_failure` as `{ at, reason, code }`),
+  `CgPlanPort`, `DEMO_REST_CAPS` (30 / minute, 300 / day), `effectiveRestCaps`. `EngineContext.cgPlan?: CgPlanPort` (absent: the
+  configured plan, `pro` under `auto`).
+- `SqlBudget` constructor takes `BudgetCaps | (() => BudgetCaps)`; `caps` is a getter read at every reservation. The SentinelCore
+  passes the effective caps (Demo: `min(restRpmCap, 30)`, `min(restDailyCap, 300)`); all shares apply to them. `POST /api/v1/sessions`
+  `limits.coingeckoDailyCallsPerClient` / `PerNetwork` follow the effective daily cap.
+- `StreamDeps.plan?: () => CgPlan`: under `demo` the stream never connects and the paid key header is never sent.
+  `StreamDeps.keyConfirmed?: () => boolean` (default true; round-2 fix, widened in round 3 below): while false the stream opens no
+  connection. The SentinelCore passes `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)`: only a CoinGecko REST success in this Durable
+  Object instance confirms it, so after a restart a Demo key is never sent to the stream as the paid key.
+  `StreamReason` gains `PLAN_NOT_SUPPORTED` (health `providers.coingeckoWs.reason`, `GET /api/v1/stream/status` `reason`), checked
+  after `ACCESS_ENDED` and before `WS_DISABLED`.
+- `GET /api/v1/health` `providers.coingeckoRest` gains `plan` (`'pro'|'demo'|null`), `planSource` (`'config'|'detected'|'default'|null`)
+  and `reason` (`null` | `NOT_LIVE` | `KILL_SWITCH` | `LIVE_DISABLED` | `NO_API_KEY` | `ACCESS_ENDED` | `KEY_REJECTED` |
+  `WRONG_KEY_TYPE` | `CIRCUIT_OPEN`; type `CoingeckoRestReason` in core.ts); `budget.restMinuteCap` / `restDailyCap` report the
+  effective caps. The web guard (`apps/web/src/guards.ts`) accepts the new optional fields; the Developers screen shows the plan.
+- Test seam: the fake providers (`apps/worker/test/fake-providers.mjs`) serve both CoinGecko hosts, enforce the key header per host
+  (`keyPlan` in `/scenario`), and `/calls` returns `{ calls, auth }` (which header reached which host; never the key).
+- Round 3 (2026-12-03, behaviour only; no field, route or enum added): `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)` is the same for
+  every `COINGECKO_API_PLAN` (a pinned plan is no longer confirmed by configuration) and is false while the last key refusal
+  (`KEY_REJECTED` / `WRONG_KEY_TYPE`, meta `coingecko_auth_failure`) is as new as or newer than the last CoinGecko REST success.
+  While it is false `StreamSupervisor.sync()` also closes an open socket and reports `DISCONNECTED`. New `StreamSupervisor.suspend(reason)`
+  (close and report `DISCONNECTED`); the SentinelCore calls it as soon as evidence collection reports a key refusal. A socket the
+  supervisor has let go no longer turns its own late `close`/`error` event into `DEGRADED` with a reconnect. Health: while REST shows
+  `KEY_REJECTED` or `WRONG_KEY_TYPE`, `providers.coingeckoWs` reads `DISCONNECTED` with `reason: null` (watches active).

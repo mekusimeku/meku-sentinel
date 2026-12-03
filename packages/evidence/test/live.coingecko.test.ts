@@ -1,26 +1,31 @@
 /**
  * LIVE test (opt-in: SENTINEL_LIVE_TESTS=1 AND a COINGECKO_API_KEY; skipped otherwise, so it is never counted as a unit
  * pass — there is deliberately no always-passing placeholder test in this file).
- * Runs the CoinGecko portion of mandatory collection against the real CoinGecko Pro onchain API for
+ * Runs the CoinGecko portion of mandatory collection against the real CoinGecko onchain REST API for
  * JUP and for one long-tail mint chosen at runtime from /onchain/networks/solana/new_pools, with the Solana RPC
  * deliberately pointed at an unreachable host (every RPC field must become ERROR, never OK).
  * A hard in-test budget caps CoinGecko calls. The API key comes only from COINGECKO_API_KEY and is never printed.
+ * COINGECKO_API_PLAN (auto | pro | demo; default auto) is honoured exactly as in the Worker: a paid key uses
+ * pro-api.coingecko.com, a Demo key api.coingecko.com; under auto the first call detects the key type (at most one extra call).
  * Writes a sanitized summary to test-results/live-coingecko.json (gitignored).
  */
 import { describe, expect, it } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { evidenceDigest, factDigest, isSolanaAddress, parseProviderDecimal, parseRfc3339, systemClock, type BudgetGate, type ProviderCallRecord } from '@sentinel/contracts';
-import { collectMandatoryEvidence, runOptionalTool, type EvidenceBundle, type EvidenceDeps } from '@sentinel/evidence';
+import { CG_ENDPOINTS, cgRequest, cgSession, collectMandatoryEvidence, parseCgPlanSetting, runOptionalTool, type CgPlan, type EvidenceBundle, type EvidenceDeps } from '@sentinel/evidence';
 import { TEST_POLICY } from './fixtures/policy';
 
 const KEY = process.env.COINGECKO_API_KEY ?? '';
 /** Both the explicit opt-in and a key are required; without them every test here is reported as skipped. */
 const LIVE = process.env.SENTINEL_LIVE_TESTS === '1' && KEY.length > 0;
-const CG_BASE = 'https://pro-api.coingecko.com/api/v3';
+const PLAN = parseCgPlanSetting(process.env.COINGECKO_API_PLAN);
+/** Effective plan, shared by every test in this file (detected once under auto, like the Worker's stored detection). */
+let plan: CgPlan = PLAN === 'demo' ? 'demo' : 'pro';
+const onPlanDetected = (p: CgPlan): void => { plan = p; };
 const UNREACHABLE_RPC = 'https://rpc.unreachable.invalid/';
 const JUP = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const MAJORS = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB']);
-const MAX_CG_CALLS = 12;
+const MAX_CG_CALLS = 13; // 12 + at most one plan-detection call under auto
 
 let cgCalls = 0;
 const budget: BudgetGate = {
@@ -40,7 +45,7 @@ function deps(): EvidenceDeps {
     clock: systemClock,
     budget,
     priority: 'interactive',
-    coingecko: { baseUrl: CG_BASE, apiKey: KEY },
+    coingecko: { baseUrl: CG_ENDPOINTS[plan].root, apiKey: KEY, plan: PLAN, onPlanDetected },
     solana: { rpcUrl: UNREACHABLE_RPC },
     limits: { timeoutMs: 6000 },
   };
@@ -80,13 +85,13 @@ async function checkBundle(b: EvidenceBundle): Promise<void> {
   await expect(evidenceDigest(b.facts)).resolves.toMatch(/^[0-9a-f]{64}$/);
   const json = JSON.stringify(b);
   if (KEY.length >= 8) expect(json).not.toContain(KEY);
-  expect(json).not.toContain('x-cg-pro-api-key');
-  const tokenCall = b.calls.find((c) => c.route === 'GET /onchain/networks/solana/tokens/{mint}');
+  expect(json).not.toMatch(/x-cg-(?:pro|demo)-api-key/);
+  const tokenCall = b.calls.find((c) => c.route === `GET /onchain/networks/solana/tokens/{mint} [${CG_ENDPOINTS[plan].host}]`);
   expect(tokenCall?.outcome).toBe('OK');
 }
 
 describe.skipIf(!LIVE)('LIVE CoinGecko onchain evidence (opt-in)', () => {
-  const out: Record<string, unknown> = { environment: 'LIVE CoinGecko Pro REST; Solana RPC deliberately unreachable', startedAt: new Date().toISOString() };
+  const out: Record<string, unknown> = { environment: `LIVE CoinGecko REST (COINGECKO_API_PLAN=${PLAN}); Solana RPC deliberately unreachable`, startedAt: new Date().toISOString() };
 
   it('JUP: market evidence from CoinGecko, RPC fields ERROR', { timeout: 90_000 }, async () => {
     const b = await collectMandatoryEvidence(deps(), JUP, TEST_POLICY);
@@ -103,10 +108,13 @@ describe.skipIf(!LIVE)('LIVE CoinGecko onchain evidence (opt-in)', () => {
   });
 
   it('long-tail mint chosen at runtime from new_pools', { timeout: 90_000 }, async () => {
-    expect(await budget.reserve('COINGECKO_REST', 1, 'interactive')).toEqual({ ok: true });
-    const res = await fetch(`${CG_BASE}/onchain/networks/solana/new_pools`, { headers: { 'x-cg-pro-api-key': KEY, accept: 'application/json' }, redirect: 'manual' });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { data: Array<{ attributes: Record<string, unknown>; relationships: Record<string, { data: { id: string } }> }> };
+    // Same plan-aware request path as the Worker (root + key header of the plan in use, budget-gated, no redirects).
+    const session = cgSession({ setting: PLAN, start: plan, apiKey: KEY, onPlanDetected });
+    const env = { fetch: (u: string, i?: RequestInit) => fetch(u, i), clock: systemClock, budget, priority: 'interactive' as const, allowedHosts: new Set([CG_ENDPOINTS.pro.host, CG_ENDPOINTS.demo.host]), timeoutMs: 6000, maxRetries: 0, sleep: async () => undefined, random: () => 0.5 };
+    const res = await cgRequest(env, session, { route: 'GET /onchain/networks/solana/new_pools', path: '/onchain/networks/solana/new_pools', maxBodyBytes: 600 * 1024 }, []);
+    expect(res.ok, res.ok ? '' : `${res.host} ${res.httpStatus ?? res.outcome}`).toBe(true);
+    if (!res.ok) return;
+    const body = res.data as { data: Array<{ attributes: Record<string, unknown>; relationships: Record<string, { data: { id: string } }> }> };
     const rule = 'first new_pools entry (provider order, newest first) whose base token is not wSOL/USDC/USDT, reserve_in_usd >= 1000 and m5 buys+sells >= 1';
     let chosen: { mint: string; pool: string } | null = null;
     for (const p of body.data) {
@@ -128,6 +136,7 @@ describe.skipIf(!LIVE)('LIVE CoinGecko onchain evidence (opt-in)', () => {
 
   it('writes the sanitized live summary', () => {
     out.coingeckoCallsUsed = cgCalls;
+    out.coingeckoPlan = { setting: PLAN, effective: plan };
     out.finishedAt = new Date().toISOString();
     const dir = new URL('../../../test-results/', import.meta.url);
     mkdirSync(dir, { recursive: true });

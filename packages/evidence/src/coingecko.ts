@@ -16,7 +16,7 @@ import {
 import { JsonNumber } from './json';
 import { sanitizeText } from './text';
 import type { PoolActivity, PoolCandidate } from './types';
-import { COINGECKO_PRO_HOST } from './http';
+import { COINGECKO_DEMO_HOST, COINGECKO_PRO_HOST } from './http';
 
 export const CG_ROUTES = {
   token: 'GET /onchain/networks/solana/tokens/{mint}',
@@ -42,7 +42,10 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** Returns the normalized base URL (https://pro-api.coingecko.com/api/v3) or null when not the fixed Pro endpoint. */
+/**
+ * Returns the normalized base URL, exactly one of the two documented CoinGecko REST roots: https://pro-api.coingecko.com/api/v3
+ * (paid plans) or https://api.coingecko.com/api/v3 (Demo plan); null for anything else.
+ */
 export function normalizeCgBaseUrl(baseUrl: string): string | null {
   let u: URL;
   try {
@@ -50,11 +53,12 @@ export function normalizeCgBaseUrl(baseUrl: string): string | null {
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== COINGECKO_PRO_HOST || u.username || u.password || u.search || u.hash) return null;
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || (host !== COINGECKO_PRO_HOST && host !== COINGECKO_DEMO_HOST) || u.username || u.password || u.search || u.hash) return null;
   if (u.port !== '' && u.port !== '443') return null;
   const path = u.pathname.replace(/\/+$/, '');
   if (path !== '/api/v3') return null;
-  return `https://${COINGECKO_PRO_HOST}/api/v3`;
+  return `https://${host}/api/v3`;
 }
 
 function assertAddress(a: string, what: string): void {

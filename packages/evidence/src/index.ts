@@ -26,7 +26,27 @@ export { decodeMintAccount, EXTENSION_TYPE_NAMES } from './mint-decoder';
 export { CG_ROUTES } from './coingecko';
 export { RPC_ROUTES } from './solana';
 export { sanitizeText } from './text';
-export { COINGECKO_PRO_HOST, DEFAULT_TIMEOUT_MS, DEFAULT_CG_MAX_BODY_BYTES, DEFAULT_RPC_MAX_BODY_BYTES, MAX_RETRIES } from './http';
+export { COINGECKO_PRO_HOST, COINGECKO_DEMO_HOST, CG_PRO_KEY_HEADER, CG_DEMO_KEY_HEADER, DEFAULT_TIMEOUT_MS, DEFAULT_CG_MAX_BODY_BYTES, DEFAULT_RPC_MAX_BODY_BYTES, MAX_RETRIES } from './http';
+// Additive (CoinGecko plan support, 2026-12-03): paid and Demo plans, plan detection from CoinGecko's documented error codes.
+export {
+  CG_ENDPOINTS,
+  CG_ERROR,
+  WRONG_ROOT_CODE,
+  cgRequest,
+  cgSession,
+  cgFailureNote,
+  cgRouteLabel,
+  parseCgPlanSetting,
+  otherCgPlan,
+  type CgPlan,
+  type CgPlanSetting,
+  type CgSession,
+  type CgAuthFailure,
+  type CgAuthReason,
+  type CgRefusal,
+  type CgRequest,
+  type CgResult,
+} from './cgplan';
 // Additive (ops review fix SECURITY-4): the hardened helper, so Worker-side catalog reads use the same allowlist, budget,
 // circuit accounting, redirect refusal and streamed body cap as evidence collection.
 export { requestJson, defaultRandom, defaultSleep, CG_API_KEY_HEADER, type HttpEnv, type HttpRequest, type HttpResult } from './http';
