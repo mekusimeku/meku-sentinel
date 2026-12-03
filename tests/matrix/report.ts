@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reportRun } from './run-stamp';
 
 export interface MatrixRow {
   id: string;
@@ -29,6 +30,7 @@ export function writeMatrixReport(family: string, rows: readonly MatrixRow[], me
   const body = {
     family,
     environment: 'unit (pure policy kernel over synthetic fixtures; no network)',
+    run: reportRun(),
     total: rows.length,
     passed,
     failed: rows.length - passed,

@@ -27,6 +27,7 @@ import type { PolicyEvidence } from '@sentinel/contracts';
 import { collectMandatoryEvidence, MAX_RETRIES } from '@sentinel/evidence';
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
 import { baseWorld, fakeEnv, MINT, POOL_A, POOL_B, TEST_API_KEY, type Endpoint, type Fault, type FaultVariant, type World } from '../../packages/evidence/test/fixtures/world';
+import { reportRun } from './run-stamp';
 
 /** Real USDC mint: an eligible counterpart under the published policy, so the fault-free decision can be ALLOW. */
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -283,6 +284,7 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
         {
           family: 'provider_fault',
           environment: 'fixture (synthetic schema-shaped payloads, fault-injecting fake fetch, injected clock); no network',
+          run: reportRun(),
           invariant: 'no favorable result on missing required evidence',
           total: cases.length,
           executed: reports.length,

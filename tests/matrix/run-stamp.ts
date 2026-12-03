@@ -1,0 +1,81 @@
+/**
+ * Binds verification-matrix reports to one test run (test harness only; Node fs + git).
+ *
+ * A vitest globalSetup (tests/matrix/global-setup.ts) calls beginMatrixRun() once per invocation: it creates a random run id,
+ * records git HEAD (when git is available) and writes test-results/run-stamp.json. Every report writer (tests/matrix/report.ts,
+ * packages/client/test/matrix-support.ts, the inline agent_fault / provider_fault writers and the workerd sink
+ * apps/worker/test/matrix/report-sink.ts) copies that stamp into its test-results/matrix-<family>.json as `run`.
+ * scripts/matrix-total.mjs accepts a total only when all 9 reports carry the same run id and were written at the current HEAD,
+ * so reports left over from an earlier run or another commit can never add up to 1000/1000.
+ */
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export interface RunStamp {
+  /** Random per-invocation id (UUID v4). */
+  id: string;
+  /** `git rev-parse HEAD` at the start of the run, or null when git is unavailable. */
+  head: string | null;
+  /** Tracked files differed from HEAD at the start of the run (null when git is unavailable). */
+  dirty: boolean | null;
+  startedAt: string;
+  /** The vitest projects of this invocation. */
+  projects: string[];
+}
+
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const RESULTS_DIR = join(ROOT, 'test-results');
+export const RUN_STAMP_FILE = join(RESULTS_DIR, 'run-stamp.json');
+/** Process-wide marker: the first globalSetup of an invocation stamps the run, the others (other projects) reuse it. */
+export const RUN_ENV = 'SENTINEL_MATRIX_RUN_ID';
+/** Family report files (the same pattern scripts/matrix-total.mjs reads). */
+export const REPORT_FILE_RE = /^matrix-[a-z_]+\.json$/;
+
+function git(args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Starts (or, later in the same process, reuses) the run stamp. `clear` deletes every family report first: done when the
+ * invocation runs both matrix projects, so a full run never leaves an older family report behind.
+ */
+export function beginMatrixRun(projects: string[], clear: boolean): RunStamp {
+  const existing = process.env[RUN_ENV];
+  if (existing) {
+    const cur = readRunStamp();
+    if (cur && cur.id === existing) return cur;
+  }
+  mkdirSync(RESULTS_DIR, { recursive: true });
+  if (clear) for (const f of readdirSync(RESULTS_DIR)) if (REPORT_FILE_RE.test(f)) rmSync(join(RESULTS_DIR, f), { force: true });
+  const head = git(['rev-parse', 'HEAD']);
+  const status = head === null ? null : git(['status', '--porcelain', '--untracked-files=no']);
+  const stamp: RunStamp = { id: randomUUID(), head, dirty: status === null ? null : status.length > 0, startedAt: new Date().toISOString(), projects: [...projects].sort() };
+  writeFileSync(RUN_STAMP_FILE, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
+  process.env[RUN_ENV] = stamp.id;
+  return stamp;
+}
+
+/** The stamp of the current run, or null (no run stamped yet, or an unreadable file). */
+export function readRunStamp(): RunStamp | null {
+  try {
+    if (!existsSync(RUN_STAMP_FILE)) return null;
+    const v = JSON.parse(readFileSync(RUN_STAMP_FILE, 'utf8')) as Partial<RunStamp>;
+    if (typeof v.id !== 'string' || typeof v.startedAt !== 'string') return null;
+    return { id: v.id, head: typeof v.head === 'string' ? v.head : null, dirty: typeof v.dirty === 'boolean' ? v.dirty : null, startedAt: v.startedAt, projects: Array.isArray(v.projects) ? v.projects.filter((x): x is string => typeof x === 'string') : [] };
+  } catch {
+    return null;
+  }
+}
+
+/** The `run` block every matrix report carries (null when no run was stamped, which matrix-total refuses). */
+export function reportRun(): Omit<RunStamp, 'projects'> | null {
+  const s = readRunStamp();
+  return s ? { id: s.id, head: s.head, dirty: s.dirty, startedAt: s.startedAt } : null;
+}

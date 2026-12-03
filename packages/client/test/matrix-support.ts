@@ -4,6 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { reportRun } from '../../../tests/matrix/run-stamp';
 
 export interface MatrixCase {
   id: string;
@@ -41,6 +42,7 @@ export function writeReport(family: string, environment: string, reports: CaseRe
     environment,
     generatedAt: new Date().toISOString(),
     node: process.version,
+    run: reportRun(),
     total: sorted.length,
     passed: sorted.filter((r) => r.pass).length,
     failed: sorted.filter((r) => !r.pass).length,
