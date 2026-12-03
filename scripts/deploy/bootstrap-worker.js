@@ -18,7 +18,12 @@ export default {
       const body = await req.text();
       if (body.length > 65536) return new Response('too large', { status: 413 });
       if ((await hex(body)) !== m[1]) return new Response('hash mismatch', { status: 400 });
-      if ((await env.DEPLOY_STAGING.get(`chunk-${m[1]}`)) === null) await env.DEPLOY_STAGING.put(`chunk-${m[1]}`, body, { expirationTtl: 86400 });
+      // A stored chunk (same bytes) is not written again while it is younger than 23 h; an absent, older or metadata-less copy is
+      // written (again) with metadata { at }, so it outlives this deploy (its TTL is 24 h; CHUNK_TRUST_MS in staging.ts).
+      const { value, metadata } = await env.DEPLOY_STAGING.getWithMetadata(`chunk-${m[1]}`);
+      const at = value !== null && typeof metadata?.at === 'number' && Number.isFinite(metadata.at) ? metadata.at : null;
+      const now = Date.now();
+      if (at === null || now - at >= 82_800_000) await env.DEPLOY_STAGING.put(`chunk-${m[1]}`, body, { expirationTtl: 86400, metadata: { at: now } });
       return new Response(null, { status: 204 });
     }
     return new Response('MEKU SENTINEL is being deployed. Please check back shortly.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } });
