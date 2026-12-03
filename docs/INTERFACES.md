@@ -153,6 +153,12 @@ Behaviour changes (stricter or more accurate only):
 - `@sentinel/agent`: `checkProse` refuses allegation wording as `POLICY_OVERRIDE`. The EXPLAIN system prompt gains rule 6,
   and the EXPLAIN user JSON gains `capabilities[]` (`name`, `class`, `disposition`, `active`, `evidence_ids`) for the
   capabilities that are not ALLOW (additive).
+- Round 2 (same day, after the lane's adversarial verification): the allegation vocabulary covers close variants (stems
+  anchored at a word start; the exact list is in docs/AI_PROVIDER.md rule 6). In the EXPLAIN input, the capability
+  `PROVIDER_HONEYPOT_FLAG` is named "provider reported transfer restrictions" instead of its enum label. In
+  `@sentinel/policy`, `CapabilityAssessment.controller` is a decoded authority only when it is a valid Solana address other
+  than the all-zero key (a malformed value gives `null`, consistent with the basis text). Stricter or more accurate only;
+  no decision changes and no policy hash change.
 - Test harness: a matrix run stamp counts untracked, non-ignored files as `dirty` (tests/matrix/run-stamp.ts); policy and
   numeric matrix rows record `pass` only after every assertion of the case ran.
 

@@ -18,7 +18,8 @@ disposition, and the basis. Controllers reported (final review TOKEN2022-4, 2026
 amount / pausable / permissioned burn `authority`, interest-bearing `rateAuthority`, permanent delegate `delegate`, transfer
 hook `programId` (or the hook `authority` while no program is set), mint and freeze authority. ConfidentialMintBurn,
 DefaultAccountState and NonTransferable store no authority of their own, so their `controller` is `null`; an authority
-that is none (null or the all-zero key) is reported as `null` too.
+that is none (null or the all-zero key) is reported as `null` too, and so is a value that is not a valid Solana address
+(never echoed; the basis then says the authority was not decoded, and the capability is not ALLOW).
 
 | Capability | Class | Typical uses | Why it matters to an agent | demo-conservative-v1 |
 |---|---|---|---|---|
@@ -34,7 +35,8 @@ that is none (null or the all-zero key) is reported as `null` too.
 | Permissioned burn | supply control | controlled redemption flows | burning needs the burn authority's signature | REVIEW |
 | Paused now / default-frozen accounts / non-transferable | transfer restriction | holds, KYC assets, soulbound credentials | the position could not be used or sold | BLOCK (any context) |
 | Confidential transfers / fees / mint-burn | privacy | private payments | flows invisible to evidence checks | REVIEW |
-| Metadata / group pointers, mint-close authority | metadata | names, collections | none | ALLOW (metadata types follow the policy's own rule for their type) |
+| Mint-close authority | supply control | reclaiming rent for retired mints | none while supply is outstanding (the mint can be closed only at zero supply); `controller` is the `closeAuthority` | ALLOW |
+| Metadata / group pointers | metadata | names, collections | none | ALLOW (metadata types follow the policy's own rule for their type) |
 | Inert config (zero fee **and** no fee config authority, no delegate, no hook program **and** no hook authority) | — | — | nobody can switch the power on | ALLOW (reported as inactive) |
 | CoinGecko `is_honeypot = yes` | provider security flag | — | position might not be sellable | BLOCK (attributed to CoinGecko) |
 | Unknown extension | unknown | — | behavior cannot be assessed | REVIEW |
