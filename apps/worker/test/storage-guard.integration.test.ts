@@ -3,16 +3,17 @@
 // (Miniflare), one fresh instance per test. Providers are SYNTHETIC fakes (test/fake-providers.mjs); client addresses are from the
 // benchmarking range 198.18.0.0/15. Nothing here is a live result.
 import { describe, expect, it } from 'vitest';
+import { exports } from 'cloudflare:workers';
 import { env, runInDurableObject } from 'cloudflare:test';
 import {
-  RECHECK_INTERVAL_MS, REPLAY_INJECTIONS_PER_HOUR, REPLAY_STARTS_PER_HOUR, STORAGE_HIGH_SHARE, STREAM_DEBOUNCE_MS, WATCHES_PER_NETWORK,
-  type RpcResult, type SentinelCore,
+  MAX_WATCH_SEC, RECHECK_INTERVAL_MS, REPLAY_INJECTIONS_PER_HOUR, REPLAY_STARTS_PER_HOUR, STORAGE_HIGH_SHARE, STREAM_DEBOUNCE_MS,
+  STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR, WATCHES_PER_NETWORK, type RpcResult, type SentinelCore,
 } from '../src/core';
 import { HOUR, windowStart } from '../src/counters';
 import type { Db } from '../src/db';
 import { settings, type Env, type Settings } from '../src/env';
 import { PURGE_INTERVAL_MS, REPLAY_RETENTION_MS, RETENTION_MS } from '../src/retention';
-import { ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR } from '../src/sessions';
+import { ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from '../src/sessions';
 import type { Principal } from '../src/service';
 
 const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -200,26 +201,102 @@ describe('the storage guard pauses new stored work before the Durable Object fil
   });
 });
 
-describe('one network alone stays below each storage guard, with WebSocket-triggered re-checks (final-review follow-up)', () => {
-  // Bytes each stored item adds (growth of ctx.storage.sql.databaseSize per item, measured in local workerd with the synthetic
-  // providers on 2026-12-03; docs/THREAT_MODEL.md, storage row): a live assessment, a live re-check, a Lab start or injection and a
-  // compact Lab re-check, each with its receipt and events.
-  const BYTES = { liveAssessment: 39_936, liveRecheck: 24_781, labAssessment: 38_912, labCompactRecheck: 2_560 };
-  // For up to an hour after each daily pepper change one network can appear as two (docs/RUNBOOK.md): one more hour per day.
-  const PEPPER_EDGE = 25 / 24;
+describe('one network alone stays below each storage guard, WebSocket-triggered re-checks included (final-review follow-ups)', () => {
+  // Bytes each stored item adds at most (growth of ctx.storage.sql.databaseSize, local workerd, synthetic providers, every provider
+  // call OK; measured 2026-12-03 over 24 items each: a live re-check 43,008, a WebSocket-pulled live re-check with its
+  // RECHECK_TRIGGERED event 43,349, an interactive live assessment 42,325, a Lab start 40,107, a Lab injection 39,424, a compact Lab
+  // re-check 2,517). Rounded up to whole 4 KiB pages (or 3 KiB), and checked against fresh measurements below.
+  const BYTES = { liveItem: 45_056, labAssessment: 40_960, labCompactRecheck: 3_072 };
 
-  it('live: 3 watches re-checked every 15 s and 120 assessments an hour, kept 7 days + 1 h, stay below the 4096 MiB guard', () => {
-    const rechecksPerWatchHour = HOUR / STREAM_DEBOUNCE_MS; // 240: every re-check pulled forward by a material price move
-    const perHour = WATCHES_PER_NETWORK.live * rechecksPerWatchHour * BYTES.liveRecheck + ASSESSMENTS_PER_NETWORK_PER_HOUR * BYTES.liveAssessment;
-    const worst = perHour * ((RETENTION_MS + PURGE_INTERVAL_MS) / HOUR) * PEPPER_EDGE;
-    expect(worst).toBeLessThan(settings({} as Env, 'live').storageGuardBytes); // about 3.98e9 of 4.29e9 bytes (with 4 watches: about 5.0e9)
+  /**
+   * Hours of a span of `spanH` hours in which one network can appear as two. The keyed network hash changes once per UTC day (at the
+   * day's first use); a session keeps the hash it was created with for its 1 h TTL and can start a watch of up to 1 h at its end, so
+   * the old day's hash can still hold watches and hourly counters up to 2 h after midnight (docs/RUNBOOK.md, "Abuse limits").
+   */
+  function doubledHours(spanH: number): number {
+    const edge = (SESSION_TTL_MS + MAX_WATCH_SEC * 1000) / HOUR; // 2
+    let worst = 0;
+    for (let t = 0; t < 24; t += 0.25) {
+      let h = 0;
+      for (let d = 0; d * 24 < t + spanH; d++) h += Math.max(0, Math.min(t + spanH, d * 24 + edge) - Math.max(t, d * 24));
+      worst = Math.max(worst, h);
+    }
+    return worst;
+  }
+  /** Hours whose stored items one network can hold at once: retention + the purge interval, + 1 for the partial fixed counter windows at both ends, + the doubled hours. */
+  const heldHours = (retentionMs: number) => {
+    const span = (retentionMs + PURGE_INTERVAL_MS) / HOUR;
+    return span + 1 + doubledHours(span);
+  };
+
+  it('live: 3 watches re-checked every 30 s plus 120 counter units an hour (assessments, starts, WebSocket-pulled re-checks), held 185 h, stay below the 4096 MiB guard', () => {
+    // A WebSocket pull spends a unit of the network's hourly assessment counter, so all pulls and interactive assessments of one
+    // network together are at most ASSESSMENTS_PER_NETWORK_PER_HOUR an hour; every other re-check is at least RECHECK_INTERVAL_MS apart.
+    expect(STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR).toBeLessThanOrEqual(ASSESSMENTS_PER_NETWORK_PER_HOUR);
+    const itemsPerHour = WATCHES_PER_NETWORK.live * (HOUR / RECHECK_INTERVAL_MS) + ASSESSMENTS_PER_NETWORK_PER_HOUR; // 360 + 120
+    expect(doubledHours((RETENTION_MS + PURGE_INTERVAL_MS) / HOUR)).toBe(15);
+    const worst = itemsPerHour * BYTES.liveItem * heldHours(RETENTION_MS); // 480 x 45,056 B x 185 h
+    expect(worst).toBeLessThan(settings({} as Env, 'live').storageGuardBytes); // about 4.00e9 of 4.29e9 bytes
+    // Before round 3 a pull spent nothing: 240 re-checks per watch an hour would be about 7.0e9, above the guard.
+    expect((WATCHES_PER_NETWORK.live * (HOUR / STREAM_DEBOUNCE_MS) + ASSESSMENTS_PER_NETWORK_PER_HOUR) * BYTES.liveItem * heldHours(RETENTION_MS))
+      .toBeGreaterThan(settings({} as Env, 'live').storageGuardBytes);
   });
 
-  it('Challenge Lab: starts and injections at the per-network caps plus 8 compact re-checking watches, kept 1 day + 1 h, stay below 1024 MiB', () => {
+  it('Challenge Lab: starts and injections at the per-network caps plus 8 compact re-checking watches, held 29 h, stay below 1024 MiB', () => {
     const perHour = (REPLAY_STARTS_PER_HOUR.network + REPLAY_INJECTIONS_PER_HOUR.network) * BYTES.labAssessment
       + WATCHES_PER_NETWORK.replay * (HOUR / RECHECK_INTERVAL_MS) * BYTES.labCompactRecheck;
-    const worst = perHour * ((REPLAY_RETENTION_MS + PURGE_INTERVAL_MS) / HOUR) * PEPPER_EDGE;
-    expect(worst).toBeLessThan(settings({} as Env, 'replay').storageGuardBytes); // about 0.55e9 of 1.07e9 bytes
+    expect(doubledHours((REPLAY_RETENTION_MS + PURGE_INTERVAL_MS) / HOUR)).toBe(3);
+    expect(perHour * heldHours(REPLAY_RETENTION_MS)).toBeLessThan(settings({} as Env, 'replay').storageGuardBytes); // about 0.66e9 of 1.07e9 bytes
+  });
+
+  it('the byte figures are upper bounds: live re-checks (regular and WebSocket-pulled) and assessments with every provider call OK', async () => {
+    await fetch('https://fake-control.test/scenario', { method: 'POST', body: JSON.stringify({ scenario: 'healthy', reserve1: '1646298.18', reserve2: '498020.30' }) });
+    const N = 12;
+    const { stub, api } = fresh('bytes');
+    try {
+      const p = await principal(api, '198.18.127.1');
+      const id = (await ok(api.startWatch('live', p, { intent: intent(), durationSec: 600 }))).watch.watchId;
+      // Budget and quota windows are cleared before each item, so no provider call is refused (a refused call stores less).
+      const measured = await runInDurableObject(stub, async (raw, state) => {
+        const i = raw as unknown as Inst;
+        const clear = () => i.db.run("DELETE FROM counters WHERE key LIKE 'budget:%' OR key LIKE 'share:%' OR key LIKE 'rl:%'");
+        const allOk = () => (JSON.parse(i.db.first<{ body: string }>('SELECT body FROM assessments WHERE watch_id = ? ORDER BY revision DESC LIMIT 1', id)!.body) as { providerCalls: Array<{ outcome: string }> })
+          .providerCalls.every((c) => c.outcome === 'OK');
+        const grow = async (pull: boolean) => {
+          const d0 = state.storage.sql.databaseSize;
+          let ok2 = 0;
+          for (let k = 0; k < N; k++) {
+            clear();
+            if (pull) {
+              const now = Date.now();
+              i.db.run('UPDATE watches SET last_check_at = ?, next_check_at = ? WHERE id = ?', now - 20_000, now + 10_000, id);
+              i.onObservation({ mint: MINT, price: k % 2 ? '1.10' : '1.00', pool: 'pool', observedAtMs: now, receivedAtMs: now, reserveUsd: '100000' });
+              if (i.db.first<{ next_check_at: number }>('SELECT next_check_at FROM watches WHERE id = ?', id)!.next_check_at > now + 2_000) throw new Error('price move did not pull the re-check');
+            }
+            i.db.run('UPDATE watches SET next_check_at = 1 WHERE id = ?', id);
+            await i.alarm();
+            if (allOk()) ok2++;
+          }
+          return { perItem: (state.storage.sql.databaseSize - d0) / N, allOk: ok2 };
+        };
+        return { regular: await grow(false), pulled: await grow(true) };
+      });
+      expect(measured.regular.allOk).toBe(N);
+      expect(measured.pulled.allOk).toBe(N);
+      expect(measured.regular.perItem).toBeLessThanOrEqual(BYTES.liveItem);
+      expect(measured.pulled.perItem).toBeLessThanOrEqual(BYTES.liveItem);
+      expect(measured.regular.perItem).toBeGreaterThan(BYTES.liveItem * 0.8); // a full body, not a starved or compact one
+      await quiesce(stub);
+      const d0 = await runInDurableObject(stub, (_i, state) => state.storage.sql.databaseSize);
+      for (let k = 0; k < N; k++) {
+        await inst(stub, (i) => i.db.run("DELETE FROM counters WHERE key LIKE 'budget:%' OR key LIKE 'share:%' OR key LIKE 'rl:%'"));
+        const a = (await ok(api.assess('live', p, intent()))).assessment;
+        expect(a.providerCalls.every((c) => c.outcome === 'OK')).toBe(true);
+      }
+      expect(((await runInDurableObject(stub, (_i, state) => state.storage.sql.databaseSize)) - d0) / N).toBeLessThanOrEqual(BYTES.liveItem);
+    } finally {
+      await quiesce(stub);
+    }
   });
 
   it('a WebSocket price move never pulls a live re-check closer than STREAM_DEBOUNCE_MS after the previous one', async () => {
@@ -244,5 +321,59 @@ describe('one network alone stays below each storage guard, with WebSocket-trigg
     } finally {
       await quiesce(stub);
     }
+  });
+
+  it('a WebSocket pull spends a unit of its network\'s hourly assessment counter; past the early share (60) a price move pulls nothing', async () => {
+    const { stub, api } = fresh('ws-quota');
+    try {
+      const p = await principal(api, '198.18.128.1');
+      const id = (await ok(api.startWatch('live', p, { intent: intent(), durationSec: 600 }))).watch.watchId;
+      const net = keys(p).net;
+      expect(await used(stub, net)).toBe(1); // the start
+      const triggered = () => inst(stub, (i) => i.db.first<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE watch_id = ? AND type = 'RECHECK_TRIGGERED'", id)!.n);
+      /** A 10 % price move with the last re-check 20 s ago and the next one due in 10 s; returns how far ahead the next one is then. */
+      const move = (price: string) => inst(stub, (i) => {
+        const now = Date.now();
+        i.db.run('UPDATE watches SET last_check_at = ?, next_check_at = ? WHERE id = ?', now - 20_000, now + 10_000, id);
+        i.onObservation({ mint: MINT, price, pool: 'pool', observedAtMs: now, receivedAtMs: now, reserveUsd: '100000' });
+        return i.db.first<{ next_check_at: number }>('SELECT next_check_at FROM watches WHERE id = ?', id)!.next_check_at - now;
+      });
+      expect(await move('1.00')).toBeLessThanOrEqual(2_000); // pulled: due now (15 s after the last re-check)
+      expect({ used: await used(stub, net), events: await triggered() }).toEqual({ used: 2, events: 1 });
+
+      await setUsed(stub, net, STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR);
+      expect(STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR).toBe(60);
+      expect(await move('1.10')).toBeGreaterThanOrEqual(9_000); // not pulled: still due in 10 s, at the regular schedule
+      expect({ used: await used(stub, net), events: await triggered() }).toEqual({ used: 60, events: 1 });
+      // interactive assessments keep the rest of the network's 120
+      expect((await api.assess('live', p, intent())).ok).toBe(true);
+      expect(await used(stub, net)).toBe(61);
+    } finally {
+      await quiesce(stub);
+    }
+  });
+});
+
+describe('GET /api/v1/health reports the Challenge Lab storage guard as storage.lab (final-review round 3)', () => {
+  const ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
+  const SELF = (exports as unknown as { default: Fetcher }).default;
+  const lab = env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName('sentinel-replay-v1'));
+  type Health = { status: string; storage: { state: string; usedPercent: number; lab: { state: string; usedPercent: number | null } } };
+  const health = async () => (await (await SELF.fetch(`${ORIGIN}/api/v1/health`)).json()) as Health;
+
+  it('the Lab guard is visible on its own; the live state and status are unchanged by it', async () => {
+    const before = await health();
+    expect(before.storage).toMatchObject({ state: 'OK', lab: { state: 'OK', usedPercent: 0 } });
+    try {
+      await guardAt(lab, 1);
+      const full = await health();
+      expect(full.storage).toEqual({ state: before.storage.state, usedPercent: before.storage.usedPercent, lab: { state: 'FULL', usedPercent: 100 } });
+      expect(full.status).toBe(before.status);
+      await guardAt(lab, 0.85);
+      expect((await health()).storage.lab).toEqual({ state: 'HIGH', usedPercent: 80 });
+    } finally {
+      await runInDurableObject(lab, (raw) => { (raw as unknown as Inst).cfg.storageGuardBytes = settings(env as unknown as Env, 'replay').storageGuardBytes; });
+    }
+    expect((await health()).storage.lab).toEqual({ state: 'OK', usedPercent: 0 });
   });
 });

@@ -1,5 +1,5 @@
 import { ApiError, type Environment } from '@sentinel/contracts';
-import { SentinelCore, type RpcResult } from './core';
+import { SentinelCore, type RpcResult, type StorageState } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
@@ -80,7 +80,15 @@ const ID = '([A-Za-z0-9_-]{8,48})';
 /** Routes whose GET response is an open-ended stream: HEAD is not offered for them (it would hold a stream open for nothing). */
 const STREAM_ROUTE = /\/events$/;
 const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray, requestId: string) => Promise<Response>]> = [
-  ['GET', /^\/api\/v1\/health$/, async (env) => json(await unwrap(core(env, 'live').health('live')))],
+  // Health is the live service's; `storage.lab` adds the Challenge Lab's own storage guard (a separate Durable Object, whose FULL
+  // refuses only Lab starts and injections and leaves `status` alone). UNKNOWN when the Lab object does not answer.
+  ['GET', /^\/api\/v1\/health$/, async (env) => {
+    const [h, lab] = await Promise.all([
+      unwrap(core(env, 'live').health('live')) as Promise<Record<string, unknown>>,
+      (core(env, 'replay').storageGuard('replay') as Promise<RpcResult<StorageState>>).then((r) => (r.ok ? r.value : null), () => null),
+    ]);
+    return json({ ...h, storage: { ...(h.storage as StorageState), lab: lab ?? { state: 'UNKNOWN', usedPercent: null } } });
+  }],
   // Ready = the live service accepts assessments and may call providers: SENTINEL_LIVE_ENABLED=true and the kill switch off.
   // Degraded providers do not make it unready (they yield REVIEW, a valid answer); `status` carries that.
   ['GET', /^\/api\/v1\/ready$/, async (env) => {

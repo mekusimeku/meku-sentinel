@@ -24,6 +24,15 @@ export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: 
 export const RECHECK_INTERVAL_MS = 30_000;
 export const STREAM_DEBOUNCE_MS = 15_000;
 export const STREAM_MATERIAL_CHANGE = '0.0025'; // 0.25 % price move vs. last observation triggers an early recheck
+/**
+ * Early (WebSocket-pulled) live re-checks per network per hour (final-review round 3). A material price move pulls a watch's
+ * re-check forward to STREAM_DEBOUNCE_MS after its last one, and every re-check stores a full assessment. So a pull uses one unit
+ * of its owner network's hourly assessment counter (`rl:assess:net:<network>`, cap ASSESSMENTS_PER_NETWORK_PER_HOUR), and only
+ * while that counter is below this many: interactive assessments always keep at least 60 of their 120. A refused pull
+ * changes nothing (no event); the watch keeps its regular RECHECK_INTERVAL_MS schedule. So one network stores at most
+ * 3 x 120 regular re-checks plus 120 counter units (interactive assessments, watch starts or early re-checks) an hour.
+ */
+export const STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR = 60;
 export const DEFAULT_WATCH_SEC = 900;
 export const MIN_WATCH_SEC = 60;
 export const MAX_WATCH_SEC = 3600;
@@ -37,9 +46,9 @@ export const REPLAY_CHANGES = ['LOWER_RESERVE', 'REMOVE_PRICE', 'STALE_PRICE', '
  * is higher. One client bucket (IPv6 /64 or IPv4 address, across all of its sessions) may hold at most WATCHES_PER_CLIENT,
  * and all client buckets of one network (IPv6 /48 or IPv4 /24) together at most WATCHES_PER_NETWORK, so one allocation
  * with many /64s (a residential /56, a tunnel-broker /48) cannot take a whole capacity.
- * Live per network is 3 (was 4; final-review follow-up): with the CoinGecko WebSocket, a material price move pulls a re-check to
- * STREAM_DEBOUNCE_MS (15 s) after the last one, so a watch can store up to 240 re-checks an hour; 3 watches keep one network's
- * worst case over the retention period below the default live storage guard (docs/THREAT_MODEL.md, storage row).
+ * Live per network is 3 (was 4; final-review follow-up): 3 watches re-checked every RECHECK_INTERVAL_MS, plus the network's hourly
+ * assessment counter (which WebSocket-pulled early re-checks share, STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR), keep one
+ * network's worst case over the retention period below the default live storage guard (docs/THREAT_MODEL.md, storage row).
  */
 export const REPLAY_MAX_WATCHES = 40;
 export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live: 3, replay: 4 };
@@ -86,6 +95,8 @@ export const PURGE_RETRY_MS = 5 * MINUTE;
  */
 export type StreamReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'WS_DISABLED' | 'DAILY_MESSAGE_BUDGET_SPENT';
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
+/** Storage guard state of one environment (health `storage`; see STORAGE_HIGH_SHARE). */
+export interface StorageState { state: 'OK' | 'HIGH' | 'FULL'; usedPercent: number }
 export interface DemoItem { mint: string; label: string; selection: string }
 
 let REPLAY_MINT: string | null = null;
@@ -352,6 +363,16 @@ export class SentinelCore extends DurableObject<Env> {
       bucket, Date.now())?.n ?? 0;
   }
 
+  /**
+   * Quota keys of a watch's owner, as bucketOf / networkOf gave them at its start (watch_owners); a watch without an owner row
+   * (older rows) is its session's own bucket and network.
+   */
+  private ownerOf(watchId: string, principal: string): { bucket: string; network: string } {
+    const o = this.db.first<{ bucket: string; network: string | null }>('SELECT bucket, network FROM watch_owners WHERE watch_id = ?', watchId);
+    const bucket = o?.bucket ?? `ses:${principal}`;
+    return { bucket, network: o?.network ?? `own:${bucket}` };
+  }
+
   private activeCountForNetwork(network: string): number {
     return this.db.first<{ n: number }>(
       "SELECT COUNT(*) AS n FROM watches w JOIN watch_owners o ON o.watch_id = w.id WHERE o.network = ? AND w.lifecycle = 'ACTIVE' AND w.expires_at > ?",
@@ -578,6 +599,21 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   // ---------- health ----------
+  /**
+   * Storage guard, coarsely: FULL means new assessments, watch starts and injections are refused (503 BUDGET_EXHAUSTED), so a
+   * client or operator can tell why; the share is reported in 10 % steps only (no byte counts), which tells nothing about any one
+   * session's activity.
+   */
+  private storageState(): StorageState {
+    const share = this.storageBytes() / this.cfg!.storageGuardBytes;
+    return { state: share >= 1 ? 'FULL' : share >= STORAGE_HIGH_SHARE ? 'HIGH' : 'OK', usedPercent: Math.min(100, Math.floor(share * 10) * 10) };
+  }
+
+  /** This environment's storage guard state alone (GET /api/v1/health reads the Challenge Lab's as `storage.lab`). */
+  async storageGuard(environment: Environment): Promise<RpcResult<StorageState>> {
+    return this.call(environment, () => this.storageState());
+  }
+
   async health(environment: Environment): Promise<RpcResult<Record<string, unknown>>> {
     return this.call(environment, async () => {
       const cfg = this.cfg!;
@@ -607,11 +643,7 @@ export class SentinelCore extends DurableObject<Env> {
       const lastPurge = Number(this.db.getMeta(LAST_PURGE_META) ?? '0') || null;
       const nextPurge = Number(this.db.getMeta(NEXT_PURGE_META) ?? '0') || null;
       const retention = { state: purgeFailures > 0 ? 'FAILING' : lastPurge ? 'OK' : 'PENDING', retentionDays: retentionMsFor(this.environment!) / DAY, consecutiveFailures: purgeFailures, lastPurgeAt: coarse(lastPurge), nextPurgeAt: coarse(nextPurge) };
-      // Storage guard, coarsely: FULL means new assessments, watch starts and injections are refused (503 BUDGET_EXHAUSTED), so a
-      // client or operator can tell why; the share is reported in 10 % steps only (no byte counts), which tells nothing about any
-      // one session's activity.
-      const share = this.storageBytes() / cfg.storageGuardBytes;
-      const storage = { state: share >= 1 ? 'FULL' : share >= STORAGE_HIGH_SHARE ? 'HIGH' : 'OK', usedPercent: Math.min(100, Math.floor(share * 10) * 10) };
+      const storage = this.storageState();
       return {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
@@ -707,13 +739,21 @@ export class SentinelCore extends DurableObject<Env> {
     if (!material) return;
     this.lastTriggerPrice.set(o.mint, o.price);
     const now = Date.now();
-    const watches = this.db.all<{ id: string; last_check_at: number | null; next_check_at: number | null; subject_key: string }>(
-      "SELECT id, last_check_at, next_check_at, subject_key FROM watches WHERE lifecycle = 'ACTIVE' AND mint = ? AND expires_at > ?", o.mint, now);
+    const watches = this.db.all<{ id: string; principal: string; last_check_at: number | null; next_check_at: number | null; subject_key: string }>(
+      "SELECT id, principal, last_check_at, next_check_at, subject_key FROM watches WHERE lifecycle = 'ACTIVE' AND mint = ? AND expires_at > ?", o.mint, now);
     let earliest: number | null = null;
     for (const w of watches) {
       const at = Math.max(now + 1_000, (w.last_check_at ?? 0) + STREAM_DEBOUNCE_MS);
       if (w.next_check_at === null || at < w.next_check_at) {
-        this.db.run('UPDATE watches SET next_check_at = ? WHERE id = ?', at, w.id);
+        // An early re-check stores one more assessment: it uses a unit of its owner network's hourly assessment counter, and is
+        // not pulled once the network's early share is used (STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR); the regular schedule stays.
+        const key = `rl:assess:net:${this.ownerOf(w.id, w.principal).network}`;
+        const pulled = this.db.tx(() => {
+          if (!consumeInTx(this.db, key, 1, STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR, now, HOUR)) return false;
+          this.db.run('UPDATE watches SET next_check_at = ? WHERE id = ?', at, w.id);
+          return true;
+        });
+        if (!pulled) continue;
         this.store!.appendEvent(w.id, 'RECHECK_TRIGGERED', this.store!.subjectRevision(w.subject_key), { source: 'COINGECKO_WS', observedAt: toRfc3339(o.observedAtMs), scheduledFor: toRfc3339(at) }, now);
         earliest = earliest === null ? at : Math.min(earliest, at);
       }
@@ -779,12 +819,11 @@ export class SentinelCore extends DurableObject<Env> {
       const fresh = this.watchRow(w.id);
       if (!fresh || fresh.lifecycle !== 'ACTIVE') continue; // stop raced the recheck: never resurrect
       const before = Date.now();
-      const owner = this.db.first<{ bucket: string; network: string | null }>('SELECT bucket, network FROM watch_owners WHERE watch_id = ?', w.id);
-      const bucket = owner?.bucket ?? `ses:${w.principal}`;
+      const owner = this.ownerOf(w.id, w.principal);
       try {
         // A recheck spends its owner's client and network shares (live only; replay uses no provider or AI budget). Replay
         // parameters come from the fresh row, so an injection that committed during this pass is never re-checked away.
-        await runAssessment(this.engine(bucket, owner?.network ?? `own:${bucket}`), JSON.parse(fresh.intent) as NormalizedIntent, {
+        await runAssessment(this.engine(owner.bucket, owner.network), JSON.parse(fresh.intent) as NormalizedIntent, {
           principal: fresh.principal, requestId: `watch_${w.id}`, watchId: w.id, priority: 'background', nextCheckAt: before + RECHECK_INTERVAL_MS, bundleCache: cache,
           replay: fresh.replay_state ? (JSON.parse(fresh.replay_state) as SyntheticParams) : undefined,
           // The watch row is the source of truth for its subject (a Challenge Lab watch has its own; live rows hold the shared one).
