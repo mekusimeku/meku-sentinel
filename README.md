@@ -19,22 +19,27 @@ An independent verifier refuses to act on anything that is not a current, valid,
 SENTINEL never executes trades, holds keys, connects wallets, signs transactions or moves funds. `ALLOW` means only *"passes this
 configured policy at this instant"*. It is not financial advice, not a guarantee of executable liquidity, and not a spending permission.
 
-> **Current hosted state (read this first).** The hosted Worker runs release `9144faa` with the CoinGecko API key installed
+> **Current hosted state (read this first).** The hosted Worker runs release `561271e` with the CoinGecko API key installed
 > (paid plan): live CoinGecko onchain market data, WebSocket price triggers during watches, holder data, AI PLAN with read-only
-> tools, and AI EXPLAIN. Keyless public Solana RPCs rate-limit many calls from Cloudflare's network, so chain coverage varies and
-> health is often `degraded`; SENTINEL then fails closed (`REVIEW`, with reasons) and never guesses. Workers AI runs under a small
-> daily cap with per-client shares; when a share is used up, the decision still comes from the policy and only server sentences are
-> shown. `GET /api/v1/health` shows each provider's state.
+> tools, and AI EXPLAIN. Solana reads go to the founder's keyed Helius mainnet endpoint first, with public endpoints as ordered
+> fallbacks; health read `ok` after the release battery (ledger HC-561271e, OVERLAP-561271e). When evidence is missing, stale or conflicting,
+> SENTINEL fails closed (`REVIEW`, with reasons) and never guesses. Workers AI runs under a small daily cap with per-client shares;
+> when a share is used up, the decision still comes from the policy and only server sentences are shown. `GET /api/v1/health` shows
+> each provider's state. The canonical URL and receipt issuer is `https://meku-sentinel.mekusi-team.workers.dev`. A forward from
+> `sentinel.meku.farm`, set up by the founder, has not been verified yet (ledger DOMAIN-bb1329f, DOMAIN-561271e); use the workers.dev URL.
 
 | | |
 |---|---|
 | Live app | https://meku-sentinel.mekusi-team.workers.dev |
-| Deployed commit | shown live at `GET /api/v1/health` → `buildSha` (and in the UI footer) |
+| Repository | https://github.com/mekusimeku/meku-sentinel |
+| Deployed commit | `561271eba4c13e963c7864096e134fe441797fce`. Check: `curl -s https://meku-sentinel.mekusi-team.workers.dev/api/v1/health \| jq '{buildSha, status}'` (the UI footer shows the first 12 characters). `status` can read `degraded` between assessments when the last Solana RPC call failed (HEALTH-561271e). `main` can be ahead with documentation-only commits; `git diff --stat 561271e HEAD -- apps packages` prints nothing |
 | Track | Long Tail: AI Agents with CoinGecko Data (CoinGecko × Superteam, Solana) |
 | New work | Repository created 2026-12-02. Every commit is new hackathon work (`git log`); no MEKU SI history or code is included |
 | Evidence | [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md): the dated, commit-pinned evidence behind each verified claim, and the status of every acceptance gate (PASS / PARTIAL / BLOCKED / NOT_RUN) |
 
 ## 30-second quickstart (hosted)
+Needs `curl` and `jq`; the verification step also needs a clone of this repository and Node.js >= 22.18 (no `pnpm install`). Run
+both blocks from the clone's root, back to back: a receipt lives at most 30 s.
 ```bash
 BASE=https://meku-sentinel.mekusi-team.workers.dev
 TOKEN=$(curl -s -X POST $BASE/api/v1/sessions -H 'content-type: application/json' -d '{}' | jq -r .sessionToken)   # guest session, no signup
@@ -54,23 +59,26 @@ node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.js
 SENTINEL issues receipts valid for at most 30 s. `--max-ttl-sec` is the verifier's own bound on a receipt's lifetime: the CLI defaults
 to 300 s and the hosted verifier info advertises 60 s, so pin 30 if you want to accept only what SENTINEL actually issues.
 
+Expect exit 1 most of the time: a `REVIEW` or `BLOCK` receipt is refused with `NOT_ALLOW`, and one older than 30 s with `EXPIRED`.
+Exit 0 means a current live `ALLOW` (JUP sometimes gets one; HC-561271e).
+
 ## What works today (actual, not planned)
-The Evidence column names the test suite and the hosted ledger rows, with the commit they were observed at. Hosted rows observed before the
-deployed commit are re-run at the release commit before submission.
+The Evidence column names the test suite and the hosted ledger rows, with the commit they were observed at. Rows marked `561271e` were
+run at the release commit; the others are earlier evidence that was not repeated at `561271e`.
 
 | Capability | Where it lives | Evidence |
 |---|---|---|
-| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix. Live chain reads (G05, container and hosted). Live CoinGecko market runs on hosted: JUP and a long-tail mint picked live (ledger LIVE-MARKET-9144faa) |
+| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix. Live chain reads (G05, container and hosted; on the keyed Helius endpoint at the release commit, LIVE-MARKET-561271e, OVERLAP-561271e; earlier HELIUS-bb1329f). Live CoinGecko market runs on hosted: JUP and a long-tail mint picked live (ledger LIVE-MARKET-561271e; earlier LIVE-MARKET-bb1329f, LIVE-MARKET-9144faa) |
 | Own SPL Token / Token-2022 mint decoder with TLV extensions | `packages/evidence/src/mint-decoder.ts` | cross-checked against `@solana/spl-token`; live PYUSD (8 extensions) |
 | Deterministic policy kernel, exact bigint rationals, no floats | `packages/policy` | 600-case policy matrix and 50-case numeric matrix; independent review applied |
 | Explainable, context-aware Token-2022 capability model (administrative authority ≠ allegation) | `packages/policy/src/capabilities.ts`, [docs/TOKEN_CAPABILITIES.md](docs/TOKEN_CAPABILITIES.md) | unit and property tests; live PYUSD |
-| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` with the key: PLAN 1.6 s choosing 2 read-only tools that returned OK, EXPLAIN 2.0 s with 5 validated model sentences (ledger G16-KEY, HC-bc19d7f) |
-| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted expiry and supersede/revoke at the release commit (HC-9144faa) |
-| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI and in-browser verifier at the release commit (HC-9144faa, G36-9144faa) |
-| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted at the release commit: 6 rechecks, a CoinGecko WebSocket-triggered recheck, an adverse-recheck revocation, SSE resume, revocation at expiry (HC-9144faa, WS-LIVE-9144faa); 10-minute watch across 3 redeploys (G12-expiry) |
-| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted at the release commit (HC-9144faa H7, G36-9144faa): injected change revokes the ALLOW; live verifier refuses replay receipts |
-| MCP server: hosted Streamable HTTP (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras, at the release commit (G22-9144faa) |
-| Judge-facing web UI (no framework, strict CSP, text-node DOM only, SRI on every script and stylesheet) | `apps/web` | 50 Playwright tests, 58 web unit tests; hosted full-UI flow (7039975) |
+| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` with the key: PLAN 1.6 s choosing 2 read-only tools that returned OK, EXPLAIN 2.0 s with 5 validated model sentences (ledger G16-KEY, HC-bc19d7f; observed at bc19d7f. `packages/agent` is identical at `561271e`; not re-run there because the build machine's daily Workers AI share was used up: `BUDGET_DENIED`, the quota working) |
+| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted expiry and supersede/revoke at the release commit (HC-561271e) |
+| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI and in-browser verifier at the release commit (HC-561271e, G36-561271e) |
+| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted at the release commit: 6 assessments per watch (the start and 5 rechecks), an adverse-recheck revocation, SSE resume, revocation at expiry (HC-561271e); a CoinGecko WebSocket-triggered recheck at 9144faa, stream code unchanged at `561271e` (WS-LIVE-9144faa); 10-minute watch across 3 redeploys (G12-expiry) |
+| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted at the release commit (HC-561271e H7, G36-561271e): injected change revokes the ALLOW; live verifier refuses replay receipts |
+| MCP server: hosted Streamable HTTP (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras, at the release commit (G22-561271e) |
+| Judge-facing web UI (no framework, strict CSP, text-node DOM only, SRI on every script and stylesheet) | `apps/web` | 52 Playwright tests (TESTS-561271e) and web unit tests; hosted UI check 11/11 at the release commit (G36-561271e) |
 
 ## How the AI agent works (and what it cannot do)
 - **PLAN.** The model sees the evidence summary, the provisional policy result and a catalog of read-only tools (price cross-check
@@ -88,7 +96,11 @@ deployed commit are re-run at the release commit before submission.
   trace says so, and only server sentences are shown.
 
 ## How CoinGecko API is used
-Server-side only. The key is read from the Worker secret `COINGECKO_API_KEY` (installed on the hosted Worker). It never reaches the browser, logs, call records, health output or this repo. Either key type works:
+Server-side only. The key is read from the Worker secret `COINGECKO_API_KEY` (installed on the hosted Worker). It never reaches the browser, logs, call records, health output or this repo.
+Both key types are supported. The paid key is verified live on hosted (plan `pro`; ledger G03, LIVE-MARKET-561271e,
+HC-561271e). The Demo path is tested offline only, against simulated CoinGecko answers (`tests/unit/cg-plan.test.ts`,
+`apps/worker/test/coingecko-plan.integration.test.ts`, `packages/evidence/test/cgplan.test.ts`); no live run with a Demo key is
+recorded.
 
 | Key | REST root | Key header | WebSocket |
 |---|---|---|---|
@@ -148,38 +160,51 @@ and live calibration: [docs/POLICY_CALIBRATION.md](docs/POLICY_CALIBRATION.md). 
 
 ## MCP
 ```bash
-# hosted Streamable HTTP (create a guest session first; see docs/MCP.md)
+# hosted Streamable HTTP: use $TOKEN from the quickstart; guest sessions expire after 60 min, then create a new one and re-add
 claude mcp add --transport http meku-sentinel https://meku-sentinel.mekusi-team.workers.dev/mcp --header "Authorization: Bearer <SESSION_TOKEN>"
-# local stdio bridge (creates a guest session automatically)
+# local stdio bridge (after pnpm install; creates and renews its own guest session)
 pnpm --filter @sentinel/mcp-stdio build && claude mcp add --transport stdio meku-sentinel-stdio -- node "$PWD/packages/mcp-stdio/dist/server.mjs"
 ```
 Tools: `sentinel_assess`, `sentinel_get_assessment`, `sentinel_receipt_verify`, `sentinel_watch_start`, `sentinel_watch_status`, `sentinel_watch_stop` (see [docs/MCP.md](docs/MCP.md)).
 
 ## Run locally
+Prerequisites: Node.js >= 22.18 (`engines`; the tests run TypeScript directly), pnpm 10.28.0 (`corepack enable` picks it from
+`packageManager`), and a full git clone, not `--depth 1` (`pnpm scan:secrets` reads the whole history). `pnpm check` runs typecheck,
+test:all, test:ui, build and scan:secrets in order.
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test:all     # unit + 1,000-case verification matrix (9 families) + integration + workerd + web unit; synthetic providers, no network;
                   # ends with `node scripts/matrix-total.mjs`, which must print 1000/1000 (commit first: a run
                   # started with uncommitted changes counts only with --allow-dirty, for local iteration)
+pnpm exec playwright install chromium   # once per machine; on Linux: pnpm exec playwright install --with-deps chromium
 pnpm test:ui      # strict web build + Playwright (Chromium)
 pnpm build        # dist/worker.js + deploy manifest (git SHA, bundle and chunk hashes)
 pnpm scan:secrets # tree, history, dist
 ```
 `.env.example` lists every variable the Worker reads: secrets left blank, non-secret defaults shown. Live provider tests are opt-in
-(`SENTINEL_LIVE_TESTS=1`) and need your own key.
+and need your own key: `SENTINEL_LIVE_TESTS=1 COINGECKO_API_KEY=<your key> npx vitest run --project unit
+packages/evidence/test/live.coingecko.test.ts tests/live/chain.live.test.ts` (`COINGECKO_API_PLAN=demo` pins a Demo key; the default
+`auto` detects the key type).
 
 ## Screenshots and video
-- Screenshots of the hosted app, taken by `scripts/hosted-ui-check.mjs` at the deployed commit, are in [docs/screenshots](docs/screenshots).
-  Their captions name the hosted state at capture (release `9144faa`, CoinGecko key installed).
+- Screenshots of the hosted app, taken by `scripts/hosted-ui-check.mjs` at release `9144faa`, are in [docs/screenshots](docs/screenshots).
+  The web app code is unchanged at `561271e`. Their captions name the hosted state at capture (release `9144faa`, CoinGecko key installed).
 - Demo video (≤ 3 min): recorded by the team from [docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md); the link is added here when published.
 
 ## Limitations (read before relying on it)
 - Some WebSocket behaviour is tested only against fakes. Live, the stream connects, triggers rechecks and closes when the last watch ends.
   A provider-side drop and the bounded reconnect backoff were not observed live (G11 PARTIAL).
-- Hosted chain evidence depends on RPC access. From Cloudflare's shared egress, keyless public RPCs often refuse data methods
-  (429/403). SENTINEL then fails closed (`REVIEW`, with reasons) instead of guessing. A keyed RPC removes this
-  ([docs/FOUNDER_STEPS.md](docs/FOUNDER_STEPS.md)).
+- Hosted chain evidence depends on RPC access. The keyed Helius endpoint answers all four chain methods; the public fallbacks often
+  refuse data methods from Cloudflare's shared egress (429/403). For JUP, `getTokenLargestAccounts` is slow on Helius: in
+  OVERLAP-561271e it took 4,254 and 5,261 ms and twice reached its 6 s limit (one attempt, no retry). Helius sometimes answers it
+  with JSON-RPC error -32603 instead (RPC-32603-561271e). That field is then `ERROR` and CoinGecko top-20 holder data stands in
+  (`CONCENTRATION_FROM_HOLDERS`; HC-561271e, LIVE-MARKET-561271e, RPC-32603-561271e). If neither source is available, SENTINEL
+  fails closed (`REVIEW`, with reasons) instead of guessing.
+- Failures of `getTokenLargestAccounts` are recorded in provider health but never count toward the shared Solana RPC circuit, so
+  slow top-accounts reads, even from overlapping assessments, cannot cut off the other Solana reads (fixed in `561271e`,
+  PREPUB-364e976). Live, three JUP assessments sent at once had two top-accounts timeouts and 0 `CIRCUIT_OPEN` (OVERLAP-561271e).
+  The case of three overlapping timeouts is covered by `tests/unit/rpc-heavy-circuit.test.ts`, not by a live run.
 - Reserve, price and holder data are provider observations, not proof of executable liquidity or market truth. Exposure is not price impact.
 - Both prices come from one provider family (CoinGecko onchain). Whenever both prices are present, the result states this as `SINGLE_PROVIDER_FAMILY`.
 - Revocation reaches verifiers only when they check status. SENTINEL issues receipts valid for at most 30 s, and the verifier accepts
@@ -191,15 +216,41 @@ pnpm scan:secrets # tree, history, dist
 [docs/INTERFACES.md](docs/INTERFACES.md) · [docs/RUNBOOK.md](docs/RUNBOOK.md) (deploy, rollback, kill switch)
 
 ## Release status
-Release `9144faa`, deployed through the hash-verified relay and verified on the hosted app on 2026-12-03 (details in
-[STATUS.md](STATUS.md) and [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md)):
-- From a fresh clone: typecheck; 2,391 tests pass (4 opt-in live tests skipped); the 1,000-case verification matrix 1000/1000 from
-  one run; Playwright 52/52; build; secret scan 0 findings (tree, history, dist). The deployed bundle was scanned too: 0 matches.
-- Hosted: API battery 22/22, official MCP client in both protocol eras, external browser check 11/11, live CoinGecko market and
-  WebSocket runs, rollback drill 9/9 in a local workerd environment.
-- Acceptance gates: 32 PASS, 6 PARTIAL, 2 NOT_RUN. Four PARTIAL gates wait on founder steps (public repository and CI, video),
-  and so do both NOT_RUN gates (iPhone hardware test, form submission). G11 (no live provider-side WebSocket drop observed) and G31
-  (no written confirmation of CoinGecko's retention terms) are documented gaps. The ledger's gate table lists each one.
+Release `561271e` (release tag `v1.0.0`, created on GitHub by the founder: docs/FOUNDER_STEPS.md C.5), deployed through the hash-verified relay and verified on the hosted app on 2026-12-03: health
+`buildSha` 561271e, status `ok` (DEPLOY-561271e; details in [STATUS.md](STATUS.md) and [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md)).
+Later commits on `main` change only documentation, evidence files and one evidence script (`scripts/live-market-sample.mjs`, new
+`--parallel` option); `apps/` and `packages/` at `main` HEAD are identical to `561271e`. History: `9144faa` (previous release) →
+`bb1329f` (first Helius fix) → `561271e`. Since `9144faa`, the shipped code changes only in Solana evidence collection
+(`packages/evidence`) and the Worker's budget gate (`apps/worker/src/budget.ts`, with its type in `packages/contracts`); outside the shipped code,
+the provider-fault matrix test was updated, `tests/unit/rpc-heavy-circuit.test.ts` was added, and two evidence scripts
+(`scripts/live-market-sample.mjs`, `scripts/ws-live-evidence.mjs`) were added. The `bb1329f` and `9144faa` ledger rows remain valid history.
+- Fixed in this release, in two steps. In the first runs on the keyed Helius endpoint (at `9144faa`), JUP's `getTokenLargestAccounts`
+  often took longer than the 3.5 s failover cap. The cap and its timeout retries made three consecutive failures and opened the shared
+  Solana RPC circuit for 30 s, so the next assessments got `CIRCUIT_OPEN` (`REVIEW`, coverage 3/7). Fail-safe, but release-blocking
+  (HELIUS-9144faa). `bb1329f` gave that method one attempt of up to 6 s per endpoint with no retry after a timeout, which fixed the
+  sequential case (HELIUS-bb1329f, HC-bb1329f). The pre-publication review then found that three overlapping assessments whose
+  top-accounts reads all time out still opened the circuit (PREPUB-364e976). In `561271e`, failures of that method are still recorded
+  in provider health but never count toward the circuit, and CoinGecko holder data covers the missing field (policy C2). Re-verified:
+  `tests/unit/rpc-heavy-circuit.test.ts` (three overlapping timeouts with the real collector and budget); on hosted, three JUP
+  assessments sent at once and the whole 150 s watch, 0 `CIRCUIT_OPEN` (OVERLAP-561271e, HC-561271e).
+- From a fresh clone: typecheck 0 errors; 75 test files, 2,398 tests pass (4 opt-in live tests skipped); the 1,000-case verification
+  matrix 1000/1000 from one run (9/9 families, run 02de530d); Playwright 52/52; build clean; secret scan 0 findings over 304 tree
+  files, 2,201 history objects and dist (TESTS-561271e). The deployed bundle was scanned too: 0 matches (SCAN-DEPLOYED-561271e).
+- Hosted: API battery 22/22, official MCP client in both protocol eras, external browser check 11/11, live CoinGecko market runs
+  (JUP `REVIEW`; a long-tail mint picked live `BLOCK`, reserve $36,312.15 below the minimum), rollback drill 9/9 in a local workerd
+  environment (HC-561271e, G22-561271e, G36-561271e, LIVE-MARKET-561271e, ROLLBACK-561271e). The live WebSocket run is from
+  `9144faa` (WS-LIVE-9144faa) and the AI tool run from `bc19d7f` (G16-KEY); the stream and agent code are unchanged at `561271e`.
+- CI: the workflow `.github/workflows/ci.yml` is registered on GitHub, but no run has started on push (CI-561271e, CI-bb1329f).
+  The same steps pass from a clean clone (TESTS-561271e).
+- Acceptance gates: 32 PASS, 6 PARTIAL, 2 NOT_RUN. Four PARTIAL gates wait on founder steps (making the GitHub repository public,
+  enabling GitHub Actions so CI runs, the video). NOT_RUN: G40 (form submission, a founder step) and G30 (no iPhone hardware test;
+  browser emulation only; an optional founder check). G11 (no live provider-side WebSocket drop observed) and G31 (no written
+  confirmation of CoinGecko's retention terms) are documented gaps. The ledger's gate table lists each one.
+- Founder steps still open: make the GitHub repository public (it is private now), enable GitHub Actions, check the
+  `sentinel.meku.farm` forward (it must redirect to the workers.dev URL; a masked or framed forward cannot work because the app
+  sends `frame-ancestors 'none'`), record the video ([docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md)) and submit the form
+  ([docs/SUBMISSION.md](docs/SUBMISSION.md)). Optional: an iPhone hardware check (G30), and removing the CoinGecko key from the build
+  environment once no further live runs are needed. The founder alone submits and posts.
 
 ## License
 MIT, for the original SENTINEL hackathon code and its documentation only. See [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is

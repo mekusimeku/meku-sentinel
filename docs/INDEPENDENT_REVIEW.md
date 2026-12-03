@@ -22,10 +22,15 @@ outside Chromium.
 |---|---|---|---|---|
 | 1. Lane reviews | 2026-12-02 | policy 8051832, evidence 830409b, receipts-client 7704c1b, agent 0ff6f42, web 35534a4, MCP cc6b416 | 51 findings: 2 high, 14 medium, 35 low; 0 critical | fixed in round 2 |
 | 2. Lane fixes + verification | 2026-12-02 | web 84d52ad → db70d63 (2 rounds), MCP a1a3308, agent 86f0fdb, evidence 6e9e42b | 45 fixes; the first web verifier answered DO_NOT_MERGE (SRI fail-open with code splitting), fixed in a second web round | merged with follow-ups |
-| 3. Release review | 2026-12-02 | 38f9727 (hosted 7039975); 4 dimensions: security, correctness, claims, hosted | 54 reported + 4 found by verifiers. Confirmed: 1 high, 14 medium, 36 low; 3 refuted (CLAIMS-22, HOSTED-3, HOSTED-13) | fixed in round 4 |
+| 3. Release review | 2026-12-02 | 38f9727 (hosted 7039975); 4 dimensions: security, correctness, claims, hosted | Confirmed: 1 high, 14 medium, 36 low (51); 3 refuted (CLAIMS-22, HOSTED-3, HOSTED-13); 54 in all (the summary's "54 reported + 4 found by verifiers" does not match: see the note below the table) | fixed in round 4 |
 | 4. Release fixes + verification | 2026-12-02 | matrix 3424e71, ops 0e3d10a, decision 2573e82 | all confirmed findings fixed or documented; the fix lanes also found and fixed 2 new bugs (below) | merged with follow-ups |
 | 5. Follow-ups | 2026-12-03 | worker 6854af5, client 51bcb87; lead commits 8e9f377, ce18e8b, a909f00 | 15 items fixed, each re-verified; the last 4 verifier notes closed in a909f00 | merged |
 | 6. Final release review | 2026-12-03 | a909f00 (hosted a909f00); 5 dimensions: code delta since round 3, security/privacy/licensing, claims, Token-2022 policy, test integrity | see "Round 6" | see "Round 6" |
+| 7. Pre-publication review | 2026-12-03 | 364e976 (code = bb1329f); 5 dimensions: secrets and full history, scope and licensing, public claims, the bb1329f diff, release hygiene | see "Pre-publication review" | one code fix in 561271e, doc fixes, maintenance notes (PREPUB-364e976) |
+
+Round 3 counts: the confirmed (51) and refuted (3) findings make 54, but the round's summary also gave 54 reported plus 4 found
+by verifiers, which is 58. It does not say whether the 4 verifier findings are part of the 54, or which 4 findings are missing
+from the dispositions. The per-finding records are not in this repository, so the gap of 4 is left open here rather than guessed.
 
 ## The findings that mattered most
 - **The verification matrix ran 850 of 1,000 cases** (round 3, CLAIMS-1, high). Three families (watch_race, authorization,
@@ -76,13 +81,74 @@ integrity. They reported 36 findings, and the adversarial verifiers found 5 more
 Low-severity follow-ups that the verifiers left open are listed under "Known low-severity follow-ups" below. Per the founder's
 release priority (2026-12-03), they are documented for maintenance instead of reopening approved modules.
 
-## Hosted verification at the release commit (2026-12-03)
-The hosted battery at `bc19d7f` (first deployment with the CoinGecko key installed) found one defect the reviews had not:
-- **UI-bc19d7f (medium, user-visible):** the web health guard accepted only provider states, but the Worker reports the CoinGecko
-  WebSocket with its stream status (`DISCONNECTED` while no watch runs). The guard rejected the whole health document, so the
-  badge read UNKNOWN and the footer showed no build SHA. Fixed in `9144faa`: the guard accepts every contracts `StreamStatus`
-  value and still rejects unknown ones; the recheck hint and the developers table treat `CONNECTED` as the usable stream. Retested
-  with the full gates from a fresh clone and the hosted UI check (11/11, ledger G36-9144faa).
+## Hosted verification (2026-12-03: bc19d7f, 9144faa, bb1329f; the release commit 561271e under "Pre-publication review")
+The hosted batteries found two defects the reviews had not. Both are fixed and retested. `bb1329f` fixed the second one for one
+assessment at a time; the pre-publication review below found a remaining overlapping case, fixed in `561271e`, which is the
+release commit (deployed, health buildSha `561271e`; DEPLOY-561271e).
+- **UI-bc19d7f (medium, user-visible):** found at `bc19d7f` (first deployment with the CoinGecko key installed). The web health
+  guard accepted only provider states, but the Worker reports the CoinGecko WebSocket with its stream status (`DISCONNECTED`
+  while no watch runs). The guard rejected the whole health document, so the badge read UNKNOWN and the footer showed no build
+  SHA. Fixed in `9144faa`: the guard accepts every contracts `StreamStatus` value and still rejects unknown ones; the recheck hint
+  and the developers table treat `CONNECTED` as the usable stream. Retested with the full gates from a fresh clone and the
+  hosted UI check at `9144faa` (11/11, ledger G36-9144faa), again at `bb1329f` (11/11, footer `bb1329f`, badge LIVE;
+  G36-bb1329f) and at `561271e` (11/11, footer `561271e`, badge LIVE; G36-561271e).
+- **HELIUS-9144faa (fail-safe, release-blocking):** found at `9144faa` in the first hosted runs with the founder's keyed Helius
+  mainnet endpoint (Worker secret `SOLANA_RPC_URL`; the key is never logged). Connectivity passed: every chain call went to
+  Helius and genesis proved mainnet. But JUP's `getTokenLargestAccounts` often took longer than 3.5 s on Helius (later runs
+  1.3-5.9 s, some over 6 s). The 3.5 s failover cap timed it out, and the timeout retries made three consecutive failures,
+  which opened the shared Solana RPC circuit. The next two assessments got `CIRCUIT_OPEN` on every endpoint: REVIEW with
+  `NETWORK_UNVERIFIED`, coverage 3/7. Never ALLOW, but each JUP assessment or watch recheck degraded the service for 30 s.
+  Fixed in `bb1329f`: that method gets one attempt of up to 6 s per endpoint, a TIMEOUT there is not retried, and missing
+  holder data is covered by CoinGecko holders (policy C2). Other methods keep the 3.5 s cap and their retries. The
+  provider-fault matrix now judges recovery per endpoint. Retested at `bb1329f` (earlier evidence; the retest of the release
+  commit is under "Pre-publication review"):
+  - TESTS-bb1329f, fresh clone: typecheck 0 errors; 74 files, 2,395 tests passed, 4 opt-in live tests skipped; matrix 1000/1000
+    (9/9 families, run d9957ce9); Playwright 52/52; build clean; secret scan 0 findings. The new tests fail on the old code.
+  - HELIUS-bb1329f, hosted: three JUP assessments back to back, 0 `CIRCUIT_OPEN`, genesis OK on Helius each time. Top accounts
+    answered in 4,965 and 4,997 ms; one TIMEOUT at 6,001 ms (one attempt) was covered by CoinGecko holders (coverage 7/7).
+  - HC-bb1329f, hosted battery: 22/22 PASS with a 150 s watch, 0 `CIRCUIT_OPEN` over the whole run; afterwards health `ok` and
+    solanaRpc `OK`.
+
+## Pre-publication review (2026-12-03, PREPUB-364e976)
+Method: five independent, read-only reviewer agents checked `364e976` (code identical to `bb1329f`) before publication, one per
+dimension: secrets and the full git history; scope and licensing; public claims against docs/EVIDENCE_LEDGER.md; an adversarial
+review of the `bb1329f` diff; release hygiene. Each finding rated medium or higher went to a skeptic agent that tried to refute it
+(12 skeptics). Unlike the method described at the top, low findings did not get a skeptic. The ledger records no separate
+fix verifier for this round; the fix is backed by the retest below.
+
+Outcome, as recorded in PREPUB-364e976:
+- **No secret or personal data** in any reachable blob, commit message, tag or evidence file. The commit author is the GitHub
+  noreply identity. LICENSE (MIT) and NOTICE scope are correct.
+- **Confirmed and fixed in `561271e`:** three overlapping assessments whose top-accounts reads all time out still opened the
+  shared Solana RPC circuit. `bb1329f` gave each assessment one heavy-read TIMEOUT, but the circuit counter is shared. Reproduced
+  with the real collector and SqlBudget. Its skeptic rated it low; it was fixed anyway because JUP is the first demo button.
+  Now failures of `getTokenLargestAccounts` never count toward the circuit; they are still recorded in provider health, and
+  CoinGecko holders cover the lost field (policy C2). Other RPC failures count as before.
+- **Confirmed and fixed in the docs:** release docs uncommitted; tag v1.0.0 still on `9144faa`; "either key type works" claimed
+  without a live Demo-key run (now: paid key verified live, Demo path tested offline); FOUNDER_STEPS out of date; clean-clone
+  steps lacked the Playwright browser install; "history blobs" counts objects; "6 rechecks" is 6 assessments; stale RPC wording
+  in THREAT_MODEL; a refusal code in VIDEO_SCRIPT.
+- **Left as maintenance notes (low):** a fallback endpoint's 5xx during failover proving still counts toward the circuit (never
+  observed on hosted); the secret-scan rules miss RPC keys embedded in a URL path; `tsconfig.tsbuildinfo` is tracked; evidence
+  files name build-machine scratch paths for screenshots; the KV namespace id is in the wrangler config (an identifier, not a
+  secret).
+- **Refuted (one medium):** CoinGecko-derived values in evidence files. They are a few dozen dated, normalized sample values
+  with provenance links, not a data history; NOTICE limits MIT to original code and docs; gate G31 already discloses the open
+  terms question.
+
+Retest at `561271e`:
+- TESTS-561271e, fresh clone: typecheck 0 errors; 75 files, 2,398 tests passed, 4 opt-in live tests skipped; matrix 1000/1000
+  (9/9 families, run 02de530d); Playwright 52/52; build clean; secret scan 0 findings over 304 tree files and 2,201 history
+  objects (file versions and directory listings). New tests cover the circuit exemption in the transport and RPC layers and,
+  with the real collector and SqlBudget, three overlapping heavy-read timeouts: the circuit stays closed and the next
+  collection verifies the network, while ordinary failures still open it. They fail without the fix (2 of 15).
+- OVERLAP-561271e, hosted: three JUP assessments sent at once. Top accounts: TIMEOUT 6,000 ms, OK 4,254 ms, TIMEOUT 6,000 ms;
+  0 `CIRCUIT_OPEN`; network verified in each; all REVIEW (stale primary price). The next assessment verified the network on
+  Helius (top accounts OK in 5,261 ms); health `ok`, solanaRpc `OK`. This live run had two overlapping timeouts, not three; the
+  three-timeout case is pinned by tests/unit/rpc-heavy-circuit.test.ts.
+- HC-561271e, hosted battery: 22/22 PASS with a 150 s watch. JUP ALLOW with coverage 7/7: the Helius top-accounts read timed
+  out at 6 s (one attempt) and CoinGecko holders covered it. The watch made 6 assessments (the start and 5 rechecks). 0
+  `CIRCUIT_OPEN`.
 
 ## Known low-severity follow-ups
 - Policy lane (verifier round 3): the 240-character server sentence can cut the "a listing is not vetting" clause (the full text
@@ -104,9 +170,13 @@ The hosted battery at `bc19d7f` (first deployment with the CoinGecko key install
     If CoinGecko answers otherwise, health reports `KEY_REJECTED` and `COINGECKO_API_PLAN` can pin the plan (docs/RUNBOOK.md).
   - The "no key in a URL" guard does not decode percent-encoded parameter names (defence in depth; keys are sent only as headers).
   - README's "no refusal ever produces ALLOW" is about required evidence: an optional field may be refused while ALLOW still holds.
-- Hosted verification lane (2026-12-03, release `9144faa`):
+- Pre-publication review (PREPUB-364e976): the five maintenance notes listed under "Pre-publication review".
+- Hosted verification lane (2026-12-03, found at `9144faa`, still open at `561271e`; the web app is unchanged):
   - The developers screen shows the idle WebSocket state `DISCONNECTED` with the warning style, although it is the normal state
     while no watch runs.
   - With keyless public RPCs, rate-limit retries can use most of the 10 s interactive evidence budget; AI PLAN is then skipped
-    for time and the trace reads `TIMEOUT`, which is accurate but does not name the RPC as the cause. A keyed RPC removes this.
+    for time and the trace reads `TIMEOUT`, which is accurate but does not name the RPC as the cause. A keyed RPC removes the
+    rate-limit retries. The hosted deployment now uses the founder's keyed Helius endpoint; AI timing on it was not measured at
+    `bb1329f` or `561271e`, because the build machine's daily Workers AI share was used up (`BUDGET_DENIED`,
+    LIVE-MARKET-bb1329f, LIVE-MARKET-561271e).
   - The developers screen labels the CoinGecko plan "paid" without the plan source (`planSource` is in the health JSON).

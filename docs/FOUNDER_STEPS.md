@@ -1,6 +1,17 @@
 # Founder steps (only the owner can do these; the build agent never sees secret values)
 
-## A. CoinGecko key as a network secret for the build session (iPhone) — optional now; remove it from Default when no container live tests are wanted
+Status 2026-12-03: release `561271e` is deployed (DEPLOY-561271e). Done: B (CoinGecko Worker secret), B2 (Helius RPC secret),
+C steps 1-4 (the private repository with the full history on `main` and `integration`). Open:
+1. Create the release tag `v1.0.0` at `561271e` and confirm the two publication decisions (C, step 5), then make the repository
+   public (C, step 6).
+2. Enable GitHub Actions (E).
+3. Check the `sentinel.meku.farm` forward (F).
+4. Record the video (D, docs/VIDEO_SCRIPT.md).
+5. Submit the form (D, docs/SUBMISSION.md). The founder alone submits and posts.
+6. Optional: an iPhone hardware check (G; gate G30 is NOT_RUN).
+7. Optional: remove the CoinGecko key from the build environment once no further live runs are needed (A, step 8).
+
+## A. CoinGecko key as a network secret for the build session (iPhone) — optional; remove it from the build environment once no further live runs are needed (step 8)
 1. Open the **Claude** app → the **Code** session running MEKU SENTINEL.
 2. Tap the **session title bar** at the top → the cloud environment menu opens → choose **meku-sentinel** → tap **Edit**.
    If the app shows no Edit option, open **Safari → claude.ai/code**, open the same session, and use the same menu.
@@ -11,18 +22,20 @@
    `stream.coingecko.com` entry, so the sponsor key lives only in `meku-sentinel` (the sponsor key may be used for SENTINEL only).
 7. Tell the agent "done". A **new** session picks up network secrets (the running session may not see the key). The hosted app
    does not need this step: it needs step B. This step only enables live CoinGecko runs from the build container (G03/G04/G06).
+8. To remove it: the same menu → **meku-sentinel** → **Edit** → **Network secrets** → delete the `pro-api.coingecko.com` and
+   `stream.coingecko.com` entries → **Save**. The hosted app keeps its own key (step B).
 Never paste the key into chat, code, screenshots or commit messages.
 
 ## B. CoinGecko key as a Cloudflare Worker secret (hosted app) — DONE 2026-12-03 (health: CoinGecko REST `OK`, plan `pro`)
-Diagnosis (2026-12-03): the hosted Worker has **no** `COINGECKO_API_KEY` secret, so CoinGecko is never called and health shows
-`reason: NO_API_KEY`. The code now accepts **either** key type: a paid-plan key (the sponsored Analyst key) or a free CoinGecko
-**Demo** key. The CoinGecko token listing application is separate: it does not create, change or approve an API key, and no API
-key depends on it. No paid subscription is needed for this step.
-Which build: a **paid key works on the current deployment**. A **Demo key works only once the CoinGecko plan support build (branch
-`fx/cg`) is deployed**; the deployment running now knows only `pro-api.coingecko.com` and would refuse a Demo key on every call (error
-10011, then a 10-minute pause). The agent deploys that build and confirms its `buildSha` in `/api/v1/health` before step 7.
+Diagnosis before this step (2026-12-03): the hosted Worker had **no** `COINGECKO_API_KEY` secret, so CoinGecko was never called and
+health showed `reason: NO_API_KEY`. The code accepts **either** key type: a paid-plan key (the sponsored Analyst key) or a free
+CoinGecko **Demo** key. The CoinGecko token listing application is separate: it does not create, change or approve an API key, and no
+API key depends on it. No paid subscription is needed for this step.
+Which build: the CoinGecko plan support (branch `fx/cg`, merged in `bc19d7f`) is part of the deployed release `561271e`. The paid key
+is installed and verified live (G03: hosted CoinGecko REST `OK`, plan `pro`). A Demo key is not observed live; that path is verified
+offline only (docs/PROVIDER_NOTES.md).
 1. Get the key: CoinGecko developer dashboard (coingecko.com → sign in → **Developer's Dashboard**) → copy the API key. A Demo key
-   works; it gives REST data only (no WebSocket price stream, lower limits), so the Analyst key is better if you have it.
+   gives REST data only (no WebSocket price stream, lower limits), so the Analyst key is better if you have it.
 2. Open the Worker settings directly:
    **https://dash.cloudflare.com/?to=/:account/workers/services/view/meku-sentinel/production/settings**
    (or: dash.cloudflare.com → sign in → Menu (☰) → **Compute (Workers)** → **Workers & Pages** → **meku-sentinel** → **Settings**).
@@ -40,12 +53,17 @@ Which build: a **paid key works on the current deployment**. A **Demo key works 
    that long; the agent checks once after the pause, not repeatedly. Other reasons are explained in docs/RUNBOOK.md, "CoinGecko
    authentication troubleshooting".
 
-## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
-Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:
+## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret — DONE 2026-12-03 (Helius installed as `SOLANA_RPC_URL`)
+Result: with the founder's keyed Helius mainnet endpoint all four chain methods answer on hosted, genesis proves mainnet, and the key
+never appears in any record (HELIUS-bb1329f, LIVE-MARKET-561271e). The public endpoints (OnFinality, Omnia, Solana Foundation) follow
+in that order as fallbacks and usually refuse data methods with 429/403. Helius sometimes answers JUP's top-accounts read with
+JSON-RPC error -32603 or does not answer within its 6 s attempt; that field is then ERROR and CoinGecko holders cover it
+(RPC-32603-561271e, HC-561271e).
+Why it was needed: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:
 PublicNode answered `getGenesisHash` but returned 429/403 for `getAccountInfo`, `getTokenSupply` and `getTokenLargestAccounts`;
 OnFinality and Omnia returned 429 and the Solana Foundation endpoint returned 403. On 2026-12-03 04:01 UTC every keyless endpoint
-refused, genesis included (coverage 0/7; ledger HC-a909f00). SENTINEL correctly fails closed (REVIEW), but the hosted demo then has
-almost no chain evidence. A free keyed endpoint fixes this; it matters as much as the CoinGecko key for the demo.
+refused, genesis included (coverage 0/7; ledger HC-a909f00). SENTINEL correctly fails closed (REVIEW), but the hosted demo then had
+almost no chain evidence.
 1. Create a free Solana mainnet RPC key with a provider of your choice (for example Helius: dashboard.helius.dev → sign up →
    copy the mainnet RPC URL, which looks like `https://mainnet.helius-rpc.com/?api-key=…`).
 2. Cloudflare → **meku-sentinel** → **Settings** → **Variables and Secrets** → **+ Add** → Type **Secret** ·
@@ -56,19 +74,58 @@ almost no chain evidence. A free keyed endpoint fixes this; it matters as much a
    **host** (for example `RPC getAccountInfo [mainnet.helius-rpc.com]`), never the URL or the key. Every endpoint still has to prove
    Solana mainnet (genesis hash) before any mint data is read from it.
 
-## C. GitHub repository and access
+## C. GitHub repository and access — steps 1-4 DONE (https://github.com/mekusimeku/meku-sentinel, private, full history on `main` and `integration`)
 1. Safari → **github.com/new** (signed in as an owner of `mekusimeku`).
 2. Owner `mekusimeku` · Repository name `meku-sentinel` · **Private** · leave README, .gitignore and license **unchecked** (empty repo) → **Create repository**.
 3. Safari → **https://claude.ai/connect-github** → connect / reconnect GitHub. When GitHub asks, install or configure the **Claude** GitHub App for
    the `mekusimeku` organization with access to `meku-sentinel` (Only select repositories → `meku-sentinel`) → **Save**.
 4. Tell the agent "repo ready" → it requests access through the approval interface (you approve a card) and pushes the dated history.
-   The repository becomes public only after the release review passes; MIT applies to the original SENTINEL code only (NOTICE.md).
+   The repository becomes public only after the release review passes (it passed: PREPUB-364e976); MIT applies to the original
+   SENTINEL code only (NOTICE.md).
 5. Before making it public, decide on two things the final review raised (docs/INDEPENDENT_REVIEW.md, round 6, SECURITY-7):
    - Every commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers. The session link is
      access-controlled and grants nothing, but it is an internal identifier. Keeping it is the default; removing it means rewriting
-     history before the first public push (every SHA changes, including the deployed one, so the hosted app is redeployed and the
-     ledger re-pinned).
-   - Push only `main` and the release tag, not the internal lane, fix and review branches.
+     history before the repository is made public (every SHA changes, including the deployed one, so the hosted app is redeployed
+     and the ledger re-pinned).
+   - Publish only `main`, `integration` (identical to `main`) and the release tag, not the internal lane, fix and review branches.
+     On GitHub now: `main` and `integration` (CI-561271e).
+   - The release tag: the build session's git proxy refuses tag pushes (HTTP 403, TAG-561271e), so create it on GitHub:
+     the repository → **Releases** → **Draft a new release** → **Choose a tag** → type `v1.0.0` → **Create new tag** → **Target**:
+     **Recent commits** → `561271e` ("evidence, worker: getTokenLargestAccounts failures never count toward the shared RPC
+     circuit") → title `v1.0.0` → **Publish release**. Then open https://github.com/mekusimeku/meku-sentinel/tree/v1.0.0 and check
+     that the commit shown is `561271e`.
+6. Make it public: the repository → **Settings** → **General** → **Danger Zone** → **Change visibility** → **Make public** → confirm.
+   Then tell the agent "repo public".
 
-## D. Hackathon submission (founder only)
-The agent prepares `docs/SUBMISSION.md` (links, description, screenshots, video script). Submitting the form and any social posts are yours.
+## D. Video and hackathon submission (founder only)
+The agent prepares `docs/SUBMISSION.md` (links, description, screenshots, video script). Recording the video (docs/VIDEO_SCRIPT.md),
+submitting the form and any social posts are yours. Use the workers.dev URL in the form unless step F confirms the custom domain.
+After publishing the video, send the agent its link so README.md ("Screenshots and video") and docs/SUBMISSION.md (Links) are
+updated before you submit (deadline: docs/SUBMISSION.md, Listing).
+
+## E. GitHub Actions (so the `ci` workflow runs)
+The workflow `ci` (.github/workflows/ci.yml) is registered and active on GitHub, but no run starts on push (CI-561271e, CI-bb1329f).
+The Actions settings are not reachable from the build machine. Until a run passes, the same steps run from a clean clone (G33).
+1. https://github.com/mekusimeku/meku-sentinel → **Settings** → **Actions** → **General**.
+2. **Actions permissions**: allow actions, at least the three the workflow uses (`actions/checkout`, `pnpm/action-setup`,
+   `actions/setup-node`) → **Save**. If the choices are greyed out, the `mekusimeku` organization's Actions policy blocks them:
+   change it first under the organization's **Settings** → **Actions** → **General**.
+3. Tell the agent "Actions enabled". Enabling Actions starts nothing by itself: the workflow has no manual trigger and runs only on
+   the next push to `main` or on a pull request, so the agent pushes the next commit to `main` and records the run's result (it
+   tests that commit; `apps/` and `packages/` there are identical to `561271e`).
+
+## F. Custom domain `sentinel.meku.farm` (check only)
+The forward is configured at meku.farm's DNS provider and is not verified (DOMAIN-bb1329f, DOMAIN-561271e: not reachable from the build machine; the
+Cloudflare account has no zone and no Workers custom domain). https://meku-sentinel.mekusi-team.workers.dev stays the canonical URL
+and the receipt issuer.
+1. Type https://sentinel.meku.farm/ (with https://) in a browser. The address bar must change to
+   https://meku-sentinel.mekusi-team.workers.dev/ (a 301 or 302 redirect). A certificate or connection warning means the forwarder
+   does not serve HTTPS for this name; then do not use sentinel.meku.farm anywhere. Also open
+   https://sentinel.meku.farm/api/v1/health: it must land on https://meku-sentinel.mekusi-team.workers.dev/api/v1/health.
+2. If the address bar keeps `sentinel.meku.farm` (masked or iframe forwarding), the app cannot load there, because it sends CSP
+   `frame-ancestors 'none'`. Change the forward to a 301 or 302 redirect at meku.farm's DNS provider.
+3. Tell the agent the result.
+
+## G. Optional: iPhone hardware check (gate G30)
+G30 is NOT_RUN: the UI is tested in browser emulation only. To run it, open https://meku-sentinel.mekusi-team.workers.dev in Safari
+on an iPhone, run the JUP demo assessment and the Lab flow, and tell the agent what you saw (layout, any errors).

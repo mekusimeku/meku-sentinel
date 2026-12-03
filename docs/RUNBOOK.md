@@ -5,6 +5,8 @@
 pnpm install --frozen-lockfile
 pnpm typecheck && pnpm test:all   # all vitest projects, then scripts/matrix-total.mjs (must print "matrix: 1000/1000")
 pnpm test:matrix      # only the verification matrix: projects matrix (node) + matrix-worker (workerd), then the total
+pnpm exec playwright install chromium   # once per machine (Linux: --with-deps)
+pnpm test:ui          # strict web size budget, then Playwright (52 tests at 561271e)
 pnpm build            # -> dist/worker.js, dist/deploy/manifest.json (gitSha, bundleSha256, chunk hashes, bindings)
 pnpm scan:secrets     # tree + full git history + dist/ ; must report 0 findings
 ```
@@ -37,8 +39,7 @@ namespace of the deploy relay, and the plain-text vars including `BUILD_SHA` and
    machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
    refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
    the record at most every 30 s per isolate and does not rewrite a stored chunk younger than 23 h (an older one is written again,
-   so its 1-day KV copy outlives the deploy; scripts/deploy/README.md). The relay of the Worker
-   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies
+   so its 1-day KV copy outlives the deploy; scripts/deploy/README.md). A final call reassembles the chunks, verifies
    `bundleSha256`, and uploads the module with the manifest's bindings. The workers.dev route is then enabled for `meku-sentinel`
    only. No other Worker, route, zone or DNS record is touched.
 
@@ -48,8 +49,9 @@ plain-text var to the build's values**, including `SENTINEL_LIVE_ENABLED=true`. 
 Secrets (set by the owner; never by the build agent, never in git):
 | Secret | Required | Notes |
 |---|---|---|
-| `COINGECKO_API_KEY` | for live market data | A paid-plan key (Analyst or other paid plan) **or** a free Demo key; both work. Cloudflare dashboard → Compute (Workers) → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → + Add → type Secret ([direct link](https://dash.cloudflare.com/?to=/:account/workers/services/view/meku-sentinel/production/settings)). Or `npx wrangler secret put COINGECKO_API_KEY`. The plan is chosen by the plain var `COINGECKO_API_PLAN` (`auto`, the default in `apps/worker/wrangler.jsonc`, detects the key type; `pro` or `demo` pins it). Pin it in `wrangler.jsonc`, not in the dashboard: deploys reset plain vars to the build's values. |
+| `COINGECKO_API_KEY` | for live market data | A paid-plan key (Analyst or other paid plan) **or** a free Demo key. Only the paid key is verified live (hosted plan `pro`, gate G03); the Demo path is tested offline only (docs/PROVIDER_NOTES.md). Cloudflare dashboard → Compute (Workers) → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → + Add → type Secret ([direct link](https://dash.cloudflare.com/?to=/:account/workers/services/view/meku-sentinel/production/settings)). Or `npx wrangler secret put COINGECKO_API_KEY`. The plan is chosen by the plain var `COINGECKO_API_PLAN` (`auto`, the default in `apps/worker/wrangler.jsonc`, detects the key type; `pro` or `demo` pins it). Pin it in `wrangler.jsonc`, not in the dashboard: deploys reset plain vars to the build's values. |
 | `SENTINEL_ADMIN_TOKEN` | optional | 24..512 printable ASCII characters, no spaces (0x21-0x7E); e.g. `openssl rand -base64 32` or `openssl rand -hex 32`. Enables `POST /api/v1/admin/kill-switch`. Any other value (shorter, spaces, non-ASCII) leaves admin disabled (403). |
+| `SOLANA_RPC_URL` | optional (set on hosted) | Keyed Solana mainnet RPC, tried first (hosted: the founder's Helius endpoint, docs/FOUNDER_STEPS.md B2). Accepted shapes: `https://host/path` or `https://host/?api-key=<8-128 letters, digits, dashes>`; any other value is ignored and PublicNode is used. Then `SOLANA_RPC_FALLBACK_URLS` (default OnFinality, Omnia, Solana Foundation). Call records show only the host, never the URL. Set it as a Secret, never as a plain var. |
 | `SENTINEL_SIGNING_KEY` | optional | private Ed25519 JWK (`{"kty":"OKP","crv":"Ed25519","d":…,"x":…}`) for the live issuer; see "Signing keys and rotation". If unset the Durable Object generates and stores its own key. |
 
 ## CoinGecko authentication troubleshooting

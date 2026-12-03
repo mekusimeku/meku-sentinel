@@ -40,8 +40,9 @@ How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgpl
   (`KEY_REJECTED` / `WRONG_KEY_TYPE`), so a Demo or refused key is never sent to `stream.coingecko.com` as `x-cg-pro-api-key`. Watch
   rechecks run before the stream is reconciled, so a paid key gets its stream in the same scheduler pass as its first recheck (at most
   30 s after a start with active watches).
-- Not yet observed LIVE with a Demo key (no key is installed on the hosted Worker); verified offline against fakes that answer with the
-  documented codes (packages/evidence/test/cgplan.test.ts, tests/unit/cg-plan.test.ts, apps/worker/test/coingecko-plan.integration.test.ts).
+- The Demo key path is not observed LIVE (the hosted Worker runs the paid key: CoinGecko REST `OK`, plan `pro`, gate G03); it is
+  verified offline only, against fakes that answer with the documented codes (packages/evidence/test/cgplan.test.ts,
+  tests/unit/cg-plan.test.ts, apps/worker/test/coingecko-plan.integration.test.ts).
 
 ## CoinGecko REST (Analyst plan)
 - LIVE 2026-12-02T12:08:21Z `GET /api/v3/ping` -> 200. `GET /api/v3/key`: plan reported as "Other", 500 requests/minute,
@@ -89,7 +90,7 @@ How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgpl
 ## Solana
 - Program ids and Token-2022 extension discriminators are cross-checked in tests against the official `@solana/spl-token` package.
 - Mainnet genesis hash `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d` is required; no devnet fallback.
-- The build container reached public Solana RPC for the live probes below (12:50Z) and for G05; the hosted Worker produces chain evidence through its own endpoints, where keyless public RPCs often refuse data methods (see the ledger).
+- The build container reached public Solana RPC for the live probes below (12:50Z) and for G05; the hosted Worker produces chain evidence through its own endpoints: since 2026-12-03 the founder's keyed Helius endpoint first, then keyless public RPCs, which often refuse data methods (see the Helius note below and the ledger).
 - LIVE calibration sample 2 (2026-12-02 12:39–12:46 UTC; 25 calls): JUP's top pool (Meteora) + the first 3 pools of
   `/onchain/networks/solana/trending_pools`, newest-trade age at fetch, 6 rounds 60 s apart. n=24: p50 25.7 s, p90 563 s, max 689.9 s;
   16/24 ≤ 60 s, 18/24 ≤ 120 s. Three trending pools stayed fresh (5–82 s). JUP's Meteora pool aged monotonically 372 s → 690 s (no newer
@@ -105,3 +106,15 @@ How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgpl
   including the first call and a retry 3 s later. **Consequence:** on the public endpoint chain top-account concentration is usually
   unavailable. SENTINEL never fakes it: the field becomes ERROR. Policy calibration (see docs/POLICY_CALIBRATION.md): concentration may come
   from chain top-20 *accounts* (preferred) or CoinGecko's timestamped top-20 *holder* distribution; if neither is available → REVIEW.
+
+## Solana mainnet keyed RPC (Helius) on the hosted Worker — LIVE 2026-12-03 (ledger HELIUS-9144faa, HELIUS-bb1329f, OVERLAP-561271e, RPC-32603-561271e)
+- The founder's keyed Helius mainnet endpoint is the Worker secret `SOLANA_RPC_URL`. Call records show only the host
+  (`mainnet.helius-rpc.com`), never the URL or the key. The public endpoints (OnFinality, Omnia, Solana Foundation) follow in that
+  order as fallbacks and usually refuse data methods with 429/403.
+- All four methods answer (`getGenesisHash`, `getAccountInfo`, `getTokenSupply`, `getTokenLargestAccounts`), and genesis proves
+  mainnet (HELIUS-bb1329f, LIVE-MARKET-561271e).
+- JUP's `getTokenLargestAccounts` is slow on Helius: 1.3-5.9 s, sometimes over 6 s (HELIUS-9144faa; 6 s timeouts in HC-561271e
+  and OVERLAP-561271e). It gets one 6 s attempt, no retry after a timeout, and since `561271e` its failures never count toward the
+  shared RPC circuit (packages/evidence/src/solana.ts).
+- Helius sometimes answers that call with HTTP 200 carrying JSON-RPC error -32603, in about 1.3 s (RPC-32603-561271e). The field is
+  then ERROR and CoinGecko holders cover concentration (policy C2).
