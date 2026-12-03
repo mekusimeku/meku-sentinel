@@ -9,7 +9,7 @@
  * capability, REVIEW (provider-listed: a human must verify the issuer) vs BLOCK (not listed, or listing unknown), and can
  * never produce ALLOW. A provider listing is not vetting of the issuer and does not establish legitimacy.
  */
-import type { CapabilityAssessment, CapabilityClass, ExtensionDisposition, IssuerContextInput, PolicyConfig, ReasonCode } from '@sentinel/contracts';
+import { isSolanaAddress, type CapabilityAssessment, type CapabilityClass, type ExtensionDisposition, type IssuerContextInput, type PolicyConfig, type ReasonCode } from '@sentinel/contracts';
 import { classifyExtension, type ValidatedExtension } from './extensions';
 
 interface CatalogEntry {
@@ -83,10 +83,15 @@ export interface CapabilityOutcome {
   reasons: Array<{ code: ReasonCode; message: string; extraIds: string[] }>;
 }
 
+/**
+ * The decoded authority of a capability: a valid Solana address other than the all-zero key (`OptionalNonZeroPubkey`
+ * "none"), the same semantics as the extension classifier. Anything else is not echoed as a controller, consistent
+ * with a basis that says the authority was not decoded.
+ */
 function controllerOf(e: ValidatedExtension, key: string | undefined): string | null {
   if (!key) return null;
   const v = e.detail[key];
-  return typeof v === 'string' && v !== '11111111111111111111111111111111' ? v : null;
+  return isSolanaAddress(v) && v !== '11111111111111111111111111111111' ? v : null;
 }
 
 /** Deterministic capability assessment for an initialized mint. */

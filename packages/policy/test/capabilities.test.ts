@@ -191,6 +191,23 @@ describe('controllers: the decoded authority of each capability is reported', ()
       expect(c.controller).toBeNull();
     }
   });
+  it('an authority that is not a valid address is never echoed as controller; the capability is not ALLOW and the basis says so', () => {
+    const zeroFee = { withdrawWithheldAuthority: null, olderMaximumFee: '0', olderTransferFeeBasisPoints: 0, newerMaximumFee: '0', newerTransferFeeBasisPoints: 0 };
+    for (const bad of ['not-an-address <b>', 'So1111111111111111111111111111111111111111O', '1111', '0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl']) {
+      const fee = run(withMint([{ type: 1, name: 'TransferFeeConfig', known: true, detail: { transferFeeConfigAuthority: bad, ...zeroFee } }])).capabilities!.find((x) => x.capability === 'TRANSFER_FEE')!;
+      expect(fee, bad).toMatchObject({ controller: null, disposition: 'REVIEW' });
+      expect(fee.basis).toMatch(/transfer fee config authority was not decoded/);
+      for (const [e, cap] of [
+        [{ type: 26, name: 'PausableConfig', known: true, detail: { authority: bad, paused: false } }, 'PAUSABLE'],
+        [{ type: 12, name: 'PermanentDelegate', known: true, detail: { delegate: bad } }, 'PERMANENT_DELEGATE'],
+        [{ type: 14, name: 'TransferHook', known: true, detail: { authority: bad, programId: null } }, 'TRANSFER_HOOK'],
+        [{ type: 3, name: 'MintCloseAuthority', known: true, detail: { closeAuthority: bad } }, 'MINT_CLOSE_AUTHORITY'],
+      ] as Array<[MintExtension, string]>) {
+        const c = run(withMint([e])).capabilities!.find((x) => x.capability === cap)!;
+        expect(c.controller, `${cap} ${bad}`).toBeNull();
+      }
+    }
+  });
   it('ConfidentialMintBurn stores no authority of its own: controller stays null', () => {
     const c = run(withMint([{ type: 24, name: 'ConfidentialMintBurn', known: true, detail: { valueLength: 196 } }])).capabilities!.find((x) => x.capability === 'CONFIDENTIAL_MINT_BURN')!;
     expect(c.controller).toBeNull();
