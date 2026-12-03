@@ -1,0 +1,136 @@
+{
+  "tool": "scripts/rollback-drill.mjs",
+  "environment": "local workerd via wrangler dev --local (persisted Durable Object state); offline: SENTINEL_LIVE_ENABLED=false, no AI binding",
+  "previous": "bb1329f6733bd4baca710c3fad6a827be64ead24",
+  "candidate": "561271eba4c13e963c7864096e134fe441797fce",
+  "startedAt": "2026-12-03T11:30:47.855Z",
+  "checks": [
+    {
+      "id": "RB1.candidate-state",
+      "at": "2026-12-03T11:30:57.615Z",
+      "expected": "candidate: session, signed live assessment (REVIEW offline), Lab ALLOW then BLOCK after LOWER_RESERVE",
+      "observed": {
+        "build": "561271e",
+        "session": true,
+        "assessment": 201,
+        "decision": "REVIEW",
+        "kid": "live-20261203-EJK6L1Ol",
+        "lab": "ALLOW",
+        "inject": "BLOCK",
+        "payloadHash": "a6d259874a…"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB2.rollback.health",
+      "at": "2026-12-03T11:30:59.742Z",
+      "expected": "health reports bb1329f",
+      "observed": {
+        "buildSha": "bb1329f",
+        "status": "degraded"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB2.rollback.signing-key",
+      "at": "2026-12-03T11:30:59.742Z",
+      "expected": "the stored live signing key survives (same kid, same status); no new key generated",
+      "observed": {
+        "before": [
+          "live-20261203-EJK6L1Ol:active"
+        ],
+        "now": [
+          "live-20261203-EJK6L1Ol:active"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB2.rollback.reads",
+      "at": "2026-12-03T11:30:59.742Z",
+      "expected": "session, assessment (same decision), receipt status (the same payloadHash wherever the build serves one) and the Lab watch still read",
+      "observed": {
+        "assessment": 200,
+        "decision": "REVIEW",
+        "status": 200,
+        "payloadHashServed": true,
+        "samePayloadHash": true,
+        "labWatch": 200,
+        "labReceipt": "REVOKED",
+        "earlierAssessments": []
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB2.rollback.new-work",
+      "at": "2026-12-03T11:30:59.742Z",
+      "expected": "a new assessment is signed with the same key",
+      "observed": {
+        "status": 201,
+        "decision": "REVIEW",
+        "kid": "live-20261203-EJK6L1Ol"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB3.roll-forward.health",
+      "at": "2026-12-03T11:31:01.905Z",
+      "expected": "health reports 561271e",
+      "observed": {
+        "buildSha": "561271e",
+        "status": "degraded"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB3.roll-forward.signing-key",
+      "at": "2026-12-03T11:31:01.905Z",
+      "expected": "the stored live signing key survives (same kid, same status); no new key generated",
+      "observed": {
+        "before": [
+          "live-20261203-EJK6L1Ol:active"
+        ],
+        "now": [
+          "live-20261203-EJK6L1Ol:active"
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB3.roll-forward.reads",
+      "at": "2026-12-03T11:31:01.905Z",
+      "expected": "session, assessment (same decision), receipt status (the same payloadHash wherever the build serves one) and the Lab watch still read",
+      "observed": {
+        "assessment": 200,
+        "decision": "REVIEW",
+        "status": 200,
+        "payloadHashServed": true,
+        "samePayloadHash": true,
+        "labWatch": 200,
+        "labReceipt": "REVOKED",
+        "earlierAssessments": [
+          200
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "RB3.roll-forward.new-work",
+      "at": "2026-12-03T11:31:01.905Z",
+      "expected": "a new assessment is signed with the same key",
+      "observed": {
+        "status": 201,
+        "decision": "REVIEW",
+        "kid": "live-20261203-EJK6L1Ol"
+      },
+      "result": "PASS"
+    }
+  ],
+  "bundles": {
+    "candidate": "e4266c1e4ee608eafcb109b780c85fff5a8b70ba3d4e9765b8828318ec4e510f",
+    "previous": "06a2e6d97fa93cf248ef73a54bc1c8a2191ccf69a47c91a3040daae4eb4a5762"
+  },
+  "finishedAt": "2026-12-03T11:31:01.923Z",
+  "passed": 9,
+  "failed": 0
+}
