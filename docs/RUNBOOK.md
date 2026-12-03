@@ -88,8 +88,9 @@ screen self-check; record results in docs/EVIDENCE_LEDGER.md.
 ## Data retention (automatic)
 The Durable Object alarm runs a purge at most hourly (`apps/worker/src/retention.ts`): assessments (with their CoinGecko- and
 RPC-derived evidence), receipts, idempotency records, finished watches and their events are deleted 7 days after creation / expiry
-/ end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client hash 24 h after expiry; rate-limit
-and share counters when their window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
+/ end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client and network hashes 24 h after expiry;
+a watch's owner record (its copy of those hashes) as soon as the watch stops or expires; rate-limit and share counters when their
+window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
 there is no manual purge route. The purge runs after the watch work of each scheduler pass; if it fails (e.g. a storage error on a
 large backlog) it is retried after 5 min, doubling up to hourly (meta `purge_failures` counts consecutive failures), and watch expiry,
 re-checks and the stream continue meanwhile.

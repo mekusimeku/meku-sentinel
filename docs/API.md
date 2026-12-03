@@ -21,7 +21,8 @@ Client addresses: the Worker passes `cf-connecting-ip` to the Durable Object, wh
 and of its network (HMAC-SHA-256 under a random pepper that is replaced every UTC day). SENTINEL never stores the raw address and
 its code never logs it; note that Cloudflare Workers Logs (`observability` in wrangler.jsonc) may record request metadata, including
 headers, for that service's own retention period. The hashes are kept with the session for at most 24 h after the session
-expires, with a watch's owner record until the watch is purged, and in rate-limit counters only until their window has ended.
+expires, with a watch's owner record only while the watch is active (deleted in the transaction that stops or expires it), and in
+rate-limit and share counters only until their window (an hour, a minute or a UTC day) has ended.
 A "client" in the limits below is that bucket (one IPv6 /64, or one IPv4 address), across all of its sessions; a "network" is
 every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocation count as one network.
 
@@ -168,6 +169,8 @@ hourly, so deletion happens within 1 h of the limit):
   watches and their events: 7 days after creation / expiry / end;
 - CoinGecko WebSocket last-price rows (diagnostics only): 1 day;
 - guest sessions and their keyed client and network hashes: 24 h after the session expired;
+- a watch's owner record (its copy of those keyed hashes, used only for the active-watch limits and the owner's budget shares):
+  when the watch stops or expires, in the same transaction;
 - rate-limit and per-client / per-network share counters: when their window has ended.
 A purge that fails (e.g. a storage error) is retried with backoff (5 min, doubling, at most hourly); it never delays watch expiry or
 re-checks, which run first in every scheduler pass.

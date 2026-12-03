@@ -385,11 +385,17 @@ export class SentinelCore extends DurableObject<Env> {
     });
   }
 
-  /** Stop/expire a watch: lifecycle change + revoke current receipt + events, atomically. Idempotent. */
+  /**
+   * Stop/expire a watch: lifecycle change + revoke current receipt + events, atomically. Idempotent. The watch's owner record
+   * (the keyed client and network hashes) is deleted in the same transaction: those hashes are read only for ACTIVE watches
+   * (the per-client / per-network capacity checks and the owner's budget shares of its re-checks), so an ended watch keeps
+   * none (release review DELTA-3 / SECURITY-4 / CLAIMS-8).
+   */
   private finishWatch(w: WatchRow, lifecycle: 'STOPPED' | 'EXPIRED', type: 'WATCH_STOPPED' | 'WATCH_EXPIRED'): void {
     const now = Date.now();
     this.db.tx(() => {
       const n = this.db.run("UPDATE watches SET lifecycle = ?, stopped_at = ?, next_check_at = NULL WHERE id = ? AND lifecycle = 'ACTIVE'", lifecycle, now, w.id);
+      this.db.run('DELETE FROM watch_owners WHERE watch_id = ?', w.id);
       if (n === 0) return;
       const rev = this.store!.subjectRevision(w.subject_key);
       // The subject's current receipt is shared by every watch (and interactive assessment) of this intent in this session:

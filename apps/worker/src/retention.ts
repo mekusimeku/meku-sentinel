@@ -4,8 +4,11 @@
  * - Assessments (incl. their CoinGecko-derived evidence facts), receipts, idempotency records, finished watches and their
  *   events, and subjects whose receipts are gone: deleted RETENTION_DAYS after they were created / expired / ended.
  * - CoinGecko WebSocket last-price rows (stream_obs, written for diagnostics only): deleted after STREAM_OBS_RETENTION_MS.
- * - Guest sessions (and the keyed client-bucket hash they hold): deleted 24 h after the session expired.
- * - Rate-limit and per-client share counters (keyed client-bucket hashes): deleted once their window has ended.
+ * - Guest sessions (and the keyed client and network hashes they hold): deleted 24 h after the session expired.
+ * - Watch owner records (a watch's copy of those keyed hashes): deleted when the watch ends (SentinelCore.finishWatch); the
+ *   purge also removes any record whose watch is no longer active.
+ * - Rate-limit and per-client / per-network share counters (keyed by those hashes or by the session): deleted once their
+ *   window (an hour, a minute or a UTC day) has ended.
  * Global budget counters, circuits, provider health, signing keys and meta hold no personal or provider data and are kept.
  */
 import type { Db } from './db';
@@ -47,7 +50,9 @@ export function purgeExpired(db: Db, now: number): PurgeCounts {
       counters: 0,
     };
     db.run(oldEvents.replace('SELECT seq FROM', 'DELETE FROM'), cutoff, cutoff, cutoff);
-    db.run(`DELETE FROM watch_owners WHERE watch_id IN (${oldWatch})`, cutoff, cutoff);
+    // Owner records (keyed client and network hashes) are needed only while their watch is ACTIVE; finishing a watch deletes
+    // its record at once. This also removes any record whose watch ended without it (e.g. rows from before that change).
+    db.run("DELETE FROM watch_owners WHERE watch_id NOT IN (SELECT id FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at > ?)", now);
     db.run(oldWatch.replace('SELECT id FROM', 'DELETE FROM'), cutoff, cutoff);
     db.run('DELETE FROM assessments WHERE created_at < ?', cutoff);
     db.run('DELETE FROM receipts WHERE expires_at < ?', cutoff);
