@@ -32,9 +32,15 @@ namespace of the deploy relay, and the plain-text vars including `BUILD_SHA` and
    config is for local development and tests; it bundles the sources with a placeholder UI and no Workers AI binding.
 2. **Hash-verified chunk upload** (used from the build session, which has no Cloudflare token but has the owner-authorized Cloudflare
    MCP connection): every 20,000-character chunk of `dist/worker.js` is written to the KV namespace `meku-sentinel-deploy-staging` only
-   after its SHA-256 matches the manifest; a final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
-   manifest's bindings. The workers.dev route is then enabled for `meku-sentinel` only. No other Worker, route, zone or DNS record is
-   touched.
+   after its SHA-256 matches the manifest. The authenticated call first writes the record `expected = { hashes, until, token }` (the
+   chunk hashes, an end time at most 1 h ahead, and a fresh random token for this deploy, e.g. `openssl rand -hex 32`); the build
+   machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
+   refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
+   the record at most every 30 s per isolate and does not rewrite a stored chunk younger than 23 h (an older one is written again,
+   so its 1-day KV copy outlives the deploy; scripts/deploy/README.md). The relay of the Worker
+   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies
+   `bundleSha256`, and uploads the module with the manifest's bindings. The workers.dev route is then enabled for `meku-sentinel`
+   only. No other Worker, route, zone or DNS record is touched.
 
 Either path keeps secrets (path 2 sends `keep_bindings: ["secret_text"]`; Wrangler does not touch secrets) but **resets every
 plain-text var to the build's values**, including `SENTINEL_LIVE_ENABLED=true`. See "Kill switch / disable".
@@ -77,24 +83,46 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
 
 ## Abuse limits (hosted guest demo)
 - Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
-- Live watches: 2 per session, 3 per client, 4 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
+- Live watches: 2 per session, 3 per client, 3 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
   2 per session, 4 per client, 8 per network, 40 in total, in their own Durable Object, so live watches can never take the Lab's
   capacity. A start refused for capacity does not use the session's hourly quota.
+- Stored work per hour (fixed windows, all-or-nothing, 429 `QUOTA_EXCEEDED`): live assessments (a watch start counts as one) 30 per
+  session, 60 per client, 120 per network; Challenge Lab starts 60 / 120 / 240 and injections 60 / 120 / 240 (session / client /
+  network). Open event streams: 2 per session and 4 per client per environment (429, `Retry-After: 30`).
+- Storage guard: new assessments, watch starts and Lab starts and injections are refused with 503 `BUDGET_EXHAUSTED` while an
+  environment's Durable Object storage is at its guard: `SENTINEL_STORAGE_GUARD_MB` (live, default 4096) and
+  `SENTINEL_REPLAY_STORAGE_GUARD_MB` (Challenge Lab, default 1024), each 64..8192 MB, far below Cloudflare's 10 GB per-object limit.
+  Sessions, reads, receipt status, keysets, the kill switch, stops and the re-checks of running watches keep working, so the
+  storage never grows past the guard by more than those re-checks (live: 10 watches for at most 1 h, about 54 MB at the 30 s
+  schedule, up to about 108 MB if CoinGecko WebSocket price moves pull every re-check to 15 s). One network alone stays below each
+  guard: a WebSocket-pulled re-check spends a unit of its network's hourly assessment counter (at most 60 of the 120), so live is
+  at most about 4.00 GB of 4.29 GB with 3 watches per network, with or without the WebSocket; Lab about 0.66 GB of 1.07 GB
+  (docs/THREAT_MODEL.md; item sizes measured with every provider call OK). Check `GET /api/v1/health` `storage` for live and
+  `storage.lab` for the Challenge Lab (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps; `storage.lab` reads `UNKNOWN`
+  if the Lab object did not answer). If either reads `HIGH` or `FULL` under normal use, the purge is probably failing (see "Data
+  retention"); otherwise wait for the hourly purge to free space, or lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest
+  steady writer). Do not raise a guard above 8 GB. Both guards together are 5 GB by default: if the account's Cloudflare plan
+  limits the total Durable Object storage of the account, keep the sum of the two guards plus about 100 MB below that limit (lower
+  them with the two variables above).
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
   per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
   last 20 % of each daily cap is kept for clients that have used almost none that day.
 - Residual: these totals are per network, so the attacker needs several separate networks, not just many /64s of one allocation:
-  about three /48s or /24s (each with a few client addresses) to fill the live watch capacity or spend a daily AI or CoinGecko
-  cap, five to fill the Challenge Lab, ten to use up the hourly session cap. Everything fails closed (429, or REVIEW for the rest of
-  the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
+  about three /48s or /24s (each with a few client addresses) to spend a daily AI or CoinGecko cap, four to fill the live watch
+  capacity, five to fill the Challenge Lab's watch capacity, ten to use up the hourly session cap. Storage: two networks using their
+  caps around the clock can bring the Challenge Lab to its storage guard within about a day and keep it there (three exceed it),
+  and the live guard in about 4 days (with or without the WebSocket); new work in that environment then gets 503 for
+  everyone until the purge frees space. Everything fails closed (429, 503, or REVIEW for the rest of the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
 - Client addresses are never stored by SENTINEL: only keyed hashes of the /64 or /32 bucket and of the /48 or /24 network (HMAC under a
   random pepper in Durable Object storage, replaced every UTC day). Cloudflare Workers Logs, when enabled, may record request headers.
-- Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, and a
-  watch keeps its owner's hashes until it ends (≤ 60 min). For up to an hour after midnight one client or network can therefore
-  appear under two hashes: up to twice its watch limit (still within the global 10 live / 40 Lab watches) and up to twice its daily
-  budget share on the new day (still within the global daily caps and their reserved last 20 %). Hourly session counters are not
-  affected (their window starts at the hour as well). This is accepted for unlinkability: it fails closed like every other quota
-  edge. If it is abused, lower the caps or add a Cloudflare rate-limiting rule as above.
+- Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, a watch
+  keeps its owner's hashes until it ends (≤ 60 min), and a session created just before midnight can start a watch just before it
+  expires. For up to 2 h after midnight one client or network can therefore appear under two hashes: up to twice its watch limit
+  (still within the global 10 live / 40 Lab watches), its hourly assessment, Lab and WebSocket re-check limits (00:00-01:00 for
+  requests of old sessions, until about 02:00 for the pulled re-checks of old watches) and up to twice its daily budget share on the
+  new day (still within the global daily caps and their reserved last 20 %). Hourly session-creation counters are not affected
+  (their window starts at the hour as well, and every new session gets the new hash). This is accepted for unlinkability: it fails
+  closed like every other quota edge. If it is abused, lower the caps or add a Cloudflare rate-limiting rule as above.
 - WebSocket: `GET /api/v1/health` `providers.coingeckoWs` gives `reason` whenever the stream is `DISABLED`; `DAILY_MESSAGE_BUDGET_SPENT`
   means the day's 20,000 WebSocket messages are used (`budget.wsDailyMessages` = `wsDailyMessagesCap`). Nothing to do: re-checks
   continue over REST and the stream reopens after 00:00 UTC.
@@ -102,8 +130,9 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
 ## Data retention (automatic)
 The Durable Object alarm runs a purge at most hourly (`apps/worker/src/retention.ts`): assessments (with their CoinGecko- and
 RPC-derived evidence), receipts, idempotency records, finished watches and their events are deleted 7 days after creation / expiry
-/ end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client hash 24 h after expiry; rate-limit
-and share counters when their window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
+/ end (1 day in the Challenge Lab's replay Durable Object, which holds synthetic data only); CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client and network hashes 24 h after expiry;
+a watch's owner record (its copy of those hashes) as soon as the watch stops or expires; rate-limit and share counters when their
+window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
 there is no manual purge route. The purge runs after the watch work of each scheduler pass; if it fails (e.g. a storage error on a
 large backlog) it is retried after 5 min, doubling up to hourly (meta `purge_failures` counts consecutive failures), and watch expiry,
 re-checks and the stream continue meanwhile.

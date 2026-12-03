@@ -27,6 +27,16 @@ export function tryConsume(db: Db, key: string, units: number, cap: number, nowM
   return db.tx(() => consumeInTx(db, key, units, cap, nowMs, windowMs));
 }
 
+/**
+ * All-or-nothing over several counters of one window, without opening a transaction (caller must be inside db.tx): consumes
+ * `units` of every limit, or nothing when any of them is full. Returns the first full limit, or null when all were consumed.
+ */
+export function consumeAllInTx<T extends { key: string; cap: number }>(db: Db, limits: readonly T[], units: number, nowMs: number, windowMs: number): T | null {
+  for (const l of limits) if (peek(db, l.key, nowMs, windowMs) + units > l.cap) return l;
+  for (const l of limits) consumeInTx(db, l.key, units, l.cap, nowMs, windowMs);
+  return null;
+}
+
 export const MINUTE = 60_000;
 export const HOUR = 3_600_000;
 export const DAY = 86_400_000;

@@ -1,9 +1,9 @@
 import { ApiError, type Environment } from '@sentinel/contracts';
-import { SentinelCore, type RpcResult } from './core';
+import { SentinelCore, type RpcResult, type StorageState } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
-import { adminAuthorized, bearer } from './sessions';
+import { adminAuthorized, bearer, bucketOf } from './sessions';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
@@ -66,7 +66,9 @@ function checkOrigin(env: Env, req: Request): void {
 
 function staticAsset(path: string): Response | null {
   const key = path === '/' || path === '/index.html' ? 'index.html' : path.slice(1);
-  const a = UI_ASSETS[key];
+  // Own entries only: the asset map is a plain object literal, so `/constructor`, `/__proto__`, `/toString` ... would otherwise
+  // resolve to Object.prototype members (release review SECURITY-5) instead of falling through to the JSON 404.
+  const a = Object.hasOwn(UI_ASSETS, key) ? UI_ASSETS[key] : undefined;
   if (!a) return null;
   // index.html pins app.js/app.css (fixed names) by sha384, so those three always revalidate: a deploy must never pair a
   // new index.html with a cached old app.js (SRI would block the boot). Content-hashed lazy files can be cached.
@@ -78,7 +80,15 @@ const ID = '([A-Za-z0-9_-]{8,48})';
 /** Routes whose GET response is an open-ended stream: HEAD is not offered for them (it would hold a stream open for nothing). */
 const STREAM_ROUTE = /\/events$/;
 const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray, requestId: string) => Promise<Response>]> = [
-  ['GET', /^\/api\/v1\/health$/, async (env) => json(await unwrap(core(env, 'live').health('live')))],
+  // Health is the live service's; `storage.lab` adds the Challenge Lab's own storage guard (a separate Durable Object, whose FULL
+  // refuses only Lab starts and injections and leaves `status` alone). UNKNOWN when the Lab object does not answer.
+  ['GET', /^\/api\/v1\/health$/, async (env) => {
+    const [h, lab] = await Promise.all([
+      unwrap(core(env, 'live').health('live')) as Promise<Record<string, unknown>>,
+      (core(env, 'replay').storageGuard('replay') as Promise<RpcResult<StorageState>>).then((r) => (r.ok ? r.value : null), () => null),
+    ]);
+    return json({ ...h, storage: { ...(h.storage as StorageState), lab: lab ?? { state: 'UNKNOWN', usedPercent: null } } });
+  }],
   // Ready = the live service accepts assessments and may call providers: SENTINEL_LIVE_ENABLED=true and the kill switch off.
   // Degraded providers do not make it unready (they yield REVIEW, a valid answer); `status` carries that.
   ['GET', /^\/api\/v1\/ready$/, async (env) => {
@@ -117,7 +127,7 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', new RegExp(`^/api/v1/(?:replay/)?watches/${ID}/events$`), async (env, req, m, requestId) => {
     const p = await requireAuth(env, req);
     const environment: Environment = new URL(req.url).pathname.startsWith('/api/v1/replay/') ? 'replay' : 'live';
-    const headers: Record<string, string> = { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-request-id': requestId };
+    const headers: Record<string, string> = { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-sentinel-bucket': bucketOf(p), 'x-request-id': requestId };
     const lastEventId = req.headers.get('last-event-id');
     if (lastEventId) headers['last-event-id'] = lastEventId; // forwarded only when sent, so ?after=<seq> still applies otherwise
     const fwd = new Request(req.url, { method: 'GET', headers });

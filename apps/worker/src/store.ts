@@ -58,6 +58,12 @@ export interface CommitInput {
    * sends it; a caller that omits it gets no ordering check and leaves the subject's recorded evidence time unchanged.
    */
   evidenceAt?: number;
+  /**
+   * Additive (release review SECURITY-MISSED, low): a Challenge Lab (replay) background re-check whose decision equals the previous
+   * one (a NO_CHANGE commit) stores only a compact record of the assessment, not its full body (evidence, calls, trace). Replay
+   * assessment bodies are served by no route; `assessment()` treats a compact record as absent. Ignored for live.
+   */
+  compactUnchanged?: boolean;
 }
 
 /**
@@ -144,9 +150,13 @@ export class Store {
            evidence_at = COALESCE(excluded.evidence_at, subjects.evidence_at)`,
         input.subjectKey, input.principal, input.intentHash, p.revision, p.receiptId, evidenceAt,
       );
+      const compact = input.compactUnchanged === true && this.environment === 'replay' && input.watchId !== null && prevDecision === p.decision;
+      const body = compact
+        ? JSON.stringify({ compact: 'NO_CHANGE_RECHECK', assessmentId: input.assessment.assessmentId, receiptId: p.receiptId, decision: p.decision, revision: p.revision })
+        : JSON.stringify(input.assessment);
       this.db.run(
         'INSERT INTO assessments (id, principal, created_at, subject_key, revision, decision, watch_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        input.assessment.assessmentId, input.principal, now, input.subjectKey, p.revision, p.decision, input.watchId, JSON.stringify(input.assessment),
+        input.assessment.assessmentId, input.principal, now, input.subjectKey, p.revision, p.decision, input.watchId, body,
       );
       // A watch reports its subject's current receipt, so a commit from ANY origin (this watch's re-check, an interactive
       // assessment of the same intent, another watch on it) is announced on every active watch of the subject.
@@ -239,7 +249,9 @@ export class Store {
 
   assessment(id: string, principal: string): Assessment | null {
     const r = this.db.first<{ body: string }>('SELECT body FROM assessments WHERE id = ? AND principal = ?', id, principal);
-    return r ? (JSON.parse(r.body) as Assessment) : null;
+    if (!r) return null;
+    const a = JSON.parse(r.body) as Assessment | { compact: string };
+    return 'compact' in a ? null : a; // a compact Challenge Lab re-check record has no assessment body
   }
 
   idempotent(principal: string, requestId: string): { intent_hash: string; assessment_id: string } | null {

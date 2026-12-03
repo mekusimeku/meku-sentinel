@@ -408,6 +408,10 @@ async function watchLimit(c: MatrixCase, k: number, sub: Json): Promise<void> {
     const third = await ok(start(s.principal));
     await inDo(where, (x) => { x.db.run('UPDATE watches SET expires_at = ? WHERE id = ?', Date.now() - 1, ids[1]!); });
     const fourth = await ok(start(s.principal));
+    // Finish the watch past its expiry now (one scheduler pass), so the alarm that every start schedules cannot expire it between
+    // the two snapshots of the refused attempt below (the remaining watches' first re-checks are 30 s away).
+    await inDo(where, (x) => x.alarm());
+    expect(await inDo(where, (x) => x.db.first<{ lifecycle: string }>('SELECT lifecycle FROM watches WHERE id = ?', ids[1]!)?.lifecycle)).toBe('EXPIRED');
     await refusedWithoutTrace(s.principal, 'per-session limit after freeing two slots');
     sub.freed = [third.watch.watchId.slice(0, 8), fourth.watch.watchId.slice(0, 8)];
   } else if (mode === 'global') {
