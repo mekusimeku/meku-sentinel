@@ -14,8 +14,9 @@ deterministic, versioned policy `demo-conservative-v1` does.
 ## Hosted endpoint
 
 * URL: `https://meku-sentinel.mekusi-team.workers.dev/mcp`. It is wired into the Worker router and built per request, and was
-  exercised on hosted with the official client in both eras, most recently at the release commit `561271e`
-  (docs/EVIDENCE_LEDGER.md G22-561271e; first run G22-hosted at e67aabb).
+  exercised on hosted with the official client in both eras, most recently at `561271e` (docs/EVIDENCE_LEDGER.md G22-561271e;
+  first run G22-hosted at e67aabb). The release commit `5bd7683` changes only one CSS line in `apps/web`; `apps/worker` and
+  `packages/` are identical to `561271e`.
 * Transport: MCP Streamable HTTP, **POST only**. Each request is answered with a single `application/json` object
   (the only SSE response is the `subscriptions/listen` acknowledgement, see below). `GET`, `DELETE` and other
   methods get `405` with `Allow: POST`: there is no standalone SSE stream and no session to delete.
@@ -306,9 +307,9 @@ The integration test spawns Node child processes and must run in a Node environm
 ## Limitations
 
 * MCP registry listing was **NOT** done (no submission to the MCP Registry or any directory).
-* Hosted interop evidence: official-client transcripts in docs/evidence/ for both eras, latest at the release commit `561271e`
-  (mcp-hosted-2026-12-03T1134Z-legacy.json and -auto.json; ledger G22-561271e), plus earlier runs at e67aabb, a909f00, 9144faa
-  and bb1329f and the release review's hosted pass at 7039975.
+* Hosted interop evidence: official-client transcripts in docs/evidence/ for both eras, latest at `561271e`, whose MCP code the
+  release commit `5bd7683` keeps unchanged (mcp-hosted-2026-12-03T1134Z-legacy.json and -auto.json; ledger G22-561271e), plus
+  earlier runs at e67aabb, a909f00, 9144faa and bb1329f and the release review's hosted pass at 7039975.
 * No OAuth-based MCP authorization; guest bearer sessions only (60-minute TTL). MCP calls go through the same
   `SentinelService` as REST, so the service-side quotas and rate limits apply to them as well.
 * No resources, prompts, completions, logging, progress notifications or tasks; `tools.listChanged` is `false`.

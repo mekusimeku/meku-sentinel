@@ -81,17 +81,19 @@ integrity. They reported 36 findings, and the adversarial verifiers found 5 more
 Low-severity follow-ups that the verifiers left open are listed under "Known low-severity follow-ups" below. Per the founder's
 release priority (2026-12-03), they are documented for maintenance instead of reopening approved modules.
 
-## Hosted verification (2026-12-03: bc19d7f, 9144faa, bb1329f; the release commit 561271e under "Pre-publication review")
+## Hosted verification (2026-12-03: bc19d7f, 9144faa, bb1329f; 561271e and the release commit 5bd7683 in the sections below)
 The hosted batteries found two defects the reviews had not. Both are fixed and retested. `bb1329f` fixed the second one for one
-assessment at a time; the pre-publication review below found a remaining overlapping case, fixed in `561271e`, which is the
-release commit (deployed, health buildSha `561271e`; DEPLOY-561271e).
+assessment at a time; the pre-publication review below found a remaining overlapping case, fixed in `561271e`. The first GitHub
+Actions run then found a UI wrap defect at 320 px, fixed in `5bd7683`, which is the release commit (deployed, health buildSha
+`5bd7683`; DEPLOY-5bd7683).
 - **UI-bc19d7f (medium, user-visible):** found at `bc19d7f` (first deployment with the CoinGecko key installed). The web health
   guard accepted only provider states, but the Worker reports the CoinGecko WebSocket with its stream status (`DISCONNECTED`
   while no watch runs). The guard rejected the whole health document, so the badge read UNKNOWN and the footer showed no build
   SHA. Fixed in `9144faa`: the guard accepts every contracts `StreamStatus` value and still rejects unknown ones; the recheck hint
   and the developers table treat `CONNECTED` as the usable stream. Retested with the full gates from a fresh clone and the
   hosted UI check at `9144faa` (11/11, ledger G36-9144faa), again at `bb1329f` (11/11, footer `bb1329f`, badge LIVE;
-  G36-bb1329f) and at `561271e` (11/11, footer `561271e`, badge LIVE; G36-561271e).
+  G36-bb1329f), at `561271e` (11/11, footer `561271e`, badge LIVE; G36-561271e) and at `5bd7683` (11/11, footer `5bd7683`,
+  badge LIVE with health ok; UI-5bd7683).
 - **HELIUS-9144faa (fail-safe, release-blocking):** found at `9144faa` in the first hosted runs with the founder's keyed Helius
   mainnet endpoint (Worker secret `SOLANA_RPC_URL`; the key is never logged). Connectivity passed: every chain call went to
   Helius and genesis proved mainnet. But JUP's `getTokenLargestAccounts` often took longer than 3.5 s on Helius (later runs
@@ -100,8 +102,8 @@ release commit (deployed, health buildSha `561271e`; DEPLOY-561271e).
   `NETWORK_UNVERIFIED`, coverage 3/7. Never ALLOW, but each JUP assessment or watch recheck degraded the service for 30 s.
   Fixed in `bb1329f`: that method gets one attempt of up to 6 s per endpoint, a TIMEOUT there is not retried, and missing
   holder data is covered by CoinGecko holders (policy C2). Other methods keep the 3.5 s cap and their retries. The
-  provider-fault matrix now judges recovery per endpoint. Retested at `bb1329f` (earlier evidence; the retest of the release
-  commit is under "Pre-publication review"):
+  provider-fault matrix now judges recovery per endpoint. Retested at `bb1329f` (earlier evidence; the retest at `561271e` is
+  under "Pre-publication review", the release commit `5bd7683` under "First GitHub Actions run"):
   - TESTS-bb1329f, fresh clone: typecheck 0 errors; 74 files, 2,395 tests passed, 4 opt-in live tests skipped; matrix 1000/1000
     (9/9 families, run d9957ce9); Playwright 52/52; build clean; secret scan 0 findings. The new tests fail on the old code.
   - HELIUS-bb1329f, hosted: three JUP assessments back to back, 0 `CIRCUIT_OPEN`, genesis OK on Helius each time. Top accounts
@@ -150,6 +152,29 @@ Retest at `561271e`:
   out at 6 s (one attempt) and CoinGecko holders covered it. The watch made 6 assessments (the start and 5 rechecks). 0
   `CIRCUIT_OPEN`.
 
+## First GitHub Actions run and the release commit 5bd7683 (2026-12-03, CI-a186b03, CI-5bd7683)
+The founder enabled GitHub Actions on 2026-12-03 (CI-ACTIONS). The first `ci` run, on the docs commit `a186b03` (code = `561271e`;
+https://github.com/mekusimeku/meku-sentinel/actions/runs/47118198048), failed 1 of 52 Playwright tests, "no horizontal overflow at
+320 px": after Verify receipt the page was 321 px wide (CI-a186b03). Cause: the runner's default font (DejaVu Sans) is wider than
+the build container's (Inter), and a model sentence in the AI trace with a long unbroken token (the hostile fixture) did not wrap.
+Fixed in `5bd7683`, which is `561271e` plus one CSS line in apps/web/src/assessment.css (`.sentence` gets `overflow-wrap:
+anywhere`). `apps/worker`, `packages/`, the tests and `.github` are identical to `561271e`, so the `*-561271e` hosted rows above
+remain the evidence for the Worker and the evidence pipeline.
+
+Retest at `5bd7683`:
+- CI-5bd7683, GitHub Actions (https://github.com/mekusimeku/meku-sentinel/actions/runs/47120307899): every step passed: install,
+  typecheck, test:all (2,398 tests passed, 4 opt-in live tests skipped; matrix 1000/1000), Playwright 52/52, build bound to
+  `5bd7683` with the same bundle bytes as the local build, secret scan 0 findings.
+- TESTS-5bd7683, fresh clone with DejaVu Sans forced: install, typecheck, test:all, test:ui, build and secret scan all exit 0;
+  Playwright 52/52 with either font; build manifest gitSha `5bd7683`, dirty false.
+- DEPLOY-5bd7683: deployed through the hash-verified relay at 13:58:19Z (Worker version 24); health at 14:01:33Z buildSha
+  `5bd7683`, status `ok`; secrets kept.
+- UI-5bd7683, hosted UI check: 11/11, 360 px with 0 px overflow on every screen. UI-320-5bd7683: at 320 px the AI-trace
+  sentences now wrap; one font-dependent overflow on the home screen remains (see "Known low-severity follow-ups").
+- QUICKSTART-5bd7683: JUP `REVIEW`, coverage 6/7; the CLI exits 1 with `NOT_ALLOW` (fail-closed as designed); health afterwards
+  `degraded` (the documented limitation, HEALTH-561271e).
+- ROLLBACK-5bd7683: rollback drill `561271e` ↔ `5bd7683` in local workerd, 9/9 PASS.
+
 ## Known low-severity follow-ups
 - Policy lane (verifier round 3): the 240-character server sentence can cut the "a listing is not vetting" clause (the full text
   stays in the capability basis); the allegation vocabulary is a word list and cannot be complete.
@@ -171,7 +196,8 @@ Retest at `561271e`:
   - The "no key in a URL" guard does not decode percent-encoded parameter names (defence in depth; keys are sent only as headers).
   - README's "no refusal ever produces ALLOW" is about required evidence: an optional field may be refused while ALLOW still holds.
 - Pre-publication review (PREPUB-364e976): the five maintenance notes listed under "Pre-publication review".
-- Hosted verification lane (2026-12-03, found at `9144faa`, still open at `561271e`; the web app is unchanged):
+- Hosted verification lane (2026-12-03, found at `9144faa`, still open at the release commit `5bd7683`; `apps/web` is unchanged
+  at `561271e`, and `5bd7683` changes only how AI-trace sentences wrap):
   - The developers screen shows the idle WebSocket state `DISCONNECTED` with the warning style, although it is the normal state
     while no watch runs.
   - With keyless public RPCs, rate-limit retries can use most of the 10 s interactive evidence budget; AI PLAN is then skipped
@@ -180,3 +206,6 @@ Retest at `561271e`:
     `bb1329f` or `561271e`, because the build machine's daily Workers AI share was used up (`BUDGET_DENIED`,
     LIVE-MARKET-bb1329f, LIVE-MARKET-561271e).
   - The developers screen labels the CoinGecko plan "paid" without the plan source (`planSource` is in the health JSON).
+- Hosted 320 px probe at `5bd7683` (2026-12-03, UI-320-5bd7683): at exactly 320 px with the wide DejaVu Sans font (the runner's
+  default), the live long-tail line on the home screen (mint address plus the hint naming the CoinGecko trending-pools path)
+  overflows by 10 px; none at 340 or 360 px, and none at 320 px with Inter. Not fixed in this release.

@@ -6,10 +6,18 @@ pnpm install --frozen-lockfile
 pnpm typecheck && pnpm test:all   # all vitest projects, then scripts/matrix-total.mjs (must print "matrix: 1000/1000")
 pnpm test:matrix      # only the verification matrix: projects matrix (node) + matrix-worker (workerd), then the total
 pnpm exec playwright install chromium   # once per machine (Linux: --with-deps)
-pnpm test:ui          # strict web size budget, then Playwright (52 tests at 561271e)
+pnpm test:ui          # strict web size budget, then Playwright (52 tests at 5bd7683)
 pnpm build            # -> dist/worker.js, dist/deploy/manifest.json (gitSha, bundleSha256, chunk hashes, bindings)
 pnpm scan:secrets     # tree + full git history + dist/ ; must report 0 findings
 ```
+
+CI: the GitHub Actions workflow `ci` (.github/workflows/ci.yml) runs these steps offline (no provider keys, no deploy) on every push
+to `main` and on every pull request, and checks that the build manifest is clean and bound to the commit. At `5bd7683` every step
+passes (CI-5bd7683, https://github.com/mekusimeku/meku-sentinel/actions/runs/47120307899). The first run, at `a186b03` (CI-a186b03,
+https://github.com/mekusimeku/meku-sentinel/actions/runs/47118198048), failed 1 of 52 Playwright tests ("no horizontal overflow at
+320 px": 321 px after Verify receipt): the runner's default font, DejaVu Sans, is wider than the build container's Inter, and an
+AI-trace sentence with a long unbroken token did not wrap. Fixed in `5bd7683`. The layout tests depend on the installed fonts: to
+reproduce the runner locally, force DejaVu Sans through `FONTCONFIG_FILE` (as in TESTS-5bd7683).
 
 Verification matrix: each of the 9 families of `tests/verification_matrix.json` writes `test-results/matrix-<family>.json` (one row per
 case). `node scripts/matrix-total.mjs` checks those files against the matrix and exits 1 when any case is missing, duplicated or
@@ -105,15 +113,19 @@ on that basis.
 `GET /api/v1/health` → `buildSha` equals the deployed commit; no provider reads `DOWN` (an open circuit); `coingeckoRest` is `OK`.
 `solanaRpc` may read `DEGRADED`, and `status` `degraded`, right after a deploy or rollback: provider health is kept in Durable
 Object storage and stays `DEGRADED` while the most recent Solana RPC call failed, for example a fallback's 429/403 during failover
-(HEALTH-561271e). That is not a failed deploy and no reason to roll back. It clears when an assessment's last Solana RPC call succeeds; a JUP
-assessment can leave it DEGRADED again (a top-accounts timeout or -32603 followed by fallback 429/403), so judge the deploy by
-`buildSha`, the absence of `DOWN`, and `coingeckoRest` `OK`. `GET /api/v1/ready` → 200 (503 means the kill switch is on
-or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason); `GET /.well-known/sentinel-keys.json`. Then run the hosted
-checks and record their results in docs/EVIDENCE_LEDGER.md:
+(HEALTH-561271e; again at 5bd7683 after QUICKSTART-5bd7683). That is not a failed deploy and no reason to roll back. It clears
+when an assessment's last Solana RPC call succeeds; a JUP assessment can leave it DEGRADED again (a top-accounts timeout or a -32603
+followed by fallback 429/403), so judge the deploy by `buildSha`, the absence of `DOWN`, and `coingeckoRest` `OK`.
+`GET /api/v1/ready` → 200 (503 means the kill switch is on or `SENTINEL_LIVE_ENABLED` is not `true`; the body names the reason);
+`GET /.well-known/sentinel-keys.json`. Then run the hosted checks and record their results in docs/EVIDENCE_LEDGER.md:
 - `node scripts/hosted-check.mjs` (API battery: health, sessions, an assessment, idempotency, owner scoping, receipt status and
   expiry, the CLI verifier, the Challenge Lab, SSE and an autonomous watch through to its revocation);
 - `node scripts/mcp-client-transcript.mjs` (the official MCP client, both protocol eras);
 - `node scripts/hosted-ui-check.mjs` (Chromium: every screen at desktop and phone width, in-browser verification, the Lab).
+
+Maintenance note (low, not fixed in this release): at exactly 320 px with the wide DejaVu Sans font, the live long-tail line on the
+home screen (the mint address plus the hint naming the CoinGecko trending-pools path) overflows by 10 px; there is no overflow at
+340 or 360 px, nor at 320 px with Inter (UI-320-5bd7683, an ad-hoc probe; `hosted-ui-check.mjs` measures phone width at 360 px).
 
 ## Abuse limits (hosted guest demo)
 - Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
@@ -193,12 +205,15 @@ Turning it off does not restore revoked receipts.
 
 ## Rollback
 Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).
-A rollback keeps the vars of the version rolled back to, and secrets stay as they are.
-Drill (safe environment, before relying on a rollback): `node scripts/rollback-drill.mjs <previous-sha>` builds the previous commit and
-HEAD from clean worktrees and runs them in turn in local workerd (`wrangler dev --local`) on one persisted Durable Object state:
-HEAD creates a session, a signed assessment and a Challenge Lab revocation; the previous build must then serve the same signing key,
-session, assessment, receipt statuses and Lab watch and sign new work with the same key; then HEAD again. It is offline (live
-provider calls off, no Workers AI) and writes `docs/evidence/rollback-drill-<UTC>Z.json`.
+A rollback keeps the vars of the version rolled back to, and secrets stay as they are. Live now: version 24 (`5bd7683`); the prior
+version, 23, is `561271e` (DEPLOY-5bd7683).
+Drill (safe environment, before relying on a rollback): `node scripts/rollback-drill.mjs <previous-sha> [--candidate <sha>]` builds the
+previous commit and the candidate (default HEAD) from clean worktrees and runs them in turn in local workerd (`wrangler dev --local`)
+on one persisted Durable Object state: the candidate creates a session, a signed assessment and a Challenge Lab revocation; the
+previous build must then serve the same signing key, session, assessment, receipt statuses and Lab watch and sign new work with the
+same key; then the candidate again. It is offline (live provider calls off, no Workers AI) and writes
+`docs/evidence/rollback-drill-<UTC>Z.json`. Last drill: `node scripts/rollback-drill.mjs 561271e --candidate 5bd7683`, 9/9 PASS
+(ROLLBACK-5bd7683); `main` is ahead of `5bd7683` with documentation and evidence only, hence `--candidate`.
 On rollback: receipts already issued expire within ≤30 s by construction; active watches resume on the next alarm and re-check before any
 favorable result. Durable Object storage is preserved across versions (schema migrations are additive only).
 Receipt status and `payloadHash`: a version from before the status-to-payload binding serves statuses without `payloadHash`, which

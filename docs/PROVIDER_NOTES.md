@@ -113,8 +113,8 @@ How SENTINEL handles this (packages/evidence/src/cgplan.ts, apps/worker/src/cgpl
   order as fallbacks and usually refuse data methods with 429/403.
 - All four methods answer (`getGenesisHash`, `getAccountInfo`, `getTokenSupply`, `getTokenLargestAccounts`), and genesis proves
   mainnet (HELIUS-bb1329f, LIVE-MARKET-561271e).
-- JUP's `getTokenLargestAccounts` is slow on Helius: 1.3-5.9 s, sometimes over 6 s (HELIUS-9144faa; 6 s timeouts in HC-561271e
-  and OVERLAP-561271e). It gets one 6 s attempt, no retry after a timeout, and since `561271e` its failures never count toward the
-  shared RPC circuit (packages/evidence/src/solana.ts).
+- JUP's `getTokenLargestAccounts` is slow on Helius: 1.3-5.9 s, sometimes over 6 s (HELIUS-9144faa; 6 s timeouts in HC-561271e,
+  OVERLAP-561271e and, at the release commit 5bd7683, QUICKSTART-5bd7683). It gets one 6 s attempt, no retry after a timeout, and
+  since `561271e` its failures never count toward the shared RPC circuit (packages/evidence/src/solana.ts).
 - Helius sometimes answers that call with HTTP 200 carrying JSON-RPC error -32603, in about 1.3 s (RPC-32603-561271e). The field is
   then ERROR and CoinGecko holders cover concentration (policy C2).

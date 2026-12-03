@@ -5,7 +5,8 @@ Rules:
   **and** `GET /api/v1/demo/mints` lists a long-tail sample. Without the key there are no pools, trades, WebSocket updates or AI tools to
   show. If you must record before that, replace the 00:15–00:55 segment with an honest "degraded" segment showing the REVIEW reasons,
   the health badge and the server timeline, and say why.
-- Record the deployed app at https://meku-sentinel.mekusi-team.workers.dev, with the build SHA visible in the footer.
+- Record the deployed app at https://meku-sentinel.mekusi-team.workers.dev, with the build SHA visible in the footer (the release
+  commit `5bd7683`; DEPLOY-5bd7683).
 - Record after the GitHub repository is public. It is private until the founder publishes it, and the 02:30 narration says "Public repo".
 - Use no fake footage, stock clips or third-party logos implying partnership.
 - Never manufacture an ALLOW. If live evidence gives REVIEW or BLOCK, explain why: that is the product working.
@@ -25,6 +26,7 @@ Rules:
 | 02:00–02:30 | **Developers** + terminal | Show the MCP config. In a terminal, run the official MCP client against hosted: `node scripts/mcp-client-transcript.mjs https://meku-sentinel.mekusi-team.workers.dev/mcp --mint JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN --era auto --create-session --no-watch` (assess, then receipt_verify). Then run the README quickstart's CLI verifier: it exits 0 only for a current live ALLOW within its 30 s lifetime, otherwise 1 with the refusal codes (for example `NOT_ALLOW` or `EXPIRED`). "Any agent can call SENTINEL over MCP, and anyone can verify a receipt without trusting us." |
 | 02:30–02:55 | README / repo | "New work this month. Public repo, live URL, verification matrix (state the executed count from the ledger) and independent reviews. CoinGecko supplies the onchain market evidence; Solana mainnet supplies mint truth. No custody, no guaranteed safety: a policy at an instant." |
 
-Optional: the four screenshots in docs/screenshots (taken at 9144faa; `apps/web` is identical at 561271e) already cover docs/SUBMISSION.md.
+Optional: the four screenshots in docs/screenshots (taken at 9144faa; `apps/web` is identical at 561271e, and the release commit
+5bd7683 changes only how long tokens wrap in AI-trace sentences) already cover docs/SUBMISSION.md.
 New captures from the recording session are optional; if you take them, send them to the agent so their captions name the build and
 the hosted state.
