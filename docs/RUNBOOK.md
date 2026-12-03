@@ -71,6 +71,17 @@ screen self-check; record results in docs/EVIDENCE_LEDGER.md.
 - Live watches: 2 per session, 3 per client, 4 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
   2 per session, 4 per client, 8 per network, 40 in total, in their own Durable Object, so live watches can never take the Lab's
   capacity. A start refused for capacity does not use the session's hourly quota.
+- Stored work per hour (fixed windows, all-or-nothing, 429 `QUOTA_EXCEEDED`): live assessments (a watch start counts as one) 30 per
+  session, 60 per client, 120 per network; Challenge Lab starts 60 / 120 / 240 and injections 60 / 120 / 240 (session / client /
+  network). Open event streams: 2 per session and 4 per client per environment (429, `Retry-After: 30`).
+- Storage guard: new assessments, watch starts and Lab starts and injections are refused with 503 `BUDGET_EXHAUSTED` while an
+  environment's Durable Object storage is at its guard: `SENTINEL_STORAGE_GUARD_MB` (live, default 4096) and
+  `SENTINEL_REPLAY_STORAGE_GUARD_MB` (Challenge Lab, default 1024), each 64..8192 MB, far below Cloudflare's 10 GB per-object limit.
+  Sessions, reads, receipt status, keysets, the kill switch, stops and the re-checks of running watches keep working, so the
+  storage never grows past the guard by more than those re-checks (at most about 30 MB live: 10 watches for at most 1 h). Check
+  `GET /api/v1/health` `storage` (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps). If it reads `HIGH` or `FULL`
+  under normal use, the purge is probably failing (see "Data retention"); otherwise wait for the hourly purge to free space, or
+  lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest steady writer). Do not raise a guard above 8 GB.
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
   per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
   last 20 % of each daily cap is kept for clients that have used almost none that day.
