@@ -83,26 +83,33 @@ describe('verification matrix: family=policy', () => {
       error = e instanceof Error ? e.message : String(e);
     }
     const codes = r ? r.reasons.map((x) => x.code) : [];
-    rows.push({ id: c.id, expected: c.expected, actual: r?.decision ?? `THROW:${error}`, pass: r?.decision === c.expected, detail: { seed: c.seed, reasons: codes } });
-    expect(error).toBeNull();
-    const result = r as PolicyResult;
-    expect(result.decision).toBe(c.expected);
+    // The row records pass only after every assertion of the case ran (final review TESTS-4): a case whose reason oracle,
+    // invariants or determinism check fails is a failed row, so the matrix total can never count it.
+    let allChecksPassed = false;
+    try {
+      expect(error).toBeNull();
+      const result = r as PolicyResult;
+      expect(result.decision).toBe(c.expected);
 
-    // Reason-level oracle: every fixture dimension produces its own reason, and nothing else blocks.
-    const o = oracleCodes(c);
-    const blockCodes = new Set(result.reasons.filter((x) => x.severity === 'BLOCK').map((x) => x.code));
-    expect(blockCodes).toEqual(o.block);
-    const reviewCodes = new Set(result.reasons.filter((x) => x.severity === 'REVIEW').map((x) => x.code));
-    expect(reviewCodes).toEqual(o.review);
-    if (o.review.has('REQUIRED_EVIDENCE_MISSING')) {
-      expect(result.reasons.some((x) => x.code === 'REQUIRED_EVIDENCE_MISSING' && x.field === 'pool')).toBe(true);
+      // Reason-level oracle: every fixture dimension produces its own reason, and nothing else blocks.
+      const o = oracleCodes(c);
+      const blockCodes = new Set(result.reasons.filter((x) => x.severity === 'BLOCK').map((x) => x.code));
+      expect(blockCodes).toEqual(o.block);
+      const reviewCodes = new Set(result.reasons.filter((x) => x.severity === 'REVIEW').map((x) => x.code));
+      expect(reviewCodes).toEqual(o.review);
+      if (o.review.has('REQUIRED_EVIDENCE_MISSING')) {
+        expect(result.reasons.some((x) => x.code === 'REQUIRED_EVIDENCE_MISSING' && x.field === 'pool')).toBe(true);
+      }
+
+      assertInvariants(result, MATRIX_NOW_MS);
+      // Purity and determinism: inputs untouched, and a second evaluation (also on a clone) is deep-equal.
+      expect(evidence).toEqual(before);
+      expect(evaluatePolicy(intent, evidence, DEMO_CONSERVATIVE_V1, MATRIX_NOW_MS)).toEqual(result);
+      expect(evaluatePolicy(structuredClone(intent), structuredClone(evidence), DEMO_CONSERVATIVE_V1, MATRIX_NOW_MS)).toEqual(result);
+      allChecksPassed = true;
+    } finally {
+      rows.push({ id: c.id, expected: c.expected, actual: r?.decision ?? `THROW:${error}`, pass: allChecksPassed && r?.decision === c.expected, detail: { seed: c.seed, reasons: codes } });
     }
-
-    assertInvariants(result, MATRIX_NOW_MS);
-    // Purity and determinism: inputs untouched, and a second evaluation (also on a clone) is deep-equal.
-    expect(evidence).toEqual(before);
-    expect(evaluatePolicy(intent, evidence, DEMO_CONSERVATIVE_V1, MATRIX_NOW_MS)).toEqual(result);
-    expect(evaluatePolicy(structuredClone(intent), structuredClone(evidence), DEMO_CONSERVATIVE_V1, MATRIX_NOW_MS)).toEqual(result);
   });
 
   afterAll(() => {
