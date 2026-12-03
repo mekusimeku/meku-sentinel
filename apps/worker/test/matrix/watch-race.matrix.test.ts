@@ -10,6 +10,12 @@
  *    disconnects / stale writers the variant applies;
  *  - parameters.delayMs: spacing or latency of the race (provider latency, gap between deliveries, outage length, offset past expiry);
  *  - seed: fmix32(seed) picks the release order, the fault kind and the stale revisions.
+ * out_of_order runs two sub-modes on one subject: commit order (every writer sees the same market; revision follows commit
+ * order) and then evidence order (CORRECTNESS-3): writers collect different worlds at distinct times, older ones a favourable
+ * market and newer ones an adverse one (reserves collapsed below the policy minimum), and are released so the writers with
+ * the oldest evidence commit last. The current decision must never rest on evidence older than any committed decision:
+ * subjects.evidence_at never goes backwards, an older-evidence writer collects again (and, in the adverse world, never signs
+ * ALLOW), and a direct commit of older evidence is refused with STALE_EVIDENCE.
  * After every case the subject is audited: receipts have exactly the revisions 1..N (CAS, no gaps or duplicates); the subject
  * pointer names revision N; every other receipt is SUPERSEDED or REVOKED; no receipt reads CURRENT at or after its expiresAt;
  * events are in seq order with non-decreasing revisions; revocation events name receipts that really are revoked; and the
@@ -20,10 +26,11 @@ import { evictDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
 import { randomId, type Assessment, type FetchLike, type NormalizedIntent, type ReceiptStatus, type SignedReceipt, type WatchEvent } from '@sentinel/contracts';
 import { buildReceiptPayload, signReceipt } from '@sentinel/receipts';
 import { currentPolicyHash, runAssessment, type EngineContext } from '../../src/engine';
-import type { WatchRow } from '../../src/store';
+import type { CommitInput, Store, WatchRow } from '../../src/store';
+import type { KeyRing } from '../../src/keys';
 import type { Principal } from '../../src/service';
 import {
-  MINT, WORKERD_ENVIRONMENT, attachFakeStream, caseCore, fakeSockets, fmix32, gate, guest, inDo, intentInput, loadFamily, newReport, normalized, ok, postReport,
+  MINT, WORKERD_ENVIRONMENT, attachFakeStream, caseCore, fakeSockets, fmix32, gate, guest, hostOf, inDo, intentInput, loadFamily, newReport, normalized, ok, postReport,
   skipReconnectBackoff, sleep, verifyAgainst, withEngineFetch, type CaseCore, type CaseReport, type CoreInternals, type MatrixCase,
 } from './support';
 
@@ -243,7 +250,180 @@ async function outOfOrder(c: MatrixCase, _k: number, sub: Record<string, unknown
   expect(new Set(done.map((d) => d.revision)).size).toBe(done.length);
   const a = await audit(w.core, w.watchId);
   expect(a.revision).toBe(R + done.length);
+  sub.commitOrder = { writers: n, committed: done.length };
+  sub.evidenceOrder = await evidenceOrder(w, c);
   return w;
+}
+
+/** Synthetic adverse world: every pool's reported reserve collapses below the policy minimum (50,000 USD). */
+const COLLAPSED_RESERVE_USD = '40000';
+const TOKEN_ROUTE = /^\/api\/v3\/onchain\/networks\/solana\/tokens\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** The market a writer sees: the fake provider's world, with the token route's reserves collapsed while `adverse()`. */
+function marketAt(real: FetchLike, adverse: () => boolean): FetchLike {
+  return async (u, init) => {
+    const r = await real(u, init);
+    if (!adverse() || hostOf(u) !== 'pro-api.coingecko.com' || !TOKEN_ROUTE.test(new URL(u).pathname) || r.status !== 200) return r;
+    const j = (await r.json()) as { included?: Array<{ attributes?: Record<string, unknown> }> };
+    for (const p of j.included ?? []) if (p.attributes) p.attributes.reserve_in_usd = COLLAPSED_RESERVE_USD;
+    return new Response(JSON.stringify(j), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+}
+
+interface CommitLog { writer: number; ok: boolean; reason: string | null; revision: number; decision: string; evidenceAt: number | null }
+
+/** The engine's store, with every commit attempt (and its outcome) recorded in commit order. */
+function recordingStore(store: Store, log: CommitLog[], writer: number): Store {
+  return new Proxy(store, {
+    get(t, k) {
+      if (k === 'commit') {
+        return (input: CommitInput, now: number) => {
+          const res = t.commit(input, now);
+          log.push({ writer, ok: res.ok, reason: res.ok ? null : res.reason ?? 'REVISION_CAS', revision: input.receipt.payload.revision, decision: input.receipt.payload.decision, evidenceAt: input.evidenceAt ?? null });
+          return res;
+        };
+      }
+      const v = Reflect.get(t, k, t) as unknown;
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    },
+  });
+}
+
+/** The key ring, with the writer held at its signing-key read (after collection, planning and explanation) until released. */
+function heldKeys(keys: KeyRing, held: { wait: () => Promise<void> }, onHeld: () => void): KeyRing {
+  return new Proxy(keys, {
+    get(t, k) {
+      if (k === 'signingKey') return async (now: number) => { onHeld(); await held.wait(); return t.signingKey(now); };
+      const v = Reflect.get(t, k, t) as unknown;
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    },
+  });
+}
+
+function permuted<T>(xs: T[], seed: number): T[] {
+  const out = [...xs];
+  for (let i = out.length - 1, x = fmix32(seed); i > 0; i--, x = fmix32(x + i)) { const j = x % (i + 1); [out[i], out[j]] = [out[j]!, out[i]!]; }
+  return out;
+}
+
+const TOKEN_CALL = (route: string) => route.startsWith('GET /onchain/networks/solana/tokens/{mint}') && !route.includes('info');
+
+/**
+ * Evidence-order sub-mode (CORRECTNESS-3). A control re-check first shows the favourable market gives ALLOW. Then attempts + 1
+ * writers on the watch's subject: the first `older` collect the favourable market at distinct times and are held before
+ * signing; then the market turns adverse and the `newer` ones collect it (distinct times) and are held too. Release: the
+ * newer writers first (seed order), then the older ones (seed order), each settling before the next, so the writers with the
+ * oldest evidence commit last. Seam: the provider MINUTE counters are reset before each collection, so a minute cap (the
+ * budget family's subject) cannot turn the favourable world into REVIEW and hide a stale ALLOW.
+ */
+async function evidenceOrder(w: World, c: MatrixCase): Promise<Record<string, unknown>> {
+  const n = c.parameters.attempts + 1;
+  const h = fmix32(c.seed ^ 0x5bd1e995);
+  const older = 1 + (h % (n - 1)); // 1 .. n-1 favourable (older) writers, the rest adverse (newer)
+  const run = await inDo(w.core, async (x) => {
+    const wr = row<WatchRow>(x, 'SELECT * FROM watches WHERE id = ?', w.watchId)!;
+    const freshMinute = () => { x.db.run("DELETE FROM counters WHERE key IN ('budget:cg_rest:minute', 'budget:rpc:minute')"); };
+    freshMinute();
+    // control: the favourable (older) world gives ALLOW, so an older-evidence writer that won would be a stale ALLOW
+    const control = await runAssessment(x.engine(), JSON.parse(wr.intent) as NormalizedIntent, {
+      principal: wr.principal, requestId: `watch_${wr.id}`, watchId: wr.id, priority: 'background', nextCheckAt: Date.now() + RECHECK_MS,
+    });
+    const baseline = control.decision;
+    const startRevision = x.store.subjectRevision(w.subjectKey);
+    const startHead = x.store.subjectHead(w.subjectKey);
+    let adverse = false;
+    const log: CommitLog[] = [];
+    const holds = Array.from({ length: n }, () => gate());
+    const held = Array.from({ length: n }, () => false);
+    const startedAt: number[] = [];
+    const runs: Array<Promise<Assessment>> = [];
+    const start = (idx: number) => {
+      const base: EngineContext = x.engine();
+      const ctx: EngineContext = {
+        ...base, fetch: marketAt(base.fetch, () => adverse), store: recordingStore(base.store, log, idx), keys: heldKeys(base.keys, holds[idx]!, () => { held[idx] = true; }),
+      };
+      startedAt[idx] = Date.now();
+      runs[idx] = runAssessment(ctx, JSON.parse(wr.intent) as NormalizedIntent, {
+        principal: wr.principal, requestId: `watch_${wr.id}`, watchId: wr.id, priority: 'background', nextCheckAt: Date.now() + RECHECK_MS,
+      });
+      runs[idx]!.catch(() => undefined); // settled below; never an unhandled rejection
+    };
+    const untilHeld = async (idx: number) => { for (let i = 0; i < 4000 && !held[idx]; i++) await sleep(5); return held[idx]!; };
+    const heldInTime: boolean[] = [];
+    for (let i = 0; i < older; i++) { await sleep(2); freshMinute(); start(i); heldInTime.push(await untilHeld(i)); }
+    await sleep(2);
+    adverse = true; // the market changes: every later collection sees the collapsed reserves
+    const flipAt = Date.now();
+    for (let i = older; i < n; i++) { await sleep(2); freshMinute(); start(i); heldInTime.push(await untilHeld(i)); }
+    const order = [...permuted(Array.from({ length: n - older }, (_, i) => older + i), h + 1), ...permuted(Array.from({ length: older }, (_, i) => i), h + 2)];
+    const outcomes: Array<Record<string, unknown>> = [];
+    for (const idx of order) {
+      freshMinute();
+      holds[idx]!.open();
+      const r = await runs[idx]!.then((a) => ({ a }), (e: unknown) => ({ error: String((e as Error)?.message ?? e).slice(0, 120) }));
+      if ('a' in r) {
+        outcomes.push({
+          writer: idx, older: idx < older, revision: r.a.subject.revision, decision: r.a.decision, recollected: /collected again before signing/.test(r.a.agent.note),
+          tokenCollections: r.a.providerCalls.filter((p) => p.provider === 'COINGECKO_REST' && TOKEN_CALL(p.route)).length,
+        });
+      } else outcomes.push({ writer: idx, older: idx < older, error: r.error });
+      await sleep(c.parameters.delayMs);
+    }
+    const head = x.store.subjectHead(w.subjectKey);
+    // A direct commit of older evidence (the oldest writer's collection time) at the CURRENT revision: refused, nothing written.
+    const counts = () => row<{ r: number; a: number; e: number }>(x, 'SELECT (SELECT COUNT(*) FROM receipts) AS r, (SELECT COUNT(*) FROM assessments) AS a, (SELECT COUNT(*) FROM events) AS e')!;
+    const before = { ...counts(), ...x.store.subjectHead(w.subjectKey) };
+    const latest = JSON.parse(row<{ body: string }>(x, 'SELECT a.body FROM assessments a JOIN subjects s ON s.subject_key = a.subject_key AND s.revision = a.revision WHERE a.subject_key = ?', w.subjectKey)!.body) as Assessment;
+    const key = await x.keys.signingKey(Date.now());
+    const hash = await currentPolicyHash();
+    const now = Date.now();
+    const payload = buildReceiptPayload({
+      receiptId: randomId('rcpt_', 16), issuer: x.cfg.issuer, audience: x.cfg.audience, environment: 'live', intentHash: latest.intentHash, policyHash: hash,
+      evidenceDigest: latest.evidence.digest, revision: head.revision + 1, decision: 'ALLOW', issuedAtMs: now, expiresAtMs: now + 20_000, kid: key.kid,
+    });
+    const receipt = await signReceipt(payload, key);
+    const stale = x.store.commit({
+      subjectKey: w.subjectKey, principal: wr.principal, intentHash: latest.intentHash, expectedRevision: head.revision, receipt,
+      assessment: { ...latest, assessmentId: randomId('asm_', 16), receipt, decision: 'ALLOW', subject: { revision: head.revision + 1, watchId: w.watchId } },
+      watchId: w.watchId, nextCheckAt: null, evidenceAt: startedAt[0]!,
+    }, now);
+    const after = { ...counts(), ...x.store.subjectHead(w.subjectKey) };
+    return { startRevision, startHead, baseline, flipAt, startedAt, heldInTime, order, outcomes, log, head, stale, unchanged: JSON.stringify(after) === JSON.stringify(before) };
+  });
+  const sub: Record<string, unknown> = {
+    writers: n, older, newer: n - older, releaseOrder: run.order, baselineDecision: run.baseline,
+    outcomes: run.outcomes, commits: run.log.map((l) => ({ writer: l.writer, ok: l.ok, reason: l.reason, revision: l.revision, decision: l.decision, evidenceAfterFlipMs: l.evidenceAt === null ? null : l.evidenceAt - run.flipAt })),
+    staleDirectCommit: run.stale,
+  };
+  expect(run.baseline, 'control: the older (favourable) world gives ALLOW').toBe('ALLOW');
+  expect(run.heldInTime.every(Boolean), 'every writer collected and was held before signing').toBe(true);
+  for (let i = 0; i < older; i++) expect(run.startedAt[i]!, 'older writers collected before the market changed').toBeLessThan(run.flipAt);
+  // every writer commits exactly once, in release order (each settles before the next is released)
+  expect(run.outcomes.map((o) => o.error ?? null), 'no writer fails').toEqual(run.outcomes.map(() => null));
+  expect(run.outcomes.map((o) => o.revision)).toEqual(run.order.map((_, i) => run.startRevision + 1 + i));
+  const commits = run.log.filter((l) => l.ok);
+  expect(commits.map((l) => l.writer)).toEqual(run.order);
+  // CORRECTNESS-3: the subject's evidence time never goes backwards, and no commit after the change rests on older evidence
+  let prev = run.startHead.evidenceAt ?? -Infinity;
+  for (const l of commits) {
+    expect(l.evidenceAt, `writer ${l.writer}: commit carries its evidence time`).not.toBeNull();
+    expect(l.evidenceAt!, `writer ${l.writer}: evidence time never goes backwards`).toBeGreaterThanOrEqual(prev);
+    expect(l.evidenceAt!, `writer ${l.writer}: committed evidence is from the current (adverse) market`).toBeGreaterThanOrEqual(run.flipAt);
+    expect(l.decision, `writer ${l.writer}: no ALLOW from the adverse market`).not.toBe('ALLOW');
+    expect(l.decision, `writer ${l.writer}: the collapsed reserves are observed (BLOCK), not merely unavailable`).toBe('BLOCK');
+    prev = l.evidenceAt!;
+  }
+  expect(run.head.evidenceAt, 'the pointer carries the newest committed evidence time').toBe(prev);
+  expect(run.head.revision).toBe(run.startRevision + n);
+  for (const o of run.outcomes.filter((x) => x.older === true)) {
+    expect(o.recollected, `older writer ${String(o.writer)} collected again before signing`).toBe(true);
+    expect(o.tokenCollections, `older writer ${String(o.writer)}: both collections are on its call record`).toBe(2);
+    expect(o.decision).not.toBe('ALLOW');
+  }
+  // the store refuses an older-evidence decision at the current revision outright
+  expect(run.stale).toEqual({ ok: false, reason: 'STALE_EVIDENCE', currentRevision: run.head.revision });
+  expect(run.unchanged, 'a refused stale commit writes nothing').toBe(true);
+  return sub;
 }
 
 async function concurrentRecheck(c: MatrixCase, _k: number, sub: Record<string, unknown>): Promise<World> {
