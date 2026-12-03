@@ -1,7 +1,7 @@
 # Hackathon submission packet (prepared for the founder; the founder submits)
 
-Status: DRAFT. Numbers marked ⟨…⟩ are filled from docs/EVIDENCE_LEDGER.md at release. Nothing here is submitted or posted by
-the build agent.
+Status: READY FOR THE FOUNDER (release `9144faa`, 2026-12-03). Numbers come from docs/EVIDENCE_LEDGER.md. The items still marked
+⟨…⟩ are founder steps. Nothing here is submitted or posted by the build agent.
 
 ## Listing
 - Event: CoinGecko × Superteam, Solana. Track: **Long Tail — AI Agents with CoinGecko Data** (one project in this track).
@@ -13,7 +13,7 @@ the build agent.
 |---|---|
 | Live app | https://meku-sentinel.mekusi-team.workers.dev |
 | Public repository | ⟨https://github.com/mekusimeku/meku-sentinel, after the founder creates it and the review passes⟩ |
-| Deployed commit | ⟨SHA, from `/api/v1/health`, tagged in the repo⟩ |
+| Deployed commit | `9144faa4345425c1104cc0aab4501e11e816127e` (live at `/api/v1/health` → `buildSha`; tag it once the repository exists) |
 | Demo video (≤ 3 min) | ⟨founder records; script in docs/VIDEO_SCRIPT.md⟩ |
 | MCP endpoint | https://meku-sentinel.mekusi-team.workers.dev/mcp (guest session; see docs/MCP.md) |
 
@@ -24,7 +24,7 @@ SENTINEL: a decision firewall for Solana AI agents. CoinGecko + chain evidence, 
 Before an AI agent spends, SENTINEL checks what it is about to do. The agent states a hypothetical intent: acquire this exact
 Solana mint for this amount. SENTINEL gathers CoinGecko onchain market evidence (pools, trades, OHLCV, token info) and Solana
 mainnet mint evidence. It decodes Token-2022 extensions itself. A bounded AI planner challenges that evidence with read-only CoinGecko
-checks (when the CoinGecko key is installed; see Limitations). A published, deterministic policy decides ALLOW, REVIEW or BLOCK, and
+checks. A published, deterministic policy decides ALLOW, REVIEW or BLOCK, and
 every number links to its source. The result is an Ed25519-signed
 receipt valid for at most 30 seconds. SENTINEL keeps watching and revokes the receipt when the evidence turns adverse or stale, and an
 independent verifier refuses anything that is not a current live ALLOW. It is available through the web UI, REST and MCP. No custody,
@@ -41,10 +41,10 @@ no trading, no wallets.
   - `/onchain/networks/solana/pools/{pool}/trades`: the timestamped price of the exact mint, in two independent pools.
   - `/onchain/networks/solana/pools/{pool}/ohlcv/minute`: the 5-minute return.
   - `/onchain/networks/solana/tokens/{mint}/info`: issuer context, the honeypot flag and the top-20 holder distribution.
-- WebSocket `OnchainSimpleTokenPrice` (paid plan): watched mints are rechecked early on price moves (implemented; live verification
-  pending the key).
-- The AI planner can call extra CoinGecko read tools (cross-pool price check, token-info authority cross-check, hourly OHLCV). They
-  need the key: on the hosted app they are not live-verified until it is installed.
+- WebSocket `OnchainSimpleTokenPrice` (paid plan): watched mints are rechecked early on price moves. Verified live on hosted: the
+  subscription was confirmed and a price update triggered an early recheck (ledger WS-LIVE-9144faa).
+- The AI planner can call extra CoinGecko read tools (cross-pool price check, token-info authority cross-check, hourly OHLCV). Verified
+  live on hosted: PLAN chose the cross-pool price check and the token-info cross-check, and both returned evidence (ledger G16-KEY).
 - Budgets are enforced per minute and per day. Attribution ("On-chain data provided by GeckoTerminal · Powered by CoinGecko API")
   appears with the market evidence in each result, with GeckoTerminal pool links, and in the page footer.
 
@@ -63,30 +63,35 @@ lists the token (a coin id, or GeckoTerminal-verified metadata) only chooses bet
 is not a vetting of the issuer, and SENTINEL never alleges malice.
 
 ## New work since the start of the event
-The repository was created on 2026-12-02. All ⟨N⟩ commits are new. No MEKU SI private code or history is included; the scope is
+The repository was created on 2026-12-02. Every commit in it is new. No MEKU SI private code or history is included; the scope is
 in NOTICE.md.
 
-## Verified results (fill from the ledger at release)
-- Test suites at the release commit ⟨SHA⟩: `pnpm test:all` ⟨count⟩ pass, including the full 1,000-case verification matrix, all
+## Verified results (from the ledger, release 9144faa)
+- Test suites at the release commit `9144faa`, from a fresh clone: `pnpm test:all` 2,391 pass (4 opt-in live tests skipped), including the full 1,000-case verification matrix, all
   executed against the real implementation from one clean run (policy 600, numeric 50, provider-fault 50, receipt-mutation 50,
-  environment 50, agent-fault 50, watch-race 50, authorization 50, budget 50); Playwright ⟨count⟩ (desktop and 320–430 px).
-- Only state the live CoinGecko, WebSocket and AI-tool results once the hosted ledger rows exist at the release commit. Until the key is
-  installed, those gates are BLOCKED (docs/EVIDENCE_LEDGER.md gate table).
-- Hosted, at the release commit (ledger rows HC-, G22-, G36-⟨SHA⟩):
+  environment 50, agent-fault 50, watch-race 50, authorization 50, budget 50); Playwright 52 (desktop and 320–430 px); secret scan
+  0 findings over the tree, history and build output, and 0 matches in the deployed bundle.
+- Hosted, at the release commit (ledger rows HC-, G22-, G36-, LIVE-MARKET-, WS-LIVE-9144faa):
   - autonomous watch with rechecks every 30 s, then revoked on expiry; SSE with resume
   - Challenge Lab revocation and live-verifier refusal
   - official MCP client in both protocol eras
-  - Workers AI EXPLAIN in ⟨x–y⟩ s. AI PLAN is skipped on hosted until the CoinGecko key is installed (every optional tool reads
-    CoinGecko data); hosted PLAN was last measured at 2.2–2.7 s at fd42751, before that gating
-  - ⟨live CoinGecko market runs: G04/G06/G10/G11 after the key is installed⟩
-- Performance sample: ⟨10 hosted attempts across 3 mints: p50 / p95, after the key⟩.
+  - Workers AI (gpt-oss-20b): PLAN 1.6 s choosing two read-only CoinGecko tools that returned evidence; EXPLAIN 2.0 s with five
+    validated, digit-free model sentences (agent code unchanged since bc19d7f)
+  - live CoinGecko market runs: JUP REVIEW (stale primary trade) and a long-tail mint picked live from trending pools BLOCK (reserve
+    $31.9k, below the policy minimum), every value with its source timestamp and GeckoTerminal link
+  - live CoinGecko WebSocket: a price update triggered an early recheck; the same watch issued a live ALLOW that was revoked 30 s
+    later when the evidence turned
+  - browser check 11/11 in external Chromium (badge LIVE, build SHA in the footer, 360 px without overflow); rollback drill 9/9
+- Latency (hosted, the runs above, not a percentile sample): assessments took 3–10 s end to end. Keyless Solana RPC retries account
+  for most of the slow end.
 - Independent review: six rounds by AI reviewer agents separate from the implementers, every finding adversarially verified, fixes
   re-verified (docs/INDEPENDENT_REVIEW.md). It is not a human audit.
 
 ## Limitations (state these in the submission)
-- Until the founder installs the CoinGecko key on the hosted Worker, the hosted app has no market data, WebSocket triggers, holder data,
-  provider listing context, AI PLAN or AI tools; hosted decisions are REVIEW or BLOCK with the reasons stated.
-- Keyless public Solana RPCs refuse most reads from Cloudflare's network; a keyed RPC secret fixes this. SENTINEL fails closed meanwhile.
+- Workers AI runs under a 50-unit daily cap with per-client shares. When a share is used up, or slow evidence leaves no time, the
+  trace says so and only server sentences are shown. The decision never depends on the AI.
+- Keyless public Solana RPCs rate-limit many reads from Cloudflare's network; a keyed RPC secret fixes this. SENTINEL fails closed
+  meanwhile.
 - Reserve, price and holder data are provider observations, not proof of executable liquidity. Both prices come from one provider family.
 - Revocation reaches a consumer only when it checks status; receipts live at most 30 s.
 - Guest quotas and caps are sized for judging, not production. The full list is in README "Limitations" and docs/THREAT_MODEL.md.
@@ -109,11 +114,11 @@ pnpm --filter @sentinel/mcp-stdio build && claude mcp add --transport stdio meku
 ```
 Tools and session creation: docs/MCP.md.
 
-## Screenshots (2–4, real, redacted)
-1. ⟨Assess result with live evidence, decision, reasons, capabilities and attribution⟩
-2. ⟨Watch timeline with SSE updates⟩
-3. ⟨Challenge Lab: REPLAY revocation and verifier refusal⟩
-4. ⟨Developers / MCP view⟩
+## Screenshots (real, hosted at 9144faa; captions in docs/screenshots/README.md)
+1. `docs/screenshots/1-assess-live-review.png`: live JUP assessment, REVIEW with reasons and the receipt.
+2. `docs/screenshots/2-challenge-lab-revocation.png`: Challenge Lab, REPLAY revocation and three refusing consumers.
+3. `docs/screenshots/3-developers-mcp.png`: this deployment's build, policy and provider states, plus the REST examples.
+4. `docs/screenshots/4-phone-360.png`: the home screen at 360 px.
 
 ## Build-in-public draft (founder approves and posts; add links only once live and verified)
 "Building MEKU SENTINEL for Long Tail on Solana: an AI agent that challenges a proposed economic action using live market and

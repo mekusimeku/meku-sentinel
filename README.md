@@ -11,7 +11,7 @@ An AI agent states a **hypothetical** intent, for example "acquire Solana mint X
 3. **Challenges** the evidence with a bounded AI planner that chooses extra read-only checks (CoinGecko-backed tools).
 4. **Applies** a published, deterministic policy.
 5. **Returns** a short-lived, **Ed25519-signed receipt**: `ALLOW`, `REVIEW` or `BLOCK`. Every number in it links to the evidence behind it.
-6. **Keeps watching** through scheduled rechecks in a Cloudflare Durable Object, plus CoinGecko WebSocket price triggers when the key is installed.
+6. **Keeps watching** through scheduled rechecks in a Cloudflare Durable Object, plus CoinGecko WebSocket price triggers (paid CoinGecko plan).
 7. **Revokes** the receipt when the evidence turns adverse, goes stale, or the watch stops.
 
 An independent verifier refuses to act on anything that is not a current, valid, live `ALLOW`.
@@ -19,12 +19,12 @@ An independent verifier refuses to act on anything that is not a current, valid,
 SENTINEL never executes trades, holds keys, connects wallets, signs transactions or moves funds. `ALLOW` means only *"passes this
 configured policy at this instant"*. It is not financial advice, not a guarantee of executable liquidity, and not a spending permission.
 
-> **Current hosted state (read this first).** The CoinGecko API key is **not yet installed** on the hosted Worker. Until it is,
-> the hosted app has no market data: no pools, prices or holder data, no WebSocket triggers, and no AI PLAN or optional tools (only
-> EXPLAIN runs). Every hosted decision is therefore `REVIEW` or `BLOCK`, with the reasons stated. Keyless public Solana RPCs also refuse
-> many calls from Cloudflare's network, so chain coverage varies. Everything else runs live: chain reads when the RPC answers, the policy,
-> signed receipts, watches and revocation, SSE, the Challenge Lab, MCP and the in-browser verifier. `GET /api/v1/health` shows each
-> provider's state (`DISABLED` when the key is missing).
+> **Current hosted state (read this first).** The hosted Worker runs release `9144faa` with the CoinGecko API key installed
+> (paid plan): live CoinGecko onchain market data, WebSocket price triggers during watches, holder data, AI PLAN with read-only
+> tools, and AI EXPLAIN. Keyless public Solana RPCs rate-limit many calls from Cloudflare's network, so chain coverage varies and
+> health is often `degraded`; SENTINEL then fails closed (`REVIEW`, with reasons) and never guesses. Workers AI runs under a small
+> daily cap with per-client shares; when a share is used up, the decision still comes from the policy and only server sentences are
+> shown. `GET /api/v1/health` shows each provider's state.
 
 | | |
 |---|---|
@@ -32,7 +32,7 @@ configured policy at this instant"*. It is not financial advice, not a guarantee
 | Deployed commit | shown live at `GET /api/v1/health` → `buildSha` (and in the UI footer) |
 | Track | Long Tail: AI Agents with CoinGecko Data (CoinGecko × Superteam, Solana) |
 | New work | Repository created 2026-12-02. Every commit is new hackathon work (`git log`); no MEKU SI history or code is included |
-| Evidence | [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md): the dated, commit-pinned evidence behind each verified claim, and the status of every acceptance gate (PASS / BLOCKED / NOT_RUN) |
+| Evidence | [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md): the dated, commit-pinned evidence behind each verified claim, and the status of every acceptance gate (PASS / PARTIAL / BLOCKED / NOT_RUN) |
 
 ## 30-second quickstart (hosted)
 ```bash
@@ -60,16 +60,16 @@ deployed commit are re-run at the release commit before submission.
 
 | Capability | Where it lives | Evidence |
 |---|---|---|
-| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix. Live chain reads (G05, container and hosted). **CoinGecko REST live runs are BLOCKED until the key is installed** (G04/G06) |
+| Exact-mint evidence collection: CoinGecko onchain REST plus Solana RPC, with budgets, retries, size caps and a host allowlist | `packages/evidence` | unit, fixture and provider-fault matrix. Live chain reads (G05, container and hosted). Live CoinGecko market runs on hosted: JUP and a long-tail mint picked live (ledger LIVE-MARKET-9144faa) |
 | Own SPL Token / Token-2022 mint decoder with TLV extensions | `packages/evidence/src/mint-decoder.ts` | cross-checked against `@solana/spl-token`; live PYUSD (8 extensions) |
 | Deterministic policy kernel, exact bigint rationals, no floats | `packages/policy` | 600-case policy matrix and 50-case numeric matrix; independent review applied |
 | Explainable, context-aware Token-2022 capability model (administrative authority ≠ allegation) | `packages/policy/src/capabilities.ts`, [docs/TOKEN_CAPABILITIES.md](docs/TOKEN_CAPABILITIES.md) | unit and property tests; live PYUSD |
-| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` EXPLAIN 2.2–3.5 s (ledger G16-fixed, 2856890) and 3.6 s (HC-a909f00). Hosted PLAN was observed at fd42751 (2.2–2.7 s), before planning was gated on usable tools; **PLAN and tool results are BLOCKED on the CoinGecko key**, because every optional tool reads CoinGecko data |
-| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted G13 (c608177) and G12 (c608177 → e67aabb) |
-| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI runs (7039975 in-browser, fd42751 CLI) |
-| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted 10-minute watch: 20 rechecks across 3 redeploys, then revoked on expiry (c608177 → e67aabb); SSE (fd42751) |
-| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted (fd42751): injected change revokes the ALLOW; live verifier refuses replay receipts |
-| MCP server: hosted Streamable HTTP (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras (e67aabb) |
+| AI agent: Workers AI plans read-only challenge tools and writes cited, digit-free explanations. It can never upgrade a decision | `packages/agent`, [docs/AI_PROVIDER.md](docs/AI_PROVIDER.md) | agent matrix. Hosted `gpt-oss-20b` with the key: PLAN 1.6 s choosing 2 read-only tools that returned OK, EXPLAIN 2.0 s with 5 validated model sentences (ledger G16-KEY, HC-bc19d7f) |
+| Ed25519 receipts over RFC 8785 JCS, revision compare-and-swap, SUPERSEDED / REVOKED / EXPIRED status at read time | `packages/receipts`, `apps/worker/src/store.ts` | receipt matrix; hosted expiry and supersede/revoke at the release commit (HC-9144faa) |
+| Independent verifier (library + CLI) that fails closed | `packages/client` | environment matrix; hosted CLI and in-browser verifier at the release commit (HC-9144faa, G36-9144faa) |
+| Autonomous monitoring: Durable Object alarms, rechecks every 30 s, supersede and revoke, SSE | `apps/worker/src/core.ts` | hosted at the release commit: 6 rechecks, a CoinGecko WebSocket-triggered recheck, an adverse-recheck revocation, SSE resume, revocation at expiry (HC-9144faa, WS-LIVE-9144faa); 10-minute watch across 3 redeploys (G12-expiry) |
+| Challenge Lab (REPLAY, synthetic, separate keys / issuer / storage) | `/api/v1/replay/*`, UI "Challenge Lab" | hosted at the release commit (HC-9144faa H7, G36-9144faa): injected change revokes the ALLOW; live verifier refuses replay receipts |
+| MCP server: hosted Streamable HTTP (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28) + local stdio bridge | `apps/worker/src/mcp`, `packages/mcp-stdio`, [docs/MCP.md](docs/MCP.md) | official `@modelcontextprotocol/client` 2.4.0 against hosted, both eras, at the release commit (G22-9144faa) |
 | Judge-facing web UI (no framework, strict CSP, text-node DOM only, SRI on every script and stylesheet) | `apps/web` | 50 Playwright tests, 58 web unit tests; hosted full-UI flow (7039975) |
 
 ## How the AI agent works (and what it cannot do)
@@ -88,8 +88,7 @@ deployed commit are re-run at the release commit before submission.
   trace says so, and only server sentences are shown.
 
 ## How CoinGecko API is used
-Server-side only. The key is read from the Worker secret `COINGECKO_API_KEY` **once it is installed (not yet, see the status box
-above)**. It never reaches the browser, logs, call records, health output or this repo. Either key type works:
+Server-side only. The key is read from the Worker secret `COINGECKO_API_KEY` (installed on the hosted Worker). It never reaches the browser, logs, call records, health output or this repo. Either key type works:
 
 | Key | REST root | Key header | WebSocket |
 |---|---|---|---|
@@ -109,7 +108,7 @@ error codes and sampled latencies (measured from the build container with the ke
 | `GET /onchain/networks/solana/tokens/{mint}/info` | issuer context (listed, GeckoTerminal-verified, honeypot flag) and top-20 holder distribution (beta) |
 | `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour` | AI tool `ohlcv_context_1h` (context only) |
 | `GET /onchain/networks/solana/trending_pools` | demo catalog: one long-tail sample selected by a fixed, outcome-blind rule |
-| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks (paid plan only; under Demo the stream stays off with reason `PLAN_NOT_SUPPORTED` and watches use scheduled rechecks; it opens only after CoinGecko REST has accepted the key since the Worker last started and stays closed while REST reports the key refused, so a Demo or refused key is never sent to it). Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
+| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks (paid plan only; under Demo the stream stays off with reason `PLAN_NOT_SUPPORTED` and watches use scheduled rechecks; it opens only after CoinGecko REST has accepted the key since the Worker last started and stays closed while REST reports the key refused, so a Demo or refused key is never sent to it). Live on hosted: subscription confirmed and a price update triggered an early recheck (ledger WS-LIVE-9144faa, G10). Loss and backoff are tested against fakes (G11 PARTIAL) |
 
 Budgets: 60 REST calls per minute and 5,000 per day on a paid plan, clamped to 30 per minute and 300 per day under Demo (Demo allows
 100 calls per minute and 10,000 credits per month, so this keeps a hosted demo inside the month). Background work is capped at 80 %, and
@@ -172,13 +171,12 @@ pnpm scan:secrets # tree, history, dist
 
 ## Screenshots and video
 - Screenshots of the hosted app, taken by `scripts/hosted-ui-check.mjs` at the deployed commit, are in [docs/screenshots](docs/screenshots).
-  They show the hosted state named in their captions (today: no CoinGecko key, so decisions are `REVIEW`).
+  Their captions name the hosted state at capture (release `9144faa`, CoinGecko key installed).
 - Demo video (≤ 3 min): recorded by the team from [docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md); the link is added here when published.
 
 ## Limitations (read before relying on it)
-- **The hosted deployment has no CoinGecko key yet.** Market data, WebSocket triggers, holder data, issuer context, AI PLAN and AI tools
-  are unavailable, so hosted decisions are `REVIEW` or `BLOCK`. These paths are implemented and tested against fakes and earlier live
-  container probes, but are not live-verified on the hosted app (G04/G06/G10/G11 BLOCKED).
+- Some WebSocket behaviour is tested only against fakes. Live, the stream connects, triggers rechecks and closes when the last watch ends.
+  A provider-side drop and the bounded reconnect backoff were not observed live (G11 PARTIAL).
 - Hosted chain evidence depends on RPC access. From Cloudflare's shared egress, keyless public RPCs often refuse data methods
   (429/403). SENTINEL then fails closed (`REVIEW`, with reasons) instead of guessing. A keyed RPC removes this
   ([docs/FOUNDER_STEPS.md](docs/FOUNDER_STEPS.md)).
@@ -193,7 +191,15 @@ pnpm scan:secrets # tree, history, dist
 [docs/INTERFACES.md](docs/INTERFACES.md) · [docs/RUNBOOK.md](docs/RUNBOOK.md) (deploy, rollback, kill switch)
 
 ## Release status
-See [STATUS.md](STATUS.md) and the evidence ledger. This section is finalized at release.
+Release `9144faa`, deployed through the hash-verified relay and verified on the hosted app on 2026-12-03 (details in
+[STATUS.md](STATUS.md) and [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md)):
+- From a fresh clone: typecheck; 2,391 tests pass (4 opt-in live tests skipped); the 1,000-case verification matrix 1000/1000 from
+  one run; Playwright 52/52; build; secret scan 0 findings (tree, history, dist). The deployed bundle was scanned too: 0 matches.
+- Hosted: API battery 22/22, official MCP client in both protocol eras, external browser check 11/11, live CoinGecko market and
+  WebSocket runs, rollback drill 9/9 in a local workerd environment.
+- Acceptance gates: 32 PASS, 6 PARTIAL, 2 NOT_RUN. Four PARTIAL gates wait on founder steps (public repository and CI, video),
+  and so do both NOT_RUN gates (iPhone hardware test, form submission). G11 (no live provider-side WebSocket drop observed) and G31
+  (no written confirmation of CoinGecko's retention terms) are documented gaps. The ledger's gate table lists each one.
 
 ## License
 MIT, for the original SENTINEL hackathon code and its documentation only. See [LICENSE](LICENSE) and the scope notice in [NOTICE.md](NOTICE.md). No proprietary MEKU SI code is

@@ -76,6 +76,14 @@ integrity. They reported 36 findings, and the adversarial verifiers found 5 more
 Low-severity follow-ups that the verifiers left open are listed under "Known low-severity follow-ups" below. Per the founder's
 release priority (2026-12-03), they are documented for maintenance instead of reopening approved modules.
 
+## Hosted verification at the release commit (2026-12-03)
+The hosted battery at `bc19d7f` (first deployment with the CoinGecko key installed) found one defect the reviews had not:
+- **UI-bc19d7f (medium, user-visible):** the web health guard accepted only provider states, but the Worker reports the CoinGecko
+  WebSocket with its stream status (`DISCONNECTED` while no watch runs). The guard rejected the whole health document, so the
+  badge read UNKNOWN and the footer showed no build SHA. Fixed in `9144faa`: the guard accepts every contracts `StreamStatus`
+  value and still rejects unknown ones; the recheck hint and the developers table treat `CONNECTED` as the usable stream. Retested
+  with the full gates from a fresh clone and the hosted UI check (11/11, ledger G36-9144faa).
+
 ## Known low-severity follow-ups
 - Policy lane (verifier round 3): the 240-character server sentence can cut the "a listing is not vetting" clause (the full text
   stays in the capability basis); the allegation vocabulary is a word list and cannot be complete.
@@ -96,3 +104,9 @@ release priority (2026-12-03), they are documented for maintenance instead of re
     If CoinGecko answers otherwise, health reports `KEY_REJECTED` and `COINGECKO_API_PLAN` can pin the plan (docs/RUNBOOK.md).
   - The "no key in a URL" guard does not decode percent-encoded parameter names (defence in depth; keys are sent only as headers).
   - README's "no refusal ever produces ALLOW" is about required evidence: an optional field may be refused while ALLOW still holds.
+- Hosted verification lane (2026-12-03, release `9144faa`):
+  - The developers screen shows the idle WebSocket state `DISCONNECTED` with the warning style, although it is the normal state
+    while no watch runs.
+  - With keyless public RPCs, rate-limit retries can use most of the 10 s interactive evidence budget; AI PLAN is then skipped
+    for time and the trace reads `TIMEOUT`, which is accurate but does not name the RPC as the cause. A keyed RPC removes this.
+  - The developers screen labels the CoinGecko plan "paid" without the plan source (`planSource` is in the health JSON).

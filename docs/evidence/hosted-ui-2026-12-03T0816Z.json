@@ -1,0 +1,191 @@
+{
+  "tool": "scripts/hosted-ui-check.mjs",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "startedAt": "2026-12-03T08:16:15.652Z",
+  "buildSha": "9144faa4345425c1104cc0aab4501e11e816127e",
+  "checks": [
+    {
+      "id": "UI.sri",
+      "at": "2026-12-03T08:16:17.749Z",
+      "expected": "every first-paint script and stylesheet has an sha384 integrity attribute",
+      "observed": [
+        {
+          "src": "/app.css",
+          "integrity": "sha384-o8eZf5zyOFg4fA/m+7oMV/z4wtNg11mlZ+dMbssramRMZv4IR8jkal4G+w+Z9F6r"
+        },
+        {
+          "src": "/app.js",
+          "integrity": "sha384-FkhmqIVDoqodNq4LcM4vU5fo+RyKIrsDnmQFCoe1M/g1OHp+Xpm4vLBmofQLQgob"
+        }
+      ],
+      "result": "PASS"
+    },
+    {
+      "id": "UI.footer-sha",
+      "at": "2026-12-03T08:16:17.788Z",
+      "expected": "the footer shows the deployed build",
+      "observed": {
+        "buildSha": "9144faa4345425c1104cc0aab4501e11e816127e",
+        "inFooter": true
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.badge",
+      "at": "2026-12-03T08:16:17.793Z",
+      "expected": "the live badge is derived from health (LIVE, DEGRADED or UNKNOWN; never LIVE while health is degraded)",
+      "observed": {
+        "badge": "LIVE",
+        "health": "ok"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.assess",
+      "at": "2026-12-03T08:16:25.791Z",
+      "expected": "a decision with reason text within 20 s; never ALLOW while CoinGecko market evidence is unavailable",
+      "observed": {
+        "decision": "REVIEW",
+        "ms": 7439,
+        "coingeckoRest": "OK"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.verify",
+      "at": "2026-12-03T08:16:28.078Z",
+      "expected": "in-browser verifier: REFUSE with NOT_ALLOW; the signature check still passes",
+      "observed": {
+        "verdict": "REFUSE — refuses the receipt",
+        "refusals": "REFUSAL CODES\nNOT_ALLOW",
+        "signature": "PASS Ed25519 signature over JCS payload Verifies with the published key."
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.screen/watch",
+      "at": "2026-12-03T08:16:29.954Z",
+      "expected": "screen renders",
+      "observed": {
+        "heading": "Watch an intent"
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.screen/developers",
+      "at": "2026-12-03T08:16:30.377Z",
+      "expected": "screen renders",
+      "observed": {
+        "heading": "Wire SENTINEL into an agent."
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.lab",
+      "at": "2026-12-03T08:16:33.413Z",
+      "expected": "replay ALLOW, then BLOCK after Lower reserve; the old receipt and the live consumer both REFUSE",
+      "observed": {
+        "first": "ALLOW",
+        "second": "BLOCK",
+        "reports": [
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesSTATUS_NOT_CURRENTREVISION_MISMATCH"
+          },
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesNOT_LIVEWRONG_ISSUERUNKNOWN_KIDSTATUS_UNAVAILABLENOT_ALLOW"
+          },
+          {
+            "title": "",
+            "verdict": "REFUSE — refuses the receipt",
+            "refusals": "Refusal codesNOT_ALLOW"
+          }
+        ]
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.phone-360",
+      "at": "2026-12-03T08:16:39.717Z",
+      "expected": "at 360 px every screen renders with no horizontal page scroll (overflow 0 px); the Lab decision renders",
+      "observed": [
+        {
+          "screen": "#/",
+          "overflowPx": 0
+        },
+        {
+          "screen": "#/watch",
+          "overflowPx": 0
+        },
+        {
+          "screen": "#/developers",
+          "overflowPx": 0
+        },
+        {
+          "screen": "#/lab",
+          "overflowPx": 0,
+          "decision": "ALLOW"
+        }
+      ],
+      "result": "PASS"
+    },
+    {
+      "id": "UI.console",
+      "at": "2026-12-03T08:16:39.718Z",
+      "expected": "no console errors or page errors on any screen",
+      "observed": {
+        "consoleErrors": [],
+        "failedRequests": []
+      },
+      "result": "PASS"
+    },
+    {
+      "id": "UI.static-once",
+      "at": "2026-12-03T08:16:39.718Z",
+      "expected": "every static file fetched once (no SRI refetch without integrity)",
+      "observed": {
+        "files": [
+          "/",
+          "/app.css",
+          "/app.js",
+          "/assessment-846cc05ce0.css",
+          "/c-DF7F4QQC.js",
+          "/assessment-PAJIDG5X.js",
+          "/verify-WKNXQTSR.js",
+          "/verify-7b289edc38.css",
+          "/watch-9672e7c20f.css",
+          "/watch-4RBURXJV.js",
+          "/developers-f4f68932bf.css",
+          "/developers-CUJTBZNH.js",
+          "/lab-U4BSS5B2.js",
+          "/lab-05a5b19b28.css"
+        ],
+        "refetched": []
+      },
+      "result": "PASS"
+    }
+  ],
+  "screenshots": [
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/01-home.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/02-assess-result.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/03-assess-verified.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/04-watch.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/05-developers.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/06-lab.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/07-phone-home.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/08-phone-watch.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/09-phone-developers.png",
+    "/tmp/claude-0/-home-user/560e41fd-6af2-5846-93bb-3b411194896b/scratchpad/shots-9144faa/10-phone-lab.png"
+  ],
+  "assess": {
+    "decision": "REVIEW",
+    "ms": 7439,
+    "excerpt": "POLICY DECISION\nLIVE EVIDENCE\n\nREVIEW\n\nNot approved: evidence is incomplete, stale or conflicting, or a review rule fired.\n\nALLOW means only: passes this configured policy at this instant — not advice, not a guarantee, not a spending permission.\n\nCoverage\n6 / 7 required evidence fields valid\nReceipt expires\nin 00:30\n· at 08:16:55 UTC\nserver time ±577 ms\nReceipt id\nrcpt_…\nCOPY\nRevision\n1\nVerify receipt\nWatch this intent\n5 min\n15 min\n30 min\n60 min\nHashes and identifiers"
+  },
+  "finishedAt": "2026-12-03T08:16:39.787Z",
+  "passed": 11,
+  "failed": 0
+}

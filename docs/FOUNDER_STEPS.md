@@ -1,6 +1,6 @@
 # Founder steps (only the owner can do these; the build agent never sees secret values)
 
-## A. CoinGecko key as a network secret for the build session (iPhone)
+## A. CoinGecko key as a network secret for the build session (iPhone) — optional now; remove it from Default when no container live tests are wanted
 1. Open the **Claude** app → the **Code** session running MEKU SENTINEL.
 2. Tap the **session title bar** at the top → the cloud environment menu opens → choose **meku-sentinel** → tap **Edit**.
    If the app shows no Edit option, open **Safari → claude.ai/code**, open the same session, and use the same menu.
@@ -13,7 +13,7 @@
    does not need this step: it needs step B. This step only enables live CoinGecko runs from the build container (G03/G04/G06).
 Never paste the key into chat, code, screenshots or commit messages.
 
-## B. CoinGecko key as a Cloudflare Worker secret (hosted app; the Worker now exists)
+## B. CoinGecko key as a Cloudflare Worker secret (hosted app) — DONE 2026-12-03 (health: CoinGecko REST `OK`, plan `pro`)
 Diagnosis (2026-12-03): the hosted Worker has **no** `COINGECKO_API_KEY` secret, so CoinGecko is never called and health shows
 `reason: NO_API_KEY`. The code now accepts **either** key type: a paid-plan key (the sponsored Analyst key) or a free CoinGecko
 **Demo** key. The CoinGecko token listing application is separate: it does not create, change or approve an API key, and no API

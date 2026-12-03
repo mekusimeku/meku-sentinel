@@ -1,0 +1,263 @@
+{
+  "tool": "ws-evidence (scratch, through the public API)",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  "durationSec": 120,
+  "startedAt": "2026-12-03T08:23:31.231Z",
+  "polls": [
+    {
+      "at": "2026-12-03T08:23:35.998Z",
+      "label": "after start",
+      "lifecycle": "ACTIVE",
+      "stream": "CONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "CONNECTED",
+        "lastSuccessAt": "2026-12-03T08:23:30.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 6
+    },
+    {
+      "at": "2026-12-03T08:23:59.832Z",
+      "label": "during 1",
+      "lifecycle": "ACTIVE",
+      "stream": "CONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "CONNECTED",
+        "lastSuccessAt": "2026-12-03T08:23:50.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 7
+    },
+    {
+      "at": "2026-12-03T08:24:23.570Z",
+      "label": "during 2",
+      "lifecycle": "ACTIVE",
+      "stream": "CONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "CONNECTED",
+        "lastSuccessAt": "2026-12-03T08:24:20.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 7
+    },
+    {
+      "at": "2026-12-03T08:24:47.018Z",
+      "label": "during 3",
+      "lifecycle": "ACTIVE",
+      "stream": "CONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "CONNECTED",
+        "lastSuccessAt": "2026-12-03T08:24:40.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 7
+    },
+    {
+      "at": "2026-12-03T08:25:10.155Z",
+      "label": "during 4",
+      "lifecycle": "ACTIVE",
+      "stream": "CONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "CONNECTED",
+        "lastSuccessAt": "2026-12-03T08:25:00.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 7
+    },
+    {
+      "at": "2026-12-03T08:25:38.116Z",
+      "label": "after expiry",
+      "lifecycle": "EXPIRED",
+      "stream": "DISCONNECTED",
+      "degraded": false,
+      "healthWs": {
+        "state": "DISCONNECTED",
+        "lastSuccessAt": "2026-12-03T08:25:20.000Z",
+        "reason": null
+      },
+      "wsDailyMessages": 7
+    }
+  ],
+  "events": [
+    {
+      "id": "202",
+      "event": "WATCH_STARTED",
+      "receivedAt": "2026-12-03T08:23:35.596Z",
+      "at": "2026-12-03T08:23:32.211Z",
+      "revision": 0,
+      "data": {
+        "expiresAt": "2026-12-03T08:25:32.211Z",
+        "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+        "environment": "live"
+      }
+    },
+    {
+      "id": "203",
+      "event": "ASSESSMENT_ISSUED",
+      "receivedAt": "2026-12-03T08:23:35.596Z",
+      "at": "2026-12-03T08:23:35.425Z",
+      "revision": 1,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "204",
+      "event": "NO_CHANGE",
+      "receivedAt": "2026-12-03T08:23:35.596Z",
+      "at": "2026-12-03T08:23:35.425Z",
+      "revision": 1,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "205",
+      "event": "STREAM_RESTORED",
+      "receivedAt": "2026-12-03T08:23:36.585Z",
+      "at": "2026-12-03T08:23:35.756Z",
+      "revision": 1,
+      "data": {
+        "reason": "subscription confirmed"
+      }
+    },
+    {
+      "id": "206",
+      "event": "RECHECK_TRIGGERED",
+      "receivedAt": "2026-12-03T08:23:36.585Z",
+      "at": "2026-12-03T08:23:35.992Z",
+      "revision": 1,
+      "data": {
+        "source": "COINGECKO_WS",
+        "observedAt": "2026-12-03T08:23:35.000Z",
+        "scheduledFor": "2026-12-03T08:23:50.425Z"
+      }
+    },
+    {
+      "id": "207",
+      "event": "ASSESSMENT_ISSUED",
+      "receivedAt": "2026-12-03T08:23:54.580Z",
+      "at": "2026-12-03T08:23:53.617Z",
+      "revision": 2,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "208",
+      "event": "NO_CHANGE",
+      "receivedAt": "2026-12-03T08:23:54.580Z",
+      "at": "2026-12-03T08:23:53.617Z",
+      "revision": 2,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "209",
+      "event": "RECEIPT_SUPERSEDED",
+      "receivedAt": "2026-12-03T08:23:54.580Z",
+      "at": "2026-12-03T08:23:53.617Z",
+      "revision": 2
+    },
+    {
+      "id": "210",
+      "event": "ASSESSMENT_ISSUED",
+      "receivedAt": "2026-12-03T08:24:23.587Z",
+      "at": "2026-12-03T08:24:23.475Z",
+      "revision": 3,
+      "decision": "ALLOW"
+    },
+    {
+      "id": "211",
+      "event": "DECISION_CHANGED",
+      "receivedAt": "2026-12-03T08:24:23.587Z",
+      "at": "2026-12-03T08:24:23.475Z",
+      "revision": 3
+    },
+    {
+      "id": "212",
+      "event": "RECEIPT_SUPERSEDED",
+      "receivedAt": "2026-12-03T08:24:23.587Z",
+      "at": "2026-12-03T08:24:23.475Z",
+      "revision": 3
+    },
+    {
+      "id": "213",
+      "event": "ASSESSMENT_ISSUED",
+      "receivedAt": "2026-12-03T08:24:54.579Z",
+      "at": "2026-12-03T08:24:53.603Z",
+      "revision": 4,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "214",
+      "event": "DECISION_CHANGED",
+      "receivedAt": "2026-12-03T08:24:54.579Z",
+      "at": "2026-12-03T08:24:53.603Z",
+      "revision": 4
+    },
+    {
+      "id": "215",
+      "event": "RECEIPT_REVOKED",
+      "receivedAt": "2026-12-03T08:24:54.579Z",
+      "at": "2026-12-03T08:24:53.603Z",
+      "revision": 4
+    },
+    {
+      "id": "216",
+      "event": "ASSESSMENT_ISSUED",
+      "receivedAt": "2026-12-03T08:25:24.577Z",
+      "at": "2026-12-03T08:25:23.608Z",
+      "revision": 5,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "217",
+      "event": "NO_CHANGE",
+      "receivedAt": "2026-12-03T08:25:24.577Z",
+      "at": "2026-12-03T08:25:23.608Z",
+      "revision": 5,
+      "decision": "REVIEW"
+    },
+    {
+      "id": "218",
+      "event": "RECEIPT_SUPERSEDED",
+      "receivedAt": "2026-12-03T08:25:24.577Z",
+      "at": "2026-12-03T08:25:23.608Z",
+      "revision": 5
+    },
+    {
+      "id": "219",
+      "event": "RECEIPT_REVOKED",
+      "receivedAt": "2026-12-03T08:25:32.574Z",
+      "at": "2026-12-03T08:25:32.212Z",
+      "revision": 5
+    },
+    {
+      "id": "220",
+      "event": "WATCH_EXPIRED",
+      "receivedAt": "2026-12-03T08:25:32.574Z",
+      "at": "2026-12-03T08:25:32.212Z",
+      "revision": 5,
+      "data": {
+        "at": "2026-12-03T08:25:32.212Z"
+      }
+    }
+  ],
+  "buildSha": "9144faa4345425c1104cc0aab4501e11e816127e",
+  "healthBefore": {
+    "coingeckoWs": {
+      "state": "DISCONNECTED",
+      "lastSuccessAt": null,
+      "reason": null
+    },
+    "wsDailyMessages": 6
+  },
+  "watchStart": {
+    "status": 201,
+    "lifecycle": "ACTIVE",
+    "stream": "DISCONNECTED",
+    "expiresAt": "2026-12-03T08:25:32.211Z"
+  },
+  "finishedAt": "2026-12-03T08:25:38.116Z",
+  "note": "Hypothetical intent only. Session token not kept. The CoinGecko key is a Worker secret and never leaves Cloudflare."
+}
