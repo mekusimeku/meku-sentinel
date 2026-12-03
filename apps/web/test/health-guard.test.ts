@@ -36,6 +36,12 @@ describe('readHealth and the CoinGecko plan fields', () => {
     const doc = { ...withProviders({ plan: 'pro', planSource: 'default', reason: null }, { reason: 'WS_DISABLED' }), killSwitch: false, retention: { state: 'OK' }, storage: { state: 'OK', usedPercent: 0 } };
     expect(readHealth(doc).status).toBe('ok');
   });
+  it('accepts every stream status the Worker reports for the CoinGecko WebSocket (hosted, 2026-12-03: DISCONNECTED was rejected)', () => {
+    for (const state of ['CONNECTED', 'CONNECTING', 'DISCONNECTED', 'DISABLED', 'DEGRADED']) {
+      expect(readHealth(withProviders({ plan: 'pro', planSource: 'default', reason: null }, { state, reason: null })).providers.coingeckoWs.state).toBe(state);
+    }
+    expect(() => readHealth(withProviders({}, { state: 'CONNECTED_MAYBE' }))).toThrow(GuardError);
+  });
   it('still rejects a wrongly typed field', () => {
     expect(() => readHealth(withProviders({ plan: 5 }))).toThrow(GuardError);
     expect(() => readHealth(withProviders({ reason: { code: 'x' } }))).toThrow(GuardError);

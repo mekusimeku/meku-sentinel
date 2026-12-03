@@ -6,7 +6,7 @@ import type { Health } from '../guards';
 import { copyButton, fmtUtc, fromTemplate, kv, mono, tag } from '../shared';
 import type { Scope } from '../ui';
 
-const st = (s: string): El => tag(s, s === 'OK' || s === 'ok' ? 'ok' : 'REVIEW');
+const st = (s: string): El => tag(s, s === 'OK' || s === 'ok' || s === 'CONNECTED' ? 'ok' : 'REVIEW');
 
 export function developersView(ctx: AppCtx, scope: Scope): El {
   const root = fromTemplate('t-dev');

@@ -11,9 +11,10 @@ const ws = (state: string) => {
 };
 
 describe('watch recheck hint (release review CLAIMS-10)', () => {
-  it('promises earlier rechecks only when the stream is OK', () => {
+  it('promises earlier rechecks only when the stream is connected', () => {
+    expect(recheckHint(ws('CONNECTED'))).toBe('Rechecks every 30 s, sooner on CoinGecko price updates.');
     expect(recheckHint(ws('OK'))).toBe('Rechecks every 30 s, sooner on CoinGecko price updates.');
-    for (const s of ['DISABLED', 'DOWN', 'DEGRADED', 'UNKNOWN']) expect(recheckHint(ws(s)), s).not.toMatch(/sooner on CoinGecko price updates\.$/);
+    for (const s of ['DISABLED', 'DOWN', 'DEGRADED', 'UNKNOWN', 'DISCONNECTED', 'CONNECTING']) expect(recheckHint(ws(s)), s).not.toMatch(/sooner on CoinGecko price updates\.$/);
   });
   it('says the stream is not available on a deployment without it', () => {
     expect(recheckHint(ws('DISABLED'))).toMatch(/not available on this deployment/);

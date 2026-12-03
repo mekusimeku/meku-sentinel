@@ -168,6 +168,13 @@ interface ProviderHealth { state: ProviderState; lastSuccessAt: string | null }
  * leniently as bounded strings, so a new value never makes the whole health document unreadable.
  */
 const CG_REST = { ...PROV, plan: 's?', planSource: 's?', reason: 's?' };
+/**
+ * The CoinGecko WebSocket reports the Worker's stream status (contracts StreamStatus), not a provider state: DISCONNECTED while
+ * no watch is active, CONNECTING/CONNECTED while one is (hosted, 2026-12-03: with the CoinGecko key installed the stream reads
+ * DISCONNECTED, which the provider-state list rejected, so the whole health document was unreadable and the badge said UNKNOWN).
+ */
+export type StreamState = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'DISABLED' | 'DEGRADED';
+const CG_WS = { state: [...PROV.state, 'CONNECTED', 'CONNECTING', 'DISCONNECTED'], lastSuccessAt: 't?', reason: 's?' };
 export interface Health {
   service: string;
   status: 'ok' | 'degraded';
@@ -180,7 +187,7 @@ export interface Health {
   ai: { state: string; provider: string | null; model: string | null; lastSuccessAt: string | null };
   providers: {
     coingeckoRest: ProviderHealth & { plan?: string | null; planSource?: string | null; reason?: string | null };
-    coingeckoWs: ProviderHealth & { reason?: string | null };
+    coingeckoWs: { state: ProviderState | StreamState; lastSuccessAt: string | null; reason?: string | null };
     solanaRpc: ProviderHealth;
   };
   budget: Record<string, number>;
@@ -190,7 +197,7 @@ export const readHealth = (v: unknown): Health =>
   read(v, {
     service: 's', status: ['ok', 'degraded'], buildSha: 's', environment: 's', time: 't?', liveEnabled: 'b', accessEndsAt: 't?',
     policy: { id: 's', version: 'i', hash: 's' }, ai: { state: 's', provider: 's?', model: 's?' },
-    providers: { coingeckoRest: CG_REST, coingeckoWs: { ...PROV, reason: 's?' }, solanaRpc: PROV }, watches: { active: 'i', max: 'i' },
+    providers: { coingeckoRest: CG_REST, coingeckoWs: CG_WS, solanaRpc: PROV }, watches: { active: 'i', max: 'i' },
   }, 'health');
 
 export interface DemoMint { mint: string; label: string; selection: string }

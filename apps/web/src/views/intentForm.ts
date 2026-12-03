@@ -18,7 +18,7 @@ const CUSTOM = '__custom__';
 export function recheckHint(health: Health | null): string {
   const ws = health?.providers.coingeckoWs.state;
   if (!ws) return 'Rechecks every 30 s, and sooner on CoinGecko price updates when the price stream is available.';
-  if (ws === 'OK') return 'Rechecks every 30 s, sooner on CoinGecko price updates.';
+  if (ws === 'CONNECTED' || ws === 'OK') return 'Rechecks every 30 s, sooner on CoinGecko price updates.';
   if (ws === 'DISABLED') return 'Rechecks every 30 s. The CoinGecko price stream is not available on this deployment, so there are no earlier, price-triggered rechecks.';
   return 'Rechecks every 30 s. Earlier, price-triggered rechecks resume when the CoinGecko price stream reconnects.';
 }
