@@ -2,9 +2,9 @@
  * FIXTURE tests (synthetic JSON-RPC payloads, fake fetch; no network): Solana RPC client and normalizers.
  * Genesis check, account decoding at context.slot, supply/largest-account normalization, JSON-RPC errors and refusals.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SOLANA_MAINNET_GENESIS_HASH, SPL_TOKEN_PROGRAM_ID, type ProviderCallRecord } from '@sentinel/contracts';
-import { normalizeAccountInfo, normalizeGenesis, normalizeLargestAccounts, normalizeTokenSupply, rpcCall } from '../src/solana';
+import { normalizeAccountInfo, normalizeGenesis, normalizeLargestAccounts, normalizeTokenSupply, rpcCall, RPC_FAILOVER_ATTEMPT_MS, RPC_HEAVY_ATTEMPT_MS } from '../src/solana';
 import { buildContext } from '../src/context';
 import { addr, baseWorld, DEVNET_GENESIS_HASH, encodeSplMint, fakeEnv, rpcResult } from './fixtures/world';
 
@@ -84,6 +84,67 @@ describe('rpcCall (fixture, fake fetch)', () => {
     const r = await rpcCall(ctx.env, ctx.rpcUrl as string, 'getTokenLargestAccounts', [addr(1)], 4, ctx.rpcMaxBody, calls);
     expect(r).toMatchObject({ ok: false, status: 'ERROR', note: 'RPC error -32010' });
     expect(calls).toHaveLength(1);
+  });
+
+  // Hosted, 2026-12-03 (Helius): getTokenLargestAccounts for JUP took 2-4 s, so the 3.5 s failover cap timed it out, the timeout
+  // retries made three consecutive failures and the shared RPC circuit opened for 30 s for every later assessment.
+  const hang = (_u: string, init?: RequestInit) =>
+    new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  it('getTokenLargestAccounts: one attempt of up to 6 s even with a fallback endpoint, and no retry after a TIMEOUT', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeEnv(baseWorld());
+      const ctx = buildContext(f.deps({ fetch: hang as never, limits: { timeoutMs: 8_000 } }));
+      const calls: ProviderCallRecord[] = [];
+      let settled = false;
+      const p = rpcCall(ctx.env, ctx.rpcUrl as string, 'getTokenLargestAccounts', [addr(1)], 4, ctx.rpcMaxBody, calls, { failoverAvailable: true }).then((r) => {
+        settled = true;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(RPC_FAILOVER_ATTEMPT_MS + 500);
+      expect(settled).toBe(false); // not cut at the failover cap
+      await vi.advanceTimersByTimeAsync(RPC_HEAVY_ATTEMPT_MS - RPC_FAILOVER_ATTEMPT_MS);
+      expect(await p).toMatchObject({ ok: false, status: 'ERROR' });
+      expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT']); // one attempt, so one circuit failure at most
+      expect(f.budget.reports.filter((r) => r.outcome === 'TIMEOUT')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('getTokenLargestAccounts: a slow answer inside 6 s succeeds on the first attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeEnv(baseWorld());
+      const slow = (_u: string, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const t = setTimeout(() => resolve(new Response(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(String(init?.body)).id, result: { context: { slot: 7 }, value: [] } }))), 4_500);
+          init?.signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('aborted', 'AbortError')); });
+        });
+      const ctx = buildContext(f.deps({ fetch: slow as never, limits: { timeoutMs: 8_000 } }));
+      const calls: ProviderCallRecord[] = [];
+      const p = rpcCall(ctx.env, ctx.rpcUrl as string, 'getTokenLargestAccounts', [addr(1)], 4, ctx.rpcMaxBody, calls, { failoverAvailable: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await p).toMatchObject({ ok: true });
+      expect(calls.map((c) => c.outcome)).toEqual(['OK']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('other methods keep the 3.5 s failover cap and their timeout retries', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeEnv(baseWorld());
+      const ctx = buildContext(f.deps({ fetch: hang as never, limits: { timeoutMs: 8_000 } }));
+      const calls: ProviderCallRecord[] = [];
+      const p = rpcCall(ctx.env, ctx.rpcUrl as string, 'getAccountInfo', [addr(1), { encoding: 'base64', commitment: 'confirmed' }], 2, ctx.rpcMaxBody, calls, { failoverAvailable: true });
+      await vi.advanceTimersByTimeAsync(3 * RPC_FAILOVER_ATTEMPT_MS + 1_000);
+      expect(await p).toMatchObject({ ok: false, status: 'ERROR' });
+      expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT', 'TIMEOUT', 'TIMEOUT']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('mismatched id / missing jsonrpc / missing result are INVALID', async () => {

@@ -76,6 +76,11 @@ export interface HttpRequest {
   maxBodyBytes: number;
   /** When another endpoint can be tried (RPC failover), a 429 fails fast instead of being retried here. */
   noRetryOn429?: boolean;
+  /**
+   * A TIMEOUT is not retried (other retryable outcomes still are). For a method that is slow by nature, a retry only spends
+   * the collection budget again and adds consecutive failures to the provider circuit (hosted, 2026-12-03).
+   */
+  noRetryOnTimeout?: boolean;
   /** Per-attempt timeout for this request, capped by env.timeoutMs (e.g. shorter for RPC endpoints that have a fallback). */
   timeoutMs?: number;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
@@ -361,7 +366,7 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
     if (r.errorCode !== undefined) failure.providerErrorCode = r.errorCode;
     lastFailure = failure;
-    if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus) || (req.noRetryOn429 === true && r.httpStatus === 429)) return failure;
+    if (i >= maxRetries || !isRetryable(r.outcome, r.httpStatus) || (req.noRetryOn429 === true && r.httpStatus === 429) || (req.noRetryOnTimeout === true && r.outcome === 'TIMEOUT')) return failure;
     const delay = backoffDelay(i, r.retryAfterMs, env.random);
     if (delay === null) return { ...failure, detail: `${r.detail}; Retry-After beyond ${RETRY_CAP_MS} ms` };
     if (deadline !== null && env.clock.now() + delay + MIN_ATTEMPT_MS > deadline) return { ...failure, detail: `${r.detail}; no retry: evidence collection deadline`, deadlineStopped: true };

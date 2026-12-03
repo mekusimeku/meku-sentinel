@@ -180,6 +180,20 @@ describe('requestJson (unit, fake fetch)', () => {
     expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT', 'TIMEOUT', 'OK']);
   });
 
+  it('noRetryOnTimeout: a TIMEOUT is returned at once, while a 503 is still retried', async () => {
+    const hang = (init: RequestInit | undefined) =>
+      new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+    const t = env([hang, json({ ok: 1 })]);
+    const calls: ProviderCallRecord[] = [];
+    const r = await requestJson(t.e, req({ noRetryOnTimeout: true }), calls);
+    expect(r.ok === false && r.outcome).toBe('TIMEOUT');
+    expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT']);
+    const t2 = env([() => new Response('busy', { status: 503 }), json({ ok: 1 })]);
+    const calls2: ProviderCallRecord[] = [];
+    expect((await requestJson(t2.e, req({ noRetryOnTimeout: true }), calls2)).ok).toBe(true);
+    expect(calls2.map((c) => c.outcome)).toEqual(['HTTP_ERROR', 'OK']);
+  });
+
   it('TIMEOUT also covers a body that stalls after headers', async () => {
     const t = env(
       [
