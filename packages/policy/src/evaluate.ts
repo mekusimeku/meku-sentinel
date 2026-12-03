@@ -889,9 +889,12 @@ export function evaluatePolicy(intent: NormalizedIntent, evidence: PolicyEvidenc
     }
     ev.metric(measured('rpcAgeSec', M.rpcAgeSec.formula, M.rpcAgeSec.label, secondsOf(oldest), Rational.of(BigInt(p.rpcMaxAgeSec)), ids));
   }
-  // C2 holder data that fills the required concentration slot backs the ALLOW like any other required field, so its maximum
-  // age bounds the receipt window too (otherwise a receipt could outlive holder data that ages out inside its window).
-  if (holder !== null && p.requireTopAccounts) deadlines.push(holder.validUntilMs);
+  // C2 holder data that stands in for the chain top accounts (chain data not parsed: unavailable or inconsistent, or parsed but
+  // stale, which adds no reason of its own while holder data is present) backs the ALLOW like any other required field, so
+  // its maximum age bounds the receipt window too (otherwise a receipt could outlive holder data that ages out inside its
+  // window). When fresh chain top accounts back the concentration check, they bound the window through the RPC deadline above
+  // and the holder data's own age does not.
+  if (holder !== null && p.requireTopAccounts && (!topF.parsed || topF.stale)) deadlines.push(holder.validUntilMs);
 
   // -- validity for coverage ---------------------------------------------------------------------------------------
   for (const f of [mintF, supplyF, topF, poolF, p1F, p2F]) f.valid = f.parsed && !f.stale;

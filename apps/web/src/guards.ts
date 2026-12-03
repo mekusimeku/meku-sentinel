@@ -142,7 +142,10 @@ const WATCH: Spec = {
 
 const STATUS: Spec = {
   receiptId: 's', environment: ENV, state: ['CURRENT', 'SUPERSEDED', 'REVOKED', 'EXPIRED'], decision: DEC, revision: 'i', currentRevision: 'i',
-  issuedAt: 't', expiresAt: 't', checkedAt: 't', policyHash: 's', policyCurrent: 'b', revokedReason: 's?', payloadHash: 'h?',
+  issuedAt: 't', expiresAt: 't', checkedAt: 't', policyHash: 's', policyCurrent: 'b', revokedReason: 's?',
+  // payloadHash: absent (older issuer) or a 64-hex SHA-256. null is malformed, exactly as in @sentinel/client parseStatus, so a
+  // status cannot opt out of the payload binding by sending null (the verifier then refuses with STATUS_UNAVAILABLE).
+  payloadHash: (v, p) => v === undefined || PRIM.h!(v) || fail(p),
 };
 
 export const readAssessment = (v: unknown): Assessment => read(v, ASSESSMENT, 'assessment');

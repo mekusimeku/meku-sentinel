@@ -100,6 +100,17 @@ Browsers use `fetch()` streaming (so the Authorization header is sent), not `Eve
 binds the status to the exact payload (intentHash, evidenceDigest, audience, ...): consumers (`@sentinel/client`, the in-browser
 verifier, MCP `sentinel_receipt_verify`) refuse with STATUS_NOT_CURRENT when it differs from the receipt they hold, so a receipt
 re-signed under a genuine receipt id (e.g. with a stolen key, for another intent) never verifies. Every status this Worker serves carries it.
+A status that omits it (an older issuer) gives no payload binding; `null` or anything other than 64 lowercase hex is malformed
+(STATUS_UNAVAILABLE) in `@sentinel/client` and in the in-browser verifier alike.
+**Breaking change of the status contract (payloadHash).** Although the field is additive in the type, `@sentinel/client` parses the
+status strictly (exact key set) and treats any unknown field as STATUS_UNAVAILABLE. A `@sentinel/client` build (library or CLI) made
+before `payloadHash` was introduced therefore refuses every receipt of a Worker that sends it, with STATUS_UNAVAILABLE. That fails
+closed (never a proceed), but nothing verifies until the consumer is rebuilt from the current sources. No `@sentinel/client` has been
+published, and the other consumers move with the Worker: the hosted pages ship their own verifier with the same deployment, the hosted
+MCP `sentinel_receipt_verify` uses the client bundled into the Worker, and the stdio bridge delegates verification to the hosted
+`/mcp`. An in-browser verifier page from before the change ignores the field (its status guard is not exact), so it keeps working
+without the binding. Rule from here on: `ReceiptStatus` is a closed contract for strict consumers; a new field is a breaking change
+and ships either together with a client release or behind an explicit opt-in request parameter.
 Receipts and their status are deleted with the other assessment data after 7 days (see Data retention); an unknown id is 404, which
 consumers treat as STATUS_UNAVAILABLE (refuse).
 `GET /.well-known/sentinel-keys.json` -> live `KeySet` (public keys only; `cache-control: public, max-age=60`). Replay keys:

@@ -5,6 +5,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { canonicalize, fixedClock, sha256Hex, type ReceiptStatus, type SignedReceipt } from '@sentinel/contracts';
+import { GuardError, readReceiptStatus } from '../src/guards';
 import { verifyReceiptInBrowser, type BrowserVerifierConfig } from '../src/verify';
 import { POLICY, intentFor, keyset, makeWorld, receiptFor, statusFor, type World } from '../../../tests/ui/fixtures/factory';
 
@@ -40,5 +41,33 @@ describe('verifyReceiptInBrowser: status payloadHash binding', () => {
     expect(rep.signatureValid).toBe(true);
     expect(rep.refusals).toEqual(['STATUS_NOT_CURRENT']);
     expect(rep.proceed).toBe(false);
+  });
+
+  // Ops follow-up: the web guard and verifier agree with @sentinel/client parseStatus on the downgrade case. Only an absent
+  // payloadHash means "older issuer, no binding"; null, or anything that is not 64 lowercase hex, is a malformed status.
+  it('the guard accepts payloadHash only when absent or 64 lowercase hex (null is malformed, as in @sentinel/client)', async () => {
+    const r = await receiptFor(w, { decision: 'ALLOW', env: 'live', intent: intentFor(w.mints[0]!) });
+    const base = statusFor(r, w.now);
+    expect(readReceiptStatus(base).payloadHash).toBeUndefined();
+    const good = await hashOf(r);
+    expect(readReceiptStatus({ ...base, payloadHash: good }).payloadHash).toBe(good);
+    for (const bad of [null, '', 'ABC', 'g'.repeat(64), 'A'.repeat(64), good.slice(1), `${good}0`, 42, {}]) {
+      expect(() => readReceiptStatus({ ...base, payloadHash: bad }), JSON.stringify(bad)).toThrow(GuardError);
+    }
+  });
+
+  it('a status with payloadHash null is refused (STATUS_UNAVAILABLE), never read as "no binding"', async () => {
+    const genuine = await receiptFor(w, { decision: 'ALLOW', env: 'live', intent: intentFor(w.mints[0]!) });
+    const forged = await receiptFor(w, { decision: 'ALLOW', env: 'live', intent: intentFor(w.mints[1]!), receiptId: genuine.payload.receiptId });
+    for (const [receipt, mint] of [[genuine, w.mints[0]!], [forged, w.mints[1]!]] as const) {
+      const rep = await verifyReceiptInBrowser(receipt, cfg(statusFor(genuine, w.now, { payloadHash: null as never }), mint));
+      expect(rep.signatureValid).toBe(true);
+      expect(rep.refusals).toEqual(['STATUS_UNAVAILABLE']);
+      expect(rep.proceed).toBe(false);
+    }
+    // Documented compatibility (same as @sentinel/client): a status WITHOUT payloadHash still verifies the genuine receipt.
+    const legacy = await verifyReceiptInBrowser(genuine, cfg(statusFor(genuine, w.now), w.mints[0]!));
+    expect(legacy.refusals).toEqual([]);
+    expect(legacy.proceed).toBe(true);
   });
 });

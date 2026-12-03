@@ -620,12 +620,12 @@ describe('tools/call', () => {
     expect(sw).toMatchObject({ lifecycle: 'STOPPED', currentReceiptId: receiptId, currentDecision: null, currentReceiptState: 'REVOKED' });
     const stopText: string = stop.json.result.content[0].text;
     expect(stopText).not.toContain('Current decision ALLOW');
-    expect(stopText).not.toMatch(/Current decision /);
+    expect(stopText).not.toMatch(/Current decision/);
     expect(stopText).toContain(`No current decision: receipt ${receiptId} is NOT current`);
     expect(stopText).toContain('do not act on it');
     const status = await post(handler, call('sentinel_watch_status', { watchId }), alice);
     const statusText: string = status.json.result.content[0].text;
-    expect(statusText).not.toMatch(/Current decision /);
+    expect(statusText).not.toMatch(/Current decision/);
     expect(statusText).toContain('is NOT current (the watch is STOPPED');
     expect(status.json.result.structuredContent.currentReceipt).toBeNull();
     expect(status.json.result.structuredContent.watch.currentReceiptId).toBe(receiptId);
@@ -634,12 +634,12 @@ describe('tools/call', () => {
     now += 61_000;
     const exp = await post(handler, call('sentinel_watch_status', { watchId: st2.structuredContent.watch.watchId }), alice);
     expect(exp.json.result.structuredContent.watch).toMatchObject({ lifecycle: 'EXPIRED', currentDecision: null });
-    expect(exp.json.result.content[0].text).not.toMatch(/Current decision /);
+    expect(exp.json.result.content[0].text).not.toMatch(/Current decision/);
     expect(exp.json.result.content[0].text).toContain('is NOT current (the watch is EXPIRED');
     expect(exp.json.result.structuredContent.currentReceipt).toBeNull();
     // 2025-03-26 summary text follows the same rule
     const legacy = await post(handler, call('sentinel_watch_status', { watchId }), { ...alice, version: null });
-    expect(legacy.json.result.content[0].text).not.toMatch(/Current decision /);
+    expect(legacy.json.result.content[0].text).not.toMatch(/Current decision/);
   });
 
   // Release review CORRECTNESS-6: an ACTIVE watch whose receipt was revoked (kill switch) or simply expired (re-checks
@@ -656,7 +656,7 @@ describe('tools/call', () => {
     const revoked = (await post(handler, call('sentinel_watch_status', { watchId }), alice)).json.result;
     expect(revoked.structuredContent.watch).toMatchObject({ lifecycle: 'ACTIVE', currentReceiptId: receiptId, currentReceiptState: 'REVOKED', currentDecision: null });
     expect(revoked.structuredContent.currentReceipt).toBeNull();
-    expect(revoked.content[0].text).not.toMatch(/Current decision /);
+    expect(revoked.content[0].text).not.toMatch(/Current decision/);
     expect(revoked.content[0].text).toContain(`No current decision: receipt ${receiptId} is NOT current (the receipt is REVOKED`);
     // plain expiry of the receipt (watch still ACTIVE)
     svc.receipts.get(receiptId)!.state = 'CURRENT';
