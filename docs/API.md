@@ -51,6 +51,8 @@ same value as health `providers.coingeckoWs.reason`.
 ## Policy and demo catalog
 `GET /api/v1/policies/demo-conservative-v1` -> `{ config: PolicyConfig, hash }`
 `GET /api/v1/demo/mints` -> `{ mints: [{ mint, label, selection }] }` curated exact addresses (selection = how it was chosen from live data).
+No auth. The live long-tail sample is cached for 15 min and refreshed single-flight: at most one CoinGecko call per refresh, however many
+requests arrive; while it runs, every other request gets the previous (stale) list, or only the liquid reference when nothing is cached.
 
 ## Assessments
 `POST /api/v1/assessments` (auth) body = `Intent` (contracts/intent schema). `requestId` is the idempotency key, scoped to the session:

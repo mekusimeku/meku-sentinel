@@ -43,6 +43,14 @@ export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live:
 export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live: 4, replay: 8 };
 /** Challenge Lab watch starts per session per hour. */
 export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
+/** The demo catalog's live long-tail sample is cached this long (GET /api/v1/demo/mints). */
+export const DEMO_CACHE_MS = 15 * MINUTE;
+/**
+ * Single-flight window of a demo-catalog refresh (meta DEMO_REFRESH_META): longer than the refresh's own 8 s provider timeout,
+ * so a refresh that an object restart interrupted blocks a new provider call for at most this long.
+ */
+export const DEMO_REFRESH_MARK_MS = 30_000;
+export const DEMO_REFRESH_META = 'demo_longtail_refreshing_until';
 /** First retry delay after a failed retention purge (doubles per consecutive failure, up to PURGE_INTERVAL_MS). */
 export const PURGE_RETRY_MS = 5 * MINUTE;
 /**
@@ -51,6 +59,7 @@ export const PURGE_RETRY_MS = 5 * MINUTE;
  */
 export type StreamReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'WS_DISABLED' | 'DAILY_MESSAGE_BUDGET_SPENT';
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
+export interface DemoItem { mint: string; label: string; selection: string }
 
 let REPLAY_MINT: string | null = null;
 export async function replayMint(): Promise<string> {
@@ -79,6 +88,8 @@ export class SentinelCore extends DurableObject<Env> {
   private running: Promise<void> | null = null;
   /** Interactive assessments in progress, by principal|requestId (in-memory: a restart aborts them anyway). */
   private inflight = new Map<string, { intentHash: string; done: Promise<Assessment> }>();
+  /** The demo-catalog refresh in progress, if any (single flight; see demoMints). */
+  private demoRefresh: Promise<DemoItem | null> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -534,47 +545,60 @@ export class SentinelCore extends DurableObject<Env> {
   /**
    * Demo catalog: JUP (liquid reference) + one long-tail sample selected LIVE from CoinGecko trending pools by a fixed,
    * outcome-blind rule. Cached 15 min; budget-gated; if unavailable the catalog simply omits the sample.
+   * Single flight (release review SECURITY-1): the route is anonymous, so at most one refresh runs at a time. While one is in
+   * progress (in memory, or marked in meta DEMO_REFRESH_META before its first await, which also covers a refresh that an object
+   * restart interrupted), every other request gets the stale cached list (or the base list) at once, without a provider call.
    */
-  async demoMints(environment: Environment): Promise<RpcResult<Array<{ mint: string; label: string; selection: string }>>> {
+  async demoMints(environment: Environment): Promise<RpcResult<DemoItem[]>> {
     return this.call(environment, async () => {
-      const base = [{ mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', label: 'JUP (liquid reference)', selection: 'Well-known liquid Solana token; used as the liquid reference. Outcome not predetermined.' }];
-      const cached = this.db.getMeta('demo_longtail');
-      if (cached) {
-        const c = JSON.parse(cached) as { at: number; item: { mint: string; label: string; selection: string } | null };
-        if (Date.now() - c.at < 15 * 60_000) return c.item ? [...base, c.item] : base;
-      }
-      let item: { mint: string; label: string; selection: string } | null = null;
-      // Same hardened path as evidence collection (requestJson): fixed host + route template, budget reserved and reported,
-      // circuit accounting, redirect: 'manual' (Workers reject 'error'), timeout over headers and body, streamed byte cap.
-      const key = this.env.COINGECKO_API_KEY;
-      if (this.cfg!.hasCoingeckoKey && typeof key === 'string' && !/[\r\n]/.test(key)) {
-        const r = await requestJson({
-          fetch: (u, init) => fetch(u, init), clock: systemClock, budget: this.budget!, priority: 'interactive', allowedHosts: new Set([COINGECKO_PRO_HOST]),
-          timeoutMs: 8000, maxRetries: 0, sleep: defaultSleep, random: defaultRandom, deadlineAtMs: null,
-        }, {
-          provider: 'COINGECKO_REST', route: 'GET /onchain/networks/solana/trending_pools', url: `${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`,
-          method: 'GET', headers: { [CG_API_KEY_HEADER]: key, accept: 'application/json' }, maxBodyBytes: 400_000,
-        }, []);
-        if (r.ok) {
-          const j = r.data as { data?: unknown };
-          const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
-          const pools = Array.isArray(j?.data) ? (j.data as Array<{ attributes?: { reserve_in_usd?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }>) : [];
-          for (const p of pools.slice(0, 100)) {
-            const id = p?.relationships?.base_token?.data?.id;
-            const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';
-            const res = typeof p?.attributes?.reserve_in_usd === 'string' ? p.attributes.reserve_in_usd : '';
-            let reserveOk = false;
-            try { reserveOk = parseProviderDecimal(res).lt(parseProviderDecimal('1000000')); } catch { reserveOk = false; }
-            if (mint && !majors.has(mint) && reserveOk && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
-              item = { mint, label: 'Long-tail sample (selected live)', selection: `First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched ${toRfc3339(Date.now())}) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.` };
-              break;
-            }
+      const base: DemoItem[] = [{ mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', label: 'JUP (liquid reference)', selection: 'Well-known liquid Solana token; used as the liquid reference. Outcome not predetermined.' }];
+      const now = Date.now();
+      let cached: { at: number; item: DemoItem | null } | null = null;
+      try { cached = JSON.parse(this.db.getMeta('demo_longtail') ?? 'null') as { at: number; item: DemoItem | null } | null; } catch { cached = null; }
+      const list = (item: DemoItem | null | undefined) => (item ? [...base, item] : base);
+      if (cached && now - cached.at < DEMO_CACHE_MS) return list(cached.item);
+      if (this.demoRefresh || now < (Number(this.db.getMeta(DEMO_REFRESH_META) ?? '0') || 0)) return list(cached?.item);
+      this.db.setMeta(DEMO_REFRESH_META, String(now + DEMO_REFRESH_MARK_MS));
+      const refresh = this.refreshDemoSample().finally(() => { this.demoRefresh = null; });
+      this.demoRefresh = refresh;
+      return list(await refresh);
+    });
+  }
+
+  /** One provider call (at most): selects the long-tail sample, caches the result (also a miss) and clears the single-flight mark. */
+  private async refreshDemoSample(): Promise<DemoItem | null> {
+    let item: DemoItem | null = null;
+    // Same hardened path as evidence collection (requestJson): fixed host + route template, budget reserved and reported,
+    // circuit accounting, redirect: 'manual' (Workers reject 'error'), timeout over headers and body, streamed byte cap.
+    const key = this.env.COINGECKO_API_KEY;
+    if (this.cfg!.hasCoingeckoKey && typeof key === 'string' && !/[\r\n]/.test(key)) {
+      const r = await requestJson({
+        fetch: (u, init) => fetch(u, init), clock: systemClock, budget: this.budget!, priority: 'interactive', allowedHosts: new Set([COINGECKO_PRO_HOST]),
+        timeoutMs: 8000, maxRetries: 0, sleep: defaultSleep, random: defaultRandom, deadlineAtMs: null,
+      }, {
+        provider: 'COINGECKO_REST', route: 'GET /onchain/networks/solana/trending_pools', url: `${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`,
+        method: 'GET', headers: { [CG_API_KEY_HEADER]: key, accept: 'application/json' }, maxBodyBytes: 400_000,
+      }, []);
+      if (r.ok) {
+        const j = r.data as { data?: unknown };
+        const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);
+        const pools = Array.isArray(j?.data) ? (j.data as Array<{ attributes?: { reserve_in_usd?: unknown }; relationships?: { base_token?: { data?: { id?: unknown } } } }>) : [];
+        for (const p of pools.slice(0, 100)) {
+          const id = p?.relationships?.base_token?.data?.id;
+          const mint = typeof id === 'string' && id.startsWith('solana_') ? id.slice(7) : '';
+          const res = typeof p?.attributes?.reserve_in_usd === 'string' ? p.attributes.reserve_in_usd : '';
+          let reserveOk = false;
+          try { reserveOk = parseProviderDecimal(res).lt(parseProviderDecimal('1000000')); } catch { reserveOk = false; }
+          if (mint && !majors.has(mint) && reserveOk && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+            item = { mint, label: 'Long-tail sample (selected live)', selection: `First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched ${toRfc3339(Date.now())}) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.` };
+            break;
           }
         }
       }
-      this.db.setMeta('demo_longtail', JSON.stringify({ at: Date.now(), item }));
-      return item ? [...base, item] : base;
-    });
+    }
+    this.db.setMeta('demo_longtail', JSON.stringify({ at: Date.now(), item }));
+    this.db.setMeta(DEMO_REFRESH_META, '0');
+    return item;
   }
 
   async streamStatus(environment: Environment): Promise<RpcResult<(StreamDiagnostics & { reason: StreamReason | null }) | null>> {
