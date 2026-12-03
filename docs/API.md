@@ -28,8 +28,10 @@ every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocatio
 ## Health
 `GET /api/v1/health` -> `{ service, status: 'ok'|'degraded', buildSha, environment: 'live', time, liveEnabled, killSwitch, accessEndsAt,
   policy: { id, version, hash }, ai: { state, provider, model, lastSuccessAt }, providers: { coingeckoRest, coingeckoWs, solanaRpc } each { state: 'UNKNOWN'|'OK'|'DEGRADED'|'DOWN'|'DISABLED', lastSuccessAt },
-  budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap, wsDailyMessages, wsDailyMessagesCap }, watches: { active, max } }`
-Coarse timestamps only; no keys, internal paths or raw provider errors.
+  budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap, wsDailyMessages, wsDailyMessagesCap }, watches: { active, max },
+  retention: { state: 'PENDING'|'OK'|'FAILING', retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt } }`
+Coarse timestamps only; no keys, internal paths or raw provider errors. `retention` (additive) reports the automatic data-retention
+purge of this environment: `FAILING` while its latest attempts failed (they retry with backoff; docs/RUNBOOK.md "Data retention").
 `providers.coingeckoWs` also carries `reason` (additive): why the WebSocket may not run, or `null` while it may (its `state` is then
 `CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it). Values: `KILL_SWITCH`,
 `LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `WS_DISABLED` (operator switch
@@ -168,8 +170,9 @@ Global budget counters, circuit breakers, provider health, signing keys (public 
 configuration hold no personal or provider data and are kept.
 
 ## MCP (Streamable HTTP)
-`POST /mcp` JSON-RPC 2.0. Supports `initialize` (protocol versions 2025-03-26, 2025-06-18, 2025-11-25; negotiated), `notifications/initialized`,
-`ping`, `tools/list`, `tools/call`. `GET /mcp` -> 405. Tools (same auth as REST via the Authorization header):
+`POST /mcp` JSON-RPC 2.0. Legacy era: `initialize` (protocol versions 2025-03-26, 2025-06-18, 2025-11-25; negotiated),
+`notifications/initialized`, `ping`, `tools/list`, `tools/call`. Modern era (2026-07-28): no handshake; each request carries the
+`params._meta` envelope, and `server/discover` describes the server. Era rules, headers and error codes: docs/MCP.md. `GET /mcp` -> 405. Tools (same auth as REST via the Authorization header):
 `sentinel_assess`, `sentinel_get_assessment`, `sentinel_watch_start`, `sentinel_watch_status`, `sentinel_watch_stop`, `sentinel_receipt_verify`.
 No signing or trading tool exists. Results include `structuredContent` plus a text summary and provider provenance.
 A stdio MCP server built on the official `@modelcontextprotocol/server` SDK (`packages/mcp-stdio`) bridges to this REST API for local agents.

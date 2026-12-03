@@ -200,6 +200,40 @@ describe('per-network watch and budget totals (follow-up to SECURITY-2 / SECURIT
   });
 });
 
+describe('per-pass evidence reuse never carries one owner\'s budget refusal to another (worker-verifier follow-up)', () => {
+  it('two networks watch one mint in one pass; the spent network re-checks with BUDGET_DENIED, the other collects its own evidence', async () => {
+    const { stub, api } = fresh('cache-net');
+    try {
+      const spent = await principal(api, '2001:db8:4840:1::1');
+      const other = await principal(api, '2001:db8:4841:1::1');
+      const ws = (await ok(api.startWatch('live', spent, { intent: intent(), durationSec: 600 }))).watch.watchId;
+      const wo = (await ok(api.startWatch('live', other, { intent: intent(), durationSec: 600 }))).watch.watchId;
+      await runDurableObjectAlarm(stub); // flush the starts' kick; the next pass is >= 30 s away
+      await sql(stub, 'INSERT OR REPLACE INTO counters (key, window_start, count) VALUES (?, ?, ?)', `share:COINGECKO_REST:day:net:${spent.network!}`, windowStart(Date.now(), DAY), 1750);
+      // The spent network's watch is due first, so its bundle (with BUDGET_DENIED calls) is collected first in this pass.
+      await sql(stub, 'UPDATE watches SET next_check_at = 1 WHERE id = ?', ws);
+      await sql(stub, 'UPDATE watches SET next_check_at = 2 WHERE id = ?', wo);
+      const latest = async (w: string) => JSON.parse((await sql<{ body: string }>(stub, 'SELECT body FROM assessments WHERE watch_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', w))[0]!.body) as Assessment;
+      const checks = async (w: string) => (await sql<{ checks: number }>(stub, 'SELECT checks FROM watches WHERE id = ?', w))[0]!.checks;
+      const [cs, co] = [await checks(ws), await checks(wo)];
+      await runInDurableObject(stub, async (inst) => { await (inst as unknown as Inst).alarm(); });
+      expect(await checks(ws), 'the spent network watch was re-checked in this pass').toBe(cs + 1);
+      expect(await checks(wo), 'the other network watch was re-checked in this pass').toBe(co + 1);
+      const s = await latest(ws);
+      const sc = s.providerCalls.filter((c) => c.provider === 'COINGECKO_REST');
+      expect(sc.length).toBeGreaterThan(0);
+      expect(sc.every((c) => c.outcome === 'BUDGET_DENIED')).toBe(true);
+      expect(s.decision).not.toBe('ALLOW');
+      const o = await latest(wo);
+      expect(o.providerCalls.some((c) => c.provider === 'COINGECKO_REST' && c.outcome === 'OK'), 'the other network collected its own CoinGecko evidence').toBe(true);
+      expect(o.providerCalls.some((c) => c.outcome === 'BUDGET_DENIED')).toBe(false);
+      expect(o.decision).toBe('ALLOW');
+    } finally {
+      await quiesce(stub);
+    }
+  });
+});
+
 describe('a start refused for capacity spends no quota (follow-up)', () => {
   it('live: per-session and per-network refusals leave the hourly assessment quota untouched; a spent quota creates nothing', async () => {
     const { stub, api } = fresh('quota');
@@ -287,6 +321,8 @@ describe('a failing retention purge never stalls the scheduler (follow-up)', () 
       expect(await sql(stub, "SELECT request_id FROM idempotency WHERE principal = 'ses_purge_fail'"), 'the failed purge rolled back').toHaveLength(1);
       const second = await pass();
       expect(second.failures).toBe('2');
+      const failing = (await ok(api.health('live'))) as { retention: Record<string, unknown> };
+      expect(failing.retention, 'a persistent purge failure is reported in health').toMatchObject({ state: 'FAILING', consecutiveFailures: 2, retentionDays: 7 });
       expect(second.next - second.t0).toBeGreaterThanOrEqual(2 * PURGE_RETRY_MS - 1_000);
       expect((await checks())[0]![0]).toBe((before[0]![0] as number) + 2);
       // storage recovers: the next due purge succeeds and the backoff resets
@@ -295,6 +331,10 @@ describe('a failing retention purge never stalls the scheduler (follow-up)', () 
       expect(third.failures).toBe('0');
       expect(third.next - third.t0).toBeGreaterThanOrEqual(PURGE_INTERVAL_MS - 1_000);
       expect(await sql(stub, "SELECT request_id FROM idempotency WHERE principal = 'ses_purge_fail'")).toHaveLength(0);
+      const recovered = (await ok(api.health('live'))) as { retention: { state: string; consecutiveFailures: number; lastPurgeAt: string | null; nextPurgeAt: string | null } };
+      expect(recovered.retention).toMatchObject({ state: 'OK', consecutiveFailures: 0 });
+      expect(Date.parse(recovered.retention.lastPurgeAt!)).toBeGreaterThanOrEqual(Math.floor(third.t0 / 10_000) * 10_000);
+      expect(Date.parse(recovered.retention.nextPurgeAt!)).toBeGreaterThan(third.t0);
     } finally {
       try { await sql(stub, 'DROP TRIGGER IF EXISTS followups_purge_fails'); } catch { /* already gone */ }
       await quiesce(stub);

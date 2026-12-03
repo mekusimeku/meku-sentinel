@@ -140,7 +140,12 @@ async function collect(ctx: EngineContext, intent: NormalizedIntent, opts: Asses
       evidenceAt = cached.at;
     } else {
       bundle = await collectMandatoryEvidence(evidenceDeps(ctx, opts.priority), intent.mint, DEMO_CONSERVATIVE_V1);
-      opts.bundleCache?.set(intent.mint, { at: start, bundle: structuredClone(bundle) });
+      // A bundle with a budget refusal is never reused by another watch of the same mint in this pass: budget shares are per
+      // client and per network, so one owner's spent share must not degrade another owner's re-check. DISABLED and
+      // CIRCUIT_OPEN are provider-wide states that apply to every watch alike, so such a bundle may still be reused.
+      if (!bundle.calls.some((c) => c.outcome === 'BUDGET_DENIED')) {
+        opts.bundleCache?.set(intent.mint, { at: start, bundle: structuredClone(bundle) });
+      }
     }
     await applyStreamObservation(bundle, ctx.streamObservation(intent.mint), ctx.clock.now());
   }

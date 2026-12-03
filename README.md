@@ -147,7 +147,8 @@ Tools: `sentinel_assess`, `sentinel_get_assessment`, `sentinel_receipt_verify`, 
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test:all     # unit + 1,000-case verification matrix (9 families) + integration + workerd + web unit; synthetic providers, no network;
-                  # ends with `node scripts/matrix-total.mjs`, which must print 1000/1000
+                  # ends with `node scripts/matrix-total.mjs`, which must print 1000/1000 (commit first: a run
+                  # started with uncommitted changes counts only with --allow-dirty, for local iteration)
 pnpm test:ui      # strict web build + Playwright (Chromium)
 pnpm build        # dist/worker.js + deploy manifest (git SHA, bundle and chunk hashes)
 pnpm scan:secrets # tree, history, dist

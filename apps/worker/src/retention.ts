@@ -20,6 +20,8 @@ export const PURGE_INTERVAL_MS = HOUR;
 export const NEXT_PURGE_META = 'next_purge_at';
 /** Consecutive failed purges (meta); a failure retries with exponential backoff and never blocks the scheduler pass. */
 export const PURGE_FAILURES_META = 'purge_failures';
+/** Time (ms) of the last successful purge (meta); reported coarsely in /api/v1/health under `retention`. */
+export const LAST_PURGE_META = 'last_purge_at';
 
 export interface PurgeCounts { assessments: number; receipts: number; idempotency: number; watches: number; events: number; subjects: number; sessions: number; counters: number; streamObs: number }
 

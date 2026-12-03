@@ -16,7 +16,7 @@ import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_
 import { HOUR, MINUTE, consumeInTx, tryConsume, DAY } from './counters';
 import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
 import { errorResponse } from './http';
-import { hasRetainedData, purgeExpired, NEXT_PURGE_META, PURGE_FAILURES_META, PURGE_INTERVAL_MS } from './retention';
+import { hasRetainedData, purgeExpired, LAST_PURGE_META, NEXT_PURGE_META, PURGE_FAILURES_META, PURGE_INTERVAL_MS, RETENTION_DAYS } from './retention';
 import type { Principal } from './service';
 
 export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: ApiErrorCode; message: string; retryAfterSec: number | null } };
@@ -506,12 +506,18 @@ export class SentinelCore extends DurableObject<Env> {
       };
       const ai = { state: pstate('WORKERS_AI'), provider: 'cloudflare-workers-ai', model: cfg.aiModel, lastSuccessAt: coarse(ph('WORKERS_AI')?.last_success_at) };
       const degraded = this.killSwitch() || !cfg.liveEnabled || providers.coingeckoRest.state !== 'OK' || providers.solanaRpc.state !== 'OK';
+      // Retention purge state of this environment: FAILING while the last attempts failed (they retry with backoff and never
+      // stall the scheduler), so a persistent failure is visible here instead of being retried silently.
+      const purgeFailures = Number(this.db.getMeta(PURGE_FAILURES_META) ?? '0') || 0;
+      const lastPurge = Number(this.db.getMeta(LAST_PURGE_META) ?? '0') || null;
+      const nextPurge = Number(this.db.getMeta(NEXT_PURGE_META) ?? '0') || null;
+      const retention = { state: purgeFailures > 0 ? 'FAILING' : lastPurge ? 'OK' : 'PENDING', retentionDays: RETENTION_DAYS, consecutiveFailures: purgeFailures, lastPurgeAt: coarse(lastPurge), nextPurgeAt: coarse(nextPurge) };
       return {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
         policy: { id: 'demo-conservative-v1', version: 1, hash: await currentPolicyHash() }, ai, providers,
         budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: cfg.restRpmCap, restDailyUsed: u.restDailyUsed, restDailyCap: cfg.restDailyCap, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
-        watches: { active: this.activeCount(), max: cfg.maxWatches },
+        watches: { active: this.activeCount(), max: cfg.maxWatches }, retention,
       };
     });
   }
@@ -709,6 +715,7 @@ export class SentinelCore extends DurableObject<Env> {
       purgeExpired(this.db, now);
       this.db.setMeta(NEXT_PURGE_META, String(now + PURGE_INTERVAL_MS));
       this.db.setMeta(PURGE_FAILURES_META, '0');
+      this.db.setMeta(LAST_PURGE_META, String(now));
     } catch {
       try {
         const failures = Math.min(20, (Number(this.db.getMeta(PURGE_FAILURES_META) ?? '0') || 0) + 1);

@@ -13,8 +13,9 @@ Verification matrix: each of the 9 families of `tests/verification_matrix.json` 
 case). `node scripts/matrix-total.mjs` checks those files against the matrix and exits 1 when any case is missing, duplicated or
 failed (`--json` for a machine-readable summary). Every report is stamped with its run (`run`: a random run id and the git HEAD,
 written by the vitest globalSetup `tests/matrix/global-setup.ts` to `test-results/run-stamp.json`); the total also exits 1 unless all 9
-reports carry the same run id and that run's HEAD is the current HEAD (without git: the run started within 24 h); a report that fails
-this is listed as STALE and none of its cases count towards the total. A run that includes
+reports carry the same run id and that run's HEAD is the current HEAD (without git: the run started within 24 h), and that run
+started on a clean tree (no uncommitted changes to tracked files; `--allow-dirty` accepts a dirty run for local iteration only, never
+for a release total); a report that fails this is listed as STALE and none of its cases count towards the total. A run that includes
 both matrix projects (`pnpm test:matrix`, `pnpm test:all`, `npx vitest run`) first deletes the old reports. So at a release SHA, run
 `pnpm test:matrix` (or `pnpm test:all`), never `matrix-total.mjs` alone on reports from another run.
 
@@ -74,6 +75,12 @@ screen self-check; record results in docs/EVIDENCE_LEDGER.md.
   the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
 - Client addresses are never stored by SENTINEL: only keyed hashes of the /64 or /32 bucket and of the /48 or /24 network (HMAC under a
   random pepper in Durable Object storage, replaced every UTC day). Cloudflare Workers Logs, when enabled, may record request headers.
+- Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, and a
+  watch keeps its owner's hashes until it ends (≤ 60 min). For up to an hour after midnight one client or network can therefore
+  appear under two hashes: up to twice its watch limit (still within the global 10 live / 40 Lab watches) and up to twice its daily
+  budget share on the new day (still within the global daily caps and their reserved last 20 %). Hourly session counters are not
+  affected (their window starts at the hour as well). This is accepted for unlinkability: it fails closed like every other quota
+  edge. If it is abused, lower the caps or add a Cloudflare rate-limiting rule as above.
 - WebSocket: `GET /api/v1/health` `providers.coingeckoWs` gives `reason` whenever the stream is `DISABLED`; `DAILY_MESSAGE_BUDGET_SPENT`
   means the day's 20,000 WebSocket messages are used (`budget.wsDailyMessages` = `wsDailyMessagesCap`). Nothing to do: re-checks
   continue over REST and the stream reopens after 00:00 UTC.
@@ -86,6 +93,13 @@ and share counters when their window ends. An alarm stays scheduled while any su
 there is no manual purge route. The purge runs after the watch work of each scheduler pass; if it fails (e.g. a storage error on a
 large backlog) it is retried after 5 min, doubling up to hourly (meta `purge_failures` counts consecutive failures), and watch expiry,
 re-checks and the stream continue meanwhile.
+
+Check: `GET /api/v1/health` reports `retention: { state, retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt }` for the live
+environment (`PENDING` until the first purge, `OK` after a successful one, `FAILING` while the latest attempts failed). Look at it
+during the post-deploy checks. A `FAILING` state that persists over several hours (for example `consecutiveFailures` ≥ 4 with
+`lastPurgeAt` older than a day) means the 7-day retention commitment is not being met: open the Durable Object's logs in the
+Cloudflare dashboard (Workers → meku-sentinel → Logs) for the storage error, and if it is a storage limit, redeploy after reducing
+`SENTINEL_MAX_WATCHES` or contact Cloudflare support. Do not delete Durable Object storage by hand (it holds the signing keys).
 
 ## Kill switch / disable
 - Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.

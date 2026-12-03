@@ -124,3 +124,13 @@ Further release-review additions:
   - PLAN and EXPLAIN each make one bounded repair attempt for an empty or malformed output;
   - `workersAiProvider` takes optional hedge options;
   - an EXPLAIN citation-count violation is rejected as `SCHEMA`.
+- Worker follow-ups (additive, round 2):
+  - `Principal.network` (keyed /48 or /24 network hash) is internal to the Worker, next to `Principal.bucket`; a principal without
+    one is its own network. `POST /api/v1/sessions` `limits` also gains `maxActiveWatchesPerNetwork`, `aiDailyUnitsPerNetwork` and
+    `coingeckoDailyCallsPerNetwork`.
+  - `GET /api/v1/health`: `providers.coingeckoWs.reason` (why the stream may not run, or `null`), `budget.wsDailyMessagesCap`, and
+    `retention: { state, retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt }`.
+  - `GET /api/v1/stream/status` gains `reason` (same values as health `providers.coingeckoWs.reason`).
+  - `ProviderCallRecord.outcome` `'CIRCUIT_OPEN'` on an agent tool call is treated like a budget refusal (the call never ran; no
+    further PLAN rounds).
+  - Within one scheduler pass, an evidence bundle with a `BUDGET_DENIED` call is never reused for another watch of the same mint.

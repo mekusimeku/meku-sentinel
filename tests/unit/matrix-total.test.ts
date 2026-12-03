@@ -1,6 +1,7 @@
 /**
  * scripts/matrix-total.mjs run binding (verifier follow-up): the total is accepted only when all 9 family reports carry the
- * same run id and were written at the current git HEAD (without git: by a run that started within 24 h). Each test runs a
+ * same run id and were written at the current git HEAD by a run started on a clean tree (without git: by a run that started
+ * within 24 h). Each test runs a
  * COPY of the script in a temporary tree (its own tests/verification_matrix.json and test-results/), never the real reports.
  */
 import { afterEach, describe, expect, it } from 'vitest';
@@ -34,8 +35,8 @@ function write(d: string, runFor: (family: string) => Run): void {
     writeFileSync(join(d, 'test-results', `matrix-${family}.json`), JSON.stringify({ family, environment: 'synthetic test report', ...(run ? { run } : {}), cases }));
   }
 }
-function total(d: string): { code: number; json: { passed: number; complete: boolean; problems: string[] } } {
-  const r = spawnSync(process.execPath, [join(d, 'scripts', 'matrix-total.mjs'), '--json'], { cwd: d, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
+function total(d: string, ...extra: string[]): { code: number; json: { passed: number; complete: boolean; problems: string[] } } {
+  const r = spawnSync(process.execPath, [join(d, 'scripts', 'matrix-total.mjs'), '--json', ...extra], { cwd: d, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
   return { code: r.status ?? -1, json: JSON.parse(r.stdout) };
 }
 const RUN_A = '0b0c8a62-4f3e-4c1e-9d55-6b8f1f0a0001';
@@ -84,5 +85,19 @@ describe('scripts/matrix-total.mjs binds the total to one run', () => {
     const moved = total(d);
     expect(moved).toMatchObject({ code: 1, json: { passed: 0, complete: false } });
     expect(moved.json.problems.join('\n')).toMatch(/but HEAD is/);
+  });
+
+  it.runIf(hasGit())('a run started with uncommitted changes is STALE unless --allow-dirty is given', () => {
+    const d = tree();
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=matrix-test', '-c', 'user.email=matrix-test@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    git('init', '-q');
+    git('add', 'scripts', 'tests');
+    git('commit', '-q', '-m', 'one');
+    const head = git('rev-parse', 'HEAD');
+    write(d, () => ({ id: RUN_A, head, dirty: true, startedAt: now() }));
+    const dirty = total(d);
+    expect(dirty).toMatchObject({ code: 1, json: { passed: 0, complete: false } });
+    expect(dirty.json.problems.join('\n')).toMatch(/started with uncommitted changes/);
+    expect(total(d, '--allow-dirty')).toMatchObject({ code: 0, json: { passed: 1000, complete: true } });
   });
 });
