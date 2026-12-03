@@ -104,4 +104,33 @@ describe('Solana RPC ordered failover (fixture)', () => {
     await collectMandatoryEvidence(deps(f, ['https://a.example']), MINT, TEST_POLICY);
     expect(seen.filter((x) => x === 'a.example getTokenLargestAccounts')).toHaveLength(3); // 1 attempt + 2 retries
   });
+
+  it('a fail-fast 429 on the only proven endpoint gets one ordinary attempt once every later endpoint is out (hosted 2026-12-03)', async () => {
+    const { f: inner, seen } = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'forbidden', 'c.example': 'ratelimited' });
+    let first = true;
+    const f = async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: Array<{ encoding?: string }> };
+      if (new URL(url).hostname === 'a.example' && body.method === 'getAccountInfo' && body.params?.[1]?.encoding === 'base64' && first) {
+        first = false;
+        seen.push('a.example getAccountInfo');
+        return new Response('too many requests', { status: 429 });
+      }
+      return inner(url, init);
+    };
+    const b = await collectMandatoryEvidence(deps(f, ['https://a.example', 'https://b.example', 'https://c.example']), MINT, TEST_POLICY);
+    expect(b.evidence.mintAccount.status).toBe('OK');
+    expect(seen.filter((x) => x === 'a.example getAccountInfo')).toHaveLength(2); // fail-fast 429, then the one ordinary attempt
+    expect(seen.some((x) => x.startsWith('b.example') && !x.endsWith('getGenesisHash'))).toBe(false); // unproven: never read
+    expect(b.calls.filter((c) => c.route === 'RPC getAccountInfo [a.example]').map((c) => c.httpStatus)).toEqual([429, 200]);
+  });
+  it('the final attempt is not made when the failure was not a 429, nor when a later endpoint served the read', async () => {
+    const refused = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'forbidden' }, { 'a.example': ['getAccountInfo'] });
+    const r1 = await collectMandatoryEvidence(deps(refused.f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(r1.evidence.mintAccount.status).toBe('ERROR');
+    expect(refused.seen.filter((x) => x === 'a.example getAccountInfo').length).toBeLessThanOrEqual(2); // base64 + jsonParsed, no extra
+    const served = fakeRpc({ 'a.example': 'mainnet', 'b.example': 'mainnet' }, {}, { 'a.example': ['getAccountInfo'] });
+    const r2 = await collectMandatoryEvidence(deps(served.f, ['https://a.example', 'https://b.example']), MINT, TEST_POLICY);
+    expect(r2.evidence.mintAccount.status).toBe('OK');
+    expect(r2.calls.filter((c) => c.route === 'RPC getAccountInfo [a.example]')).toHaveLength(1);
+  });
 });

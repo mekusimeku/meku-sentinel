@@ -56,6 +56,9 @@ Worker passes 10 s for interactive and 20 s for background collections; without 
   more than 4 s); retried: timeouts, network errors, 408/429/500/502/503/504. Never retried: other 4xx,
   `INVALID`, `TOO_LARGE`, JSON-RPC errors. Worst case per request: 3 x timeout + 2 x 4 s, unless the overall
   collection deadline (above) cuts it short.
+- RPC failover: while a later endpoint can still be tried, a 429 fails fast (no retry, 3.5 s attempt). If every later endpoint
+  then fails or cannot prove mainnet, the first proven endpoint that only rate-limited gets one ordinary attempt with the normal
+  429 retries (hosted, 2026-12-03: the only proven public endpoint 429'd the base64 mint read after serving the jsonParsed one).
 - Redirects are never followed: `redirect: 'manual'` and any non-2xx is an error (Workers reject
   `redirect: 'error'`).
 
