@@ -33,13 +33,15 @@ every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocatio
   policy: { id, version, hash }, ai: { state, provider, model, lastSuccessAt }, providers: { coingeckoRest, coingeckoWs, solanaRpc } each { state: 'UNKNOWN'|'OK'|'DEGRADED'|'DOWN'|'DISABLED', lastSuccessAt },
   budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap, wsDailyMessages, wsDailyMessagesCap }, watches: { active, max },
   retention: { state: 'PENDING'|'OK'|'FAILING', retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt },
-  storage: { state: 'OK'|'HIGH'|'FULL', usedPercent } }`
+  storage: { state: 'OK'|'HIGH'|'FULL', usedPercent, lab: { state: 'OK'|'HIGH'|'FULL'|'UNKNOWN', usedPercent } } }`
 Coarse timestamps only; no keys, internal paths or raw provider errors. `retention` (additive) reports the automatic data-retention
 purge of this environment: `FAILING` while its latest attempts failed (they retry with backoff; docs/RUNBOOK.md "Data retention").
-`storage` (additive) reports this environment's storage guard: `FULL` while its Durable Object storage is at or above the guard
-(4 GB live by default), so new assessments, watch starts and Challenge Lab starts and injections get 503 `BUDGET_EXHAUSTED` until the
-retention purge frees space; `HIGH` from 80 %; `usedPercent` is the share of the guard in 10 % steps (no byte counts, so it says
-nothing about any one session's activity). `status` is `degraded` while it is `FULL`.
+`storage` (additive) reports the live storage guard: `FULL` while the live Durable Object's storage is at or above its guard (4 GB by
+default), so new assessments and watch starts get 503 `BUDGET_EXHAUSTED` until the retention purge frees space; `HIGH` from 80 %;
+`usedPercent` is the share of the guard in 10 % steps (no byte counts, so it says nothing about any one session's activity). `status`
+is `degraded` while it is `FULL`. `storage.lab` (additive) reports the Challenge Lab's own guard the same way (a separate Durable
+Object, 1 GB by default): `FULL` there means Challenge Lab starts and injections get 503 `BUDGET_EXHAUSTED`; it does not change
+`status`, and it reads `UNKNOWN` with `usedPercent: null` if the Lab object did not answer.
 `providers.coingeckoWs` also carries `reason` (additive): why the WebSocket may not run, or `null` while it may (its `state` is then
 `CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it). Values: `KILL_SWITCH`,
 `LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `WS_DISABLED` (operator switch
@@ -71,6 +73,8 @@ gets the same assessment with 200, so one requestId never yields two assessments
 Limits per hour (fixed windows, all-or-nothing, a watch start counts as one): 30 per session, 60 per client (all of its sessions) and
 120 per network (all clients of one IPv6 /48 or IPv4 /24); above any of them -> 429 `QUOTA_EXCEEDED` with `Retry-After: 600`. A
 refused request consumes nothing; an idempotent replay of an earlier `requestId` is not a new assessment and is always answered.
+The network's 120 also count the early re-checks that CoinGecko WebSocket price moves pull forward for its watches (see Watches), at
+most 60 of them an hour, so its interactive assessments always keep at least 60.
 Storage guard: while this environment's Durable Object storage is at its guard (`storage.state: FULL` in health) -> 503
 `BUDGET_EXHAUSTED` with `Retry-After: 3600` (release review SECURITY-MISSED; docs/RUNBOOK.md "Abuse limits").
 `GET /api/v1/assessments/:assessmentId` (auth, owner only; others get 404) -> `{ assessment }`.
@@ -91,12 +95,14 @@ review CORRECTNESS-1). Receipts revoked by it stay revoked when it is turned off
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
 Limits (429 `QUOTA_EXCEEDED`): per session 2 active, per client 3 active (all of its sessions), per network 3 active (all clients of
-one /48 or /24; 4 before the final-review follow-up, which bounds one network's stored re-checks at the WebSocket cadence), global
+one /48 or /24; 4 before the final-review follow-up, which bounds one network's stored re-checks), global
 10 active. A start uses one unit of the hourly assessment limits (session, client and network; see
 Assessments), and only when it is accepted: capacity is checked first, in the same transaction, so a start refused for capacity
 spends nothing. At the storage guard a start gets 503 `BUDGET_EXHAUSTED`; watches already running keep their re-checks. Rechecks: every 30 s
 (dedup per mint), a CoinGecko WebSocket price move of at least 0.25 % triggers an earlier recheck (never sooner than 15 s after the
-watch's previous one), and expiry is enforced logically at read time.
+watch's previous one, `RECHECK_TRIGGERED`), and expiry is enforced logically at read time. Each such early recheck stores one more
+assessment, so it uses one unit of the hourly assessment limit of the watch owner's network, and only while fewer than 60 of that
+network's 120 are used this hour; otherwise the price move pulls nothing (no event) and the watch keeps its 30 s schedule.
 Budget shares: provider and AI calls made for a client (its assessments, watch starts and its watches' rechecks) may use at most 20 % of
 the daily Workers AI cap and of the daily CoinGecko REST cap, and at most half of the CoinGecko REST per-minute cap; all clients of one
 network together may use at most 35 % of each of those daily caps and 75 % of the REST per-minute cap. The last 20 % of each daily cap
@@ -168,8 +174,9 @@ announced on another Lab watch of the same session (release review DELTA-1).
 Capacity: the Challenge Lab has its own watch capacity (separate Durable Object), which live watches can never consume: 40 active in
 total, 8 per network, 4 per client, 2 per session, 900 s each; starts per hour: 60 per session, 120 per client, 240 per network
 (all-or-nothing; a start refused for capacity does not count). Replay spends no provider or AI budget. The Lab has its own storage
-guard (1 GB by default): at it, Lab starts and injections get 503 `BUDGET_EXHAUSTED`. A Lab watch's background re-check that does
-not change its decision stores only a compact record of its assessment (Lab assessment bodies are not served by any route).
+guard (1 GB by default; health `storage.lab`): at it, Lab starts and injections get 503 `BUDGET_EXHAUSTED`. A Lab watch's background
+re-check that does not change its decision stores only a compact record of its assessment (Lab assessment bodies are not served by any
+route).
 `POST /api/v1/replay/watches/:id/inject` (auth, owner) body `{ change: 'LOWER_RESERVE' | 'REMOVE_PRICE' | 'STALE_PRICE' | 'DIVERGE_PRICE' | 'RESTORE' }`
 -> 200 `{ watch, assessment, previousReceiptStatus }` (old receipt is superseded/revoked; new revision issued).
 Each injection signs and stores one assessment, so injections are limited per hour, all-or-nothing (a refused injection counts
@@ -202,7 +209,8 @@ hourly, so deletion happens within 1 h of the limit):
   only) 1 day;
 - CoinGecko WebSocket last-price rows (diagnostics only): 1 day;
 - guest sessions and their keyed client and network hashes: 24 h after the session expired;
-- a watch's owner record (its copy of those keyed hashes, used only for the active-watch limits and the owner's budget shares):
+- a watch's owner record (its copy of those keyed hashes, used only for the active-watch limits, the owner's budget shares and the
+  network's hourly count of WebSocket-pulled re-checks):
   when the watch stops or expires, in the same transaction;
 - rate-limit and per-client / per-network share counters: when their window has ended.
 A purge that fails (e.g. a storage error) is retried with backoff (5 min, doubling, at most hourly); it never delays watch expiry or

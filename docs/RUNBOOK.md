@@ -93,14 +93,17 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
   environment's Durable Object storage is at its guard: `SENTINEL_STORAGE_GUARD_MB` (live, default 4096) and
   `SENTINEL_REPLAY_STORAGE_GUARD_MB` (Challenge Lab, default 1024), each 64..8192 MB, far below Cloudflare's 10 GB per-object limit.
   Sessions, reads, receipt status, keysets, the kill switch, stops and the re-checks of running watches keep working, so the
-  storage never grows past the guard by more than those re-checks (live: 10 watches for at most 1 h, about 30 MB at the 30 s
-  schedule, about 60 MB when the CoinGecko WebSocket pulls every re-check to 15 s). One network alone stays below each guard even
-  at the WebSocket cadence (live at most about 3.98 GB of 4.29 GB with 3 watches per network; Lab about 0.55 GB of 1.07 GB;
-  docs/THREAT_MODEL.md). Check `GET /api/v1/health` `storage` (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps). If
-  it reads `HIGH` or `FULL` under normal use, the purge is probably failing (see "Data retention"); otherwise wait for the hourly
-  purge to free space, or lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest steady writer). Do not raise a guard above
-  8 GB. Both guards together are 5 GB by default: if the account's Cloudflare plan limits the total Durable Object storage of the
-  account, keep the sum of the two guards plus about 100 MB below that limit (lower them with the two variables above).
+  storage never grows past the guard by more than those re-checks (live: 10 watches for at most 1 h, about 54 MB at the 30 s
+  schedule, up to about 108 MB if CoinGecko WebSocket price moves pull every re-check to 15 s). One network alone stays below each
+  guard: a WebSocket-pulled re-check spends a unit of its network's hourly assessment counter (at most 60 of the 120), so live is
+  at most about 4.00 GB of 4.29 GB with 3 watches per network, with or without the WebSocket; Lab about 0.66 GB of 1.07 GB
+  (docs/THREAT_MODEL.md; item sizes measured with every provider call OK). Check `GET /api/v1/health` `storage` for live and
+  `storage.lab` for the Challenge Lab (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps; `storage.lab` reads `UNKNOWN`
+  if the Lab object did not answer). If either reads `HIGH` or `FULL` under normal use, the purge is probably failing (see "Data
+  retention"); otherwise wait for the hourly purge to free space, or lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest
+  steady writer). Do not raise a guard above 8 GB. Both guards together are 5 GB by default: if the account's Cloudflare plan
+  limits the total Durable Object storage of the account, keep the sum of the two guards plus about 100 MB below that limit (lower
+  them with the two variables above).
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
   per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
   last 20 % of each daily cap is kept for clients that have used almost none that day.
@@ -108,16 +111,18 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
   about three /48s or /24s (each with a few client addresses) to spend a daily AI or CoinGecko cap, four to fill the live watch
   capacity, five to fill the Challenge Lab's watch capacity, ten to use up the hourly session cap. Storage: two networks using their
   caps around the clock can bring the Challenge Lab to its storage guard within about a day and keep it there (three exceed it),
-  and the live guard in about 6.5 days (about 4 days at the WebSocket cadence); new work in that environment then gets 503 for
+  and the live guard in about 4 days (with or without the WebSocket); new work in that environment then gets 503 for
   everyone until the purge frees space. Everything fails closed (429, 503, or REVIEW for the rest of the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
 - Client addresses are never stored by SENTINEL: only keyed hashes of the /64 or /32 bucket and of the /48 or /24 network (HMAC under a
   random pepper in Durable Object storage, replaced every UTC day). Cloudflare Workers Logs, when enabled, may record request headers.
-- Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, and a
-  watch keeps its owner's hashes until it ends (≤ 60 min). For up to an hour after midnight one client or network can therefore
-  appear under two hashes: up to twice its watch limit (still within the global 10 live / 40 Lab watches) and up to twice its daily
-  budget share on the new day (still within the global daily caps and their reserved last 20 %). Hourly session counters are not
-  affected (their window starts at the hour as well). This is accepted for unlinkability: it fails closed like every other quota
-  edge. If it is abused, lower the caps or add a Cloudflare rate-limiting rule as above.
+- Known edge at the daily pepper change (00:00 UTC): a session keeps the hashes it was created with for its 1 h lifetime, a watch
+  keeps its owner's hashes until it ends (≤ 60 min), and a session created just before midnight can start a watch just before it
+  expires. For up to 2 h after midnight one client or network can therefore appear under two hashes: up to twice its watch limit
+  (still within the global 10 live / 40 Lab watches), its hourly assessment, Lab and WebSocket re-check limits (00:00-01:00 for
+  requests of old sessions, until about 02:00 for the pulled re-checks of old watches) and up to twice its daily budget share on the
+  new day (still within the global daily caps and their reserved last 20 %). Hourly session-creation counters are not affected
+  (their window starts at the hour as well, and every new session gets the new hash). This is accepted for unlinkability: it fails
+  closed like every other quota edge. If it is abused, lower the caps or add a Cloudflare rate-limiting rule as above.
 - WebSocket: `GET /api/v1/health` `providers.coingeckoWs` gives `reason` whenever the stream is `DISABLED`; `DAILY_MESSAGE_BUDGET_SPENT`
   means the day's 20,000 WebSocket messages are used (`budget.wsDailyMessages` = `wsDailyMessagesCap`). Nothing to do: re-checks
   continue over REST and the stream reopens after 00:00 UTC.

@@ -205,8 +205,24 @@ Contract and behaviour changes of the worker lane's final-review fixes (all addi
   - Live watches per network: 3 (was 4; `WATCHES_PER_NETWORK.live`, `limits.maxActiveWatchesPerNetwork`). With the CoinGecko
     WebSocket a watch can be re-checked every 15 s (240 stored re-checks an hour); 3 keep one network's worst case over the 7-day
     retention (about 3.98 GB) below the default live storage guard (4,096 MiB). Clients: a fourth live watch from one /48 or /24
-    gets 429 `QUOTA_EXCEEDED` (unchanged code and message).
+    gets 429 `QUOTA_EXCEEDED` (unchanged code and message). (That bound used an under-measured re-check size; corrected in round 3.)
   - Deploy relay: a chunk is written with KV metadata `{ at }`, and a PUT of a chunk already stored skips the write only while that
     copy is younger than `CHUNK_TRUST_MS` (23 h; its TTL is `CHUNK_TTL_S`, 1 day); an older copy, or one without metadata (written
     by the relay at a909f00), is written again, renewing its TTL. Before, an isolate that lived longer than a day answered 204 for a chunk whose KV
     copy had expired.
+- Round 3 (verifier follow-ups, 2026-12-03):
+  - WebSocket-pulled live re-checks: `STREAM_EARLY_RECHECKS_PER_NETWORK_PER_HOUR` (60, `core.ts`). A material CoinGecko price move
+    pulls a watch's re-check forward only by using one unit of its owner network's hourly assessment counter (`rl:assess:net:<network>`,
+    cap 120), and only while that counter is below 60; otherwise nothing changes (no `RECHECK_TRIGGERED` event; the 30 s schedule
+    stays). Clients: fewer `RECHECK_TRIGGERED` events while prices move a lot, and a network whose watches used early re-checks has
+    fewer interactive assessments left that hour (always at least 60 of its 120; then 429 `QUOTA_EXCEEDED`, unchanged code and
+    message). One network then stores at most 480 items an hour (3 x 120 re-checks + 120 counter units): about 4.00 GB over 185 h at
+    45,056 B per item (measured with every provider call OK: 42.3 to 43.3 KB), below the 4,096 MiB live guard. Round 2's 24.8 KB per
+    re-check came from re-checks whose provider calls were refused for budget.
+  - `GET /api/v1/health` gains `storage.lab: { state: 'OK'|'HIGH'|'FULL'|'UNKNOWN', usedPercent: number | null }` (additive): the
+    Challenge Lab's storage guard, read from the replay Durable Object through the new RPC `SentinelCore.storageGuard(environment)`
+    (type `StorageState`). It does not change `status`; `UNKNOWN` when the Lab object does not answer.
+  - `scripts/deploy/bootstrap-worker.js` follows the chunk rule of `src/staging.ts` (metadata `{ at }`; a copy that is absent, has
+    no metadata or is 23 h old is written again).
+  - The daily key change lets one network appear as two for up to 2 h (a session created just before 00:00 can start a 1 h watch at
+    its end), not 1 h; docs/RUNBOOK.md and docs/THREAT_MODEL.md now say so, and the storage bounds count it.

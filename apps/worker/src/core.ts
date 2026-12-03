@@ -483,7 +483,8 @@ export class SentinelCore extends DurableObject<Env> {
   /**
    * Stop/expire a watch: lifecycle change + revoke current receipt + events, atomically. Idempotent. The watch's owner record
    * (the keyed client and network hashes) is deleted in the same transaction: those hashes are read only for ACTIVE watches
-   * (the per-client / per-network capacity checks and the owner's budget shares of its re-checks), so an ended watch keeps
+   * (the per-client / per-network capacity checks, the owner's budget shares of its re-checks and the network counter that its
+   * WebSocket-pulled re-checks use), so an ended watch keeps
    * none (release review DELTA-3 / SECURITY-4 / CLAIMS-8).
    */
   private finishWatch(w: WatchRow, lifecycle: 'STOPPED' | 'EXPIRED', type: 'WATCH_STOPPED' | 'WATCH_EXPIRED'): void {
