@@ -13,7 +13,8 @@
  *  - parameters.revision: carried into the report only (not meaningful for evidence collection).
  * Invariant "no favorable result on missing required evidence": whenever the fault outlives the retry budget
  * (or is not retryable), every affected required PolicyEvidence field is non-OK with no usable value; when a
- * retryable fault recovers within 2 retries the field is OK. In all cases: every attempt is recorded, the
+ * retryable fault recovers within 2 retries the field is OK. A TIMEOUT on getTokenLargestAccounts is not retried (one
+ * long attempt), so it always loses the chain top accounts, which CoinGecko holders then cover (C2). In all cases: every attempt is recorded, the
  * budget is reserved before every attempt, no endpoint sees more than 1 + 2 retries, collection never throws,
  * unaffected fields stay OK and the API key never leaks into the bundle.
  * Decision level (REAL published policy DEMO_CONSERVATIVE_V1, also used for collection): the fixture pools pair the mint
@@ -89,6 +90,12 @@ function applicable(variant: string): { cg: Endpoint[]; rpc: Endpoint[] } {
 }
 
 const RETRYABLE = new Set(['429', '500', '503', 'timeout']);
+/**
+ * Whether this endpoint retries this fault. getTokenLargestAccounts is slow by nature, so a TIMEOUT there is not retried
+ * (one long attempt instead; hosted 2026-12-03: timeout retries opened the shared RPC circuit). Its holder data is then
+ * covered by CoinGecko holders (calibration C2), which the decision-level checks below assert.
+ */
+const retriesAt = (ep: string, variant: string): boolean => RETRYABLE.has(variant) && !(variant === 'timeout' && ep === 'rpc.getTokenLargestAccounts');
 
 /** murmur3 fmix32: spreads the matrix seeds (which step by 8) across all endpoints deterministically. */
 function mix32(seed: number): number {
@@ -162,7 +169,9 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
 
   it.each(cases.map((c) => [c.id, c] as const))('%s', async (_id, c) => {
     const targets = targetsFor(c);
-    const recovered = RETRYABLE.has(c.variant) && c.parameters.attempts <= MAX_RETRIES;
+    // Targets whose fault outlives the retries (or is not retried); the case is recovered when there are none.
+    const failedTargets = targets.filter((t) => !(retriesAt(t, c.variant) && c.parameters.attempts <= MAX_RETRIES));
+    const recovered = failedTargets.length === 0;
     const faults: Fault[] = targets.map((endpoint) => ({
       endpoint,
       variant: c.variant as FaultVariant,
@@ -199,11 +208,11 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     report.retriesSlept = f.sleeps.length;
 
     // retry bound and exact attempt counts per endpoint
-    const tokenFailed = targets.includes('cg.token') && !recovered;
+    const tokenFailed = failedTargets.includes('cg.token');
     for (const [ep, n] of byEndpoint) {
       expect(n, ep).toBeLessThanOrEqual(1 + MAX_RETRIES);
       if (targets.includes(ep as Endpoint)) {
-        expect(n, `attempts at ${ep}`).toBe(RETRYABLE.has(c.variant) ? Math.min(c.parameters.attempts + 1, 1 + MAX_RETRIES) : 1);
+        expect(n, `attempts at ${ep}`).toBe(retriesAt(ep, c.variant) ? Math.min(c.parameters.attempts + 1, 1 + MAX_RETRIES) : 1);
       } else {
         expect(n, `untouched ${ep}`).toBe(1);
       }
@@ -225,7 +234,7 @@ describe('provider_fault matrix (fixture, fake fetch)', () => {
     }
 
     // invariant: no favorable result on missing required evidence
-    const affected = new Set(targets.flatMap((t) => AFFECTS[t] ?? []));
+    const affected = new Set(failedTargets.flatMap((t) => AFFECTS[t] ?? []));
     for (const field of FIELDS) {
       const ev = bundle.evidence[field];
       if (affected.has(field) && !recovered) {
