@@ -249,12 +249,12 @@ the provider-fault matrix test was updated, `tests/unit/rpc-heavy-circuit.test.t
 - CI: the workflow `.github/workflows/ci.yml` is registered on GitHub, but no run has started on push (CI-561271e, CI-bb1329f).
   The same steps pass from a clean clone (TESTS-561271e).
 - Acceptance gates: 32 PASS, 6 PARTIAL, 2 NOT_RUN. Four PARTIAL gates wait on founder steps (making the GitHub repository public,
-  enabling GitHub Actions so CI runs, the video). NOT_RUN: G40 (form submission, a founder step) and G30 (no iPhone hardware test;
+  the video) or on recording the first CI result (G33; Actions enabled 2026-12-03, CI-ACTIONS). NOT_RUN: G40 (form submission, a founder step) and G30 (no iPhone hardware test;
   browser emulation only; an optional founder check). G11 (no live provider-side WebSocket drop observed) and G31 (no written
   confirmation of CoinGecko's retention terms) are documented gaps. The ledger's gate table lists each one.
 - Founder steps still open: confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub
   (the build session cannot push tags: TAG-561271e; docs/FOUNDER_STEPS.md C.5), then make the GitHub repository public (it is
-  private now), enable GitHub Actions, check the
+  private now), check the
   `sentinel.meku.farm` forward (it must redirect to the workers.dev URL; a masked or framed forward cannot work because the app
   sends `frame-ancestors 'none'`), record the video ([docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md)) and submit the form
   ([docs/SUBMISSION.md](docs/SUBMISSION.md)). Optional: an iPhone hardware check (G30), and removing the CoinGecko key from the build

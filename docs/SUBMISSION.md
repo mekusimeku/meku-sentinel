@@ -9,7 +9,7 @@ submitted or posted by the build agent.
 1. Confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub (the build session cannot
    push tags: TAG-561271e; docs/FOUNDER_STEPS.md C.5). Then make https://github.com/mekusimeku/meku-sentinel public. It is private now, with the full history on `main` and `integration`
    (G26, G37).
-2. Enable GitHub Actions for the repository, so the registered `ci` workflow runs on push (CI-561271e, CI-bb1329f, G33).
+2. Done 2026-12-03: GitHub Actions enabled by the founder (CI-ACTIONS); the first `ci` run is on the commit that records it (G33).
 3. Check the `sentinel.meku.farm` forward (DOMAIN-bb1329f, DOMAIN-561271e). It must be a 301/302 redirect to the workers.dev URL; masked or iframe
    forwarding cannot work, because the app sends CSP `frame-ancestors 'none'`.
 4. Record the video (docs/VIDEO_SCRIPT.md).
@@ -97,8 +97,8 @@ in NOTICE.md.
   environment 50, agent-fault 50, watch-race 50, authorization 50, budget 50); Playwright 52/52 (desktop and 320–430 px); build
   clean; secret scan 0 findings over 304 tree files, 2,201 history objects (file versions and directory listings) and the build
   output, and 0 matches in the deployed bundle (SCAN-DEPLOYED-561271e).
-- CI: the `ci` workflow is on GitHub and registered, but no run has started on push (CI-561271e, CI-bb1329f; waiting on the founder
-  enabling GitHub Actions). No CI result is claimed. The same steps pass from a clean clone (TESTS-561271e).
+- CI: the `ci` workflow is on GitHub and registered. No run started on push (CI-561271e, CI-bb1329f) until the founder enabled
+  GitHub Actions on 2026-12-03 (CI-ACTIONS); the first run is on the commit that records this, and no CI result is claimed here. The same steps pass from a clean clone (TESTS-561271e).
 - Hosted, at the release commit (ledger rows DEPLOY-, HC-, OVERLAP-, RPC-32603-, G22-, G36-, LIVE-MARKET-, HEALTH-561271e; the
   rollback drill ROLLBACK-561271e ran in local workerd, not hosted):
   - autonomous watch with rechecks every 30 s (6 assessments: the start and 5 rechecks), an adverse-recheck revocation, then

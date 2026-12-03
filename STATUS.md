@@ -46,8 +46,9 @@ tests/unit/rpc-heavy-circuit.test.ts.
 - Test gates at `561271e` from a fresh clone (TESTS-561271e): typecheck 0 errors; `pnpm test:all` 75 files, 2,398 tests pass
   (4 opt-in live tests skipped); `matrix: 1000/1000` (9/9 families) from one clean run (02de530d); Playwright 52/52; build clean;
   secret scan 0 findings over 304 tree files and 2,201 history objects (file versions and directory listings).
-- CI: .github/workflows/ci.yml is on GitHub and registered (`ci`, active), but no run starts on push (CI-561271e, CI-bb1329f,
-  BLOCKED on the founder enabling GitHub Actions). No CI run exists yet; the same steps pass from a clean clone (TESTS-561271e).
+- CI: .github/workflows/ci.yml is on GitHub and registered (`ci`, active). No run started on push (CI-561271e, CI-bb1329f) until
+  the founder enabled GitHub Actions on 2026-12-03 (CI-ACTIONS); the first run is on the commit that records this. The same steps
+  pass from a clean clone (TESTS-561271e).
 - Six review rounds by AI agents separate from the implementers, each finding checked by an adversarial agent
   (docs/INDEPENDENT_REVIEW.md). Round 6, the final release review at `a909f00`, confirmed 40 findings (0 critical, 0 high,
   15 medium, 25 low) and refuted one; that file gives each group's disposition and the low-severity follow-ups left open.
@@ -87,7 +88,7 @@ tests/unit/rpc-heavy-circuit.test.ts.
 1. Confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub (docs/FOUNDER_STEPS.md C.5;
    not on GitHub yet, TAG-561271e), then make https://github.com/mekusimeku/meku-sentinel public. The founder created the
    repository; it is private now, with the full history on `main` and `integration` (G26/G37).
-2. Enable GitHub Actions for the repository, so the registered `ci` workflow runs on push (CI-561271e, CI-bb1329f, G33).
+2. Done 2026-12-03: GitHub Actions enabled by the founder (CI-ACTIONS); the first `ci` run is on the commit that records it (G33).
 3. Check the `sentinel.meku.farm` forward (DOMAIN-bb1329f, DOMAIN-561271e). It must be a 301/302 redirect to the workers.dev URL; masked or iframe
    forwarding cannot work, because the app sends CSP `frame-ancestors 'none'`. Receipts are issued by the workers.dev origin.
 4. Record the video (docs/VIDEO_SCRIPT.md) and submit the form (docs/SUBMISSION.md). The founder alone submits and posts.

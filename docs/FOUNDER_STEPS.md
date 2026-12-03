@@ -4,7 +4,7 @@ Status 2026-12-03: release `561271e` is deployed (DEPLOY-561271e). Done: B (Coin
 C steps 1-4 (the private repository with the full history on `main` and `integration`). Open:
 1. Confirm the two publication decisions (C, step 5), then create the release tag `v1.0.0` at `561271e` on GitHub (C, step 5; after
    a history rewrite, at the rewritten and redeployed release commit instead), then make the repository public (C, step 6).
-2. Enable GitHub Actions (E).
+2. Done 2026-12-03: GitHub Actions enabled (E).
 3. Check the `sentinel.meku.farm` forward (F).
 4. Record the video (D, docs/VIDEO_SCRIPT.md).
 5. Submit the form (D, docs/SUBMISSION.md). The founder alone submits and posts.
@@ -108,9 +108,9 @@ submitting the form and any social posts are yours. Use the workers.dev URL in t
 After publishing the video, send the agent its link so README.md ("Screenshots and video") and docs/SUBMISSION.md (Links) are
 updated before you submit (deadline: docs/SUBMISSION.md, Listing).
 
-## E. GitHub Actions (so the `ci` workflow runs)
-The workflow `ci` (.github/workflows/ci.yml) is registered and active on GitHub, but no run starts on push (CI-561271e, CI-bb1329f).
-The Actions settings are not reachable from the build machine. Until a run passes, the same steps run from a clean clone (G33).
+## E. GitHub Actions (so the `ci` workflow runs) — DONE 2026-12-03 (the founder enabled Actions; CI-ACTIONS)
+The workflow `ci` (.github/workflows/ci.yml) is registered and active on GitHub. Before Actions was enabled no run started on push
+(CI-561271e, CI-bb1329f); the first run is on the commit that records the change. The steps below are kept for reference.
 1. https://github.com/mekusimeku/meku-sentinel → **Settings** → **Actions** → **General**.
 2. **Actions permissions**: allow actions, at least the three the workflow uses (`actions/checkout`, `pnpm/action-setup`,
    `actions/setup-node`) → **Save**. If the choices are greyed out, the `mekusimeku` organization's Actions policy blocks them:
