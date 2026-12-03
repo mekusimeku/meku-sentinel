@@ -134,3 +134,37 @@ Further release-review additions:
   - `ProviderCallRecord.outcome` `'CIRCUIT_OPEN'` on an agent tool call is treated like a budget refusal (the call never ran; no
     further PLAN rounds).
   - Within one scheduler pass, an evidence bundle with a `BUDGET_DENIED` call is never reused for another watch of the same mint.
+
+## Final-review fixes (worker), 2026-12-03
+Contract and behaviour changes of the worker lane's final-review fixes (all additive for clients unless noted):
+- Challenge Lab subjects (DELTA-1): every Lab watch commits to its own subject, `replaySubjectKey(principal, watchId, intentHash)`
+  (engine export); `AssessOptions.subjectKey` (internal) selects it. Live subjects are unchanged. A Lab re-check, injection or stop
+  never supersedes, revokes or is announced on another Lab watch. The web Lab keeps Start disabled while its watch is active
+  (re-enabled at expiry, End, or an injection answered 409 / 404).
+- Privacy (DELTA-3 / SECURITY-4 / CLAIMS-8): a watch's `watch_owners` row (its keyed client and network hashes) is deleted in the
+  transaction that stops or expires the watch; the purge deletes any owner row whose watch is not active. (Deleted rather than
+  nulled: `watch_owners.bucket` is NOT NULL.)
+- `GET /api/v1/demo/mints` refreshes its long-tail sample single-flight (SECURITY-1); `staticAsset` serves only its own entries
+  (`Object.hasOwn`, SECURITY-5), so `/constructor`, `/__proto__` ... get the JSON 404.
+- Hourly limits, all-or-nothing, 429 `QUOTA_EXCEEDED` with `Retry-After: 600` (SECURITY-2, SECURITY-MISSED): live assessments and
+  watch starts 30 per session (unchanged), 60 per client, 120 per network; Lab starts 60 / 120 / 240 and Lab injections
+  60 / 120 / 240 (session / client / network). `POST /api/v1/sessions` `limits` gains `assessmentsPerHourPerClient` and
+  `assessmentsPerHourPerNetwork`. `counters.ts` exports `consumeAllInTx`.
+- Event streams (SECURITY-3): at most 2 open per session and 4 per client per environment; one more gets 429 `QUOTA_EXCEEDED` with
+  `Retry-After: 30` and the REST envelope. The Worker forwards the session's keyed client hash to the Durable Object as the internal
+  header `x-sentinel-bucket`.
+- Storage guard (SECURITY-MISSED, medium): `Settings.storageGuardBytes` (env `SENTINEL_STORAGE_GUARD_MB`, default 4096, and
+  `SENTINEL_REPLAY_STORAGE_GUARD_MB`, default 1024; 64..8192). At the guard, `assess`, `startWatch`, `replayStart` and
+  `replayInject` answer 503 `BUDGET_EXHAUSTED` with `Retry-After: 3600` (an existing error code). `GET /api/v1/health` gains
+  `storage: { state: 'OK'|'HIGH'|'FULL', usedPercent }` (10 % steps) and reads `degraded` while `FULL`.
+- Retention (SECURITY-2): the replay Durable Object keeps its data 1 day (`REPLAY_RETENTION_MS`, `retentionMsFor`);
+  `purgeExpired(db, now, retentionMs = RETENTION_MS)`. Live keeps 7 days.
+- Compact Lab re-checks (SECURITY-MISSED, low): `CommitInput.compactUnchanged` (additive). A replay background re-check whose
+  decision equals the previous one stores `{ compact: 'NO_CHANGE_RECHECK', assessmentId, receiptId, decision, revision }` as its
+  assessment body; `Store.assessment()` returns null for it. No route serves replay assessment bodies.
+- Deploy relay (SECURITY-6): `PUT /__stage/<sha256>` requires header `x-stage-token` matching the record
+  `expected = { hashes, until, token }` (no or malformed token: 404 before any KV call; wrong token: 403; a record without a token
+  is refused); the record is cached per isolate for 30 s; a stored chunk is not rewritten. `scripts/deploy/stage.mjs` reads the
+  token from `STAGE_TOKEN`. The relay deployed at a909f00 ignores `token`, so the same record works for it.
+- Tests: the worker vitest project runs its files one at a time (`fileParallelism: false`), because all files share the fake
+  providers' scenario and the named Durable Objects.
