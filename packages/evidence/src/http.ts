@@ -14,9 +14,9 @@
  *    (outcome DEADLINE, no budget reservation, no network call), each attempt's timeout is clamped to the time left
  *    and no retry is scheduled past the deadline;
  *  - every attempt produces a ProviderCallRecord with a route TEMPLATE (never a URL, query or key)
- *    and every outcome is reported to the budget gate, except a 401/403 whose CoinGecko error code the caller declared
- *    as handled (`unreportedErrorCodes`: a plan switch or a plan-restricted endpoint), which spends its budget unit but
- *    neither opens a circuit nor changes provider health;
+ *    and every outcome is reported to the budget gate, except a 401/403 whose HTTP status and CoinGecko error code the
+ *    caller declared as handled (`unreportedErrors`: a plan switch on 401, a plan-restricted endpoint), which spends its
+ *    budget unit but neither opens a circuit nor changes provider health;
  *  - optionally (`readProviderErrorCode`), the numeric CoinGecko `status.error_code` of a 401/403 body is read (bounded,
  *    MAX_ERROR_BODY_BYTES); the provider's message text is never kept.
  */
@@ -83,11 +83,11 @@ export interface HttpRequest {
   /** Read the numeric CoinGecko `status.error_code` of a 401/403 body (bounded; message text is never kept). */
   readProviderErrorCode?: boolean;
   /**
-   * 401/403 attempts carrying one of these CoinGecko error codes are not reported to the budget gate (no circuit, no
-   * provider-health change; the unit reserved for the attempt stays spent): the caller handles them (plan switch,
-   * plan-restricted endpoint). Requires readProviderErrorCode.
+   * Attempts whose HTTP status and CoinGecko error code match an entry are not reported to the budget gate (no circuit, no
+   * provider-health change; the unit reserved for the attempt stays spent): the caller handles them (plan switch on 401,
+   * plan-restricted endpoint). Any other 401/403 is reported as usual. Requires readProviderErrorCode.
    */
-  unreportedErrorCodes?: readonly number[];
+  unreportedErrors?: ReadonlyArray<{ status: 401 | 403; code: number }>;
 }
 
 export interface HttpSuccess {
@@ -355,7 +355,7 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     const r = await attempt(env, req, Math.max(1, Math.min(perAttempt, left)));
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
-    const handled = r.errorCode !== undefined && (r.httpStatus === 401 || r.httpStatus === 403) && req.unreportedErrorCodes?.includes(r.errorCode) === true;
+    const handled = r.errorCode !== undefined && req.unreportedErrors?.some((e) => e.status === r.httpStatus && e.code === r.errorCode) === true;
     if (!handled) await safeReport(env, req.provider, r.outcome, r.httpStatus);
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };

@@ -20,7 +20,12 @@ const SECRET_MESSAGE = SIM_MESSAGE;
 export interface Seen { host: string; path: string; headers: string[]; status: number }
 
 /** CoinGecko auth simulator in front of the fixture world (which serves pro-api paths). */
-export function cgSim(f: FakeEnv, keyType: CgPlan | 'invalid', opts: { restrictedPath?: RegExp; demoAlsoRefuses?: boolean } = {}): { fetch: FetchLike; seen: Seen[] } {
+/**
+ * opts.wrongKeyStatus: the HTTP status of the wrong-key-type refusals (10010 / 10011); default 401, as documented. 403 is an
+ * undocumented variant used to pin that only a 401 switches plans.
+ */
+export function cgSim(f: FakeEnv, keyType: CgPlan | 'invalid', opts: { restrictedPath?: RegExp; demoAlsoRefuses?: boolean; wrongKeyStatus?: 401 | 403 } = {}): { fetch: FetchLike; seen: Seen[] } {
+  const wrongKey = opts.wrongKeyStatus ?? 401;
   const seen: Seen[] = [];
   const err = (status: number, code: number): Response =>
     new Response(JSON.stringify({ status: { error_code: code, error_message: SECRET_MESSAGE } }), { status, headers: { 'content-type': 'application/json' } });
@@ -38,11 +43,11 @@ export function cgSim(f: FakeEnv, keyType: CgPlan | 'invalid', opts: { restricte
     if (u.hostname === PRO) {
       if (pro === null || demo !== null) res = err(401, 10002);
       else if (keyType === 'invalid') res = err(401, 10002);
-      else if (keyType === 'demo') res = err(401, 10011);
+      else if (keyType === 'demo') res = err(wrongKey, 10011);
     } else {
       if (demo === null || pro !== null) res = err(401, 10002);
       else if (keyType === 'invalid') res = err(401, 10002);
-      else if (keyType === 'pro' || opts.demoAlsoRefuses) res = err(401, 10010);
+      else if (keyType === 'pro' || opts.demoAlsoRefuses) res = err(wrongKey, 10010);
     }
     if (res === null && opts.restrictedPath?.test(u.pathname)) res = err(403, 10005);
     if (res !== null) { rec.status = res.status; return res; }

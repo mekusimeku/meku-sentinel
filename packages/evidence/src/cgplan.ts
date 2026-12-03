@@ -7,8 +7,9 @@
  *  - errors (https://docs.coingecko.com/docs/errors-and-rate-limits): 10002 API key missing; 10005 endpoint not on the plan;
  *    10010 a paid key must use pro-api.coingecko.com; 10011 a Demo key must use api.coingecko.com.
  *
- * cgRequest() performs one CoinGecko GET for a plan session. With the plan setting 'auto', a 401 carrying the wrong-root code
- * (10011 at the paid root, 10010 at the Demo root) switches the session to the other plan, tells the caller (onPlanDetected,
+ * cgRequest() performs one CoinGecko GET for a plan session. With the plan setting 'auto', an HTTP 401 (CoinGecko's status for a
+ * missing or invalid key) carrying the wrong-root code (10011 at the paid root, 10010 at the Demo root) switches the session to
+ * the other plan, tells the caller (onPlanDetected,
  * so it can persist the plan) and repeats that same request ONCE at the other root; the repeat is a new attempt that goes
  * through the budget gate like any other. At most one switch per request, never a loop. A fixed plan ('pro' / 'demo') never
  * switches: a wrong-root code is then reported as WRONG_KEY_TYPE. The key header is always the one bound to the root in use
@@ -160,14 +161,20 @@ export async function cgRequest(env: HttpEnv, s: CgSession, req: CgRequest, call
         ...(req.exactNumbers ? { exactNumbers: true } : {}),
         ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
         readProviderErrorCode: true,
-        unreportedErrorCodes: switchCode === null ? [CG_ERROR.PLAN_RESTRICTED] : [CG_ERROR.PLAN_RESTRICTED, switchCode],
+        // Handled here, so they open no circuit: 10005 (either status) and, when a switch is still possible, the wrong-root
+        // code on 401 only. A 403 carrying 10010/10011 is not a documented plan-switch signal: it is a key refusal (circuit).
+        unreportedErrors: [
+          { status: 401, code: CG_ERROR.PLAN_RESTRICTED },
+          { status: 403, code: CG_ERROR.PLAN_RESTRICTED },
+          ...(switchCode === null ? [] : [{ status: 401 as const, code: switchCode }]),
+        ],
       },
       calls,
     );
     if (r.ok) return { ...r, host: ep.host };
     if (r.outcome !== 'HTTP_ERROR' || (r.httpStatus !== 401 && r.httpStatus !== 403)) return { ...r, host: ep.host };
     const code = r.providerErrorCode ?? null;
-    if (switchCode !== null && code === switchCode) {
+    if (switchCode !== null && r.httpStatus === 401 && code === switchCode) {
       // The key belongs to the other plan. Switch (once), let the caller persist it, and repeat this request there.
       switched = true;
       const next = otherCgPlan(plan);

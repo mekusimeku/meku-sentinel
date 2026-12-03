@@ -45,9 +45,10 @@ Worker passes 10 s for interactive and 20 s for background collections; without 
   no credentials in URLs. The CoinGecko base URL must be `https://pro-api.coingecko.com/api/v3` or `https://api.coingecko.com/api/v3`.
 - Each key header is bound to its host (`cgplan.ts`): `x-cg-pro-api-key` only to `pro-api.coingecko.com`, `x-cg-demo-api-key` only
   to `api.coingecko.com`. `requestJson` refuses (CONFIG, no fetch) a key header for another host, both headers on one request, and a
-  key query parameter. Under `COINGECKO_API_PLAN=auto` a 401/403 carrying the other plan's code (10011 at the paid root, 10010 at the
-  Demo root) switches the root once per request and retries once, reserving its own budget unit first; a fixed plan never switches.
-  Only the numeric `status.error_code` is read from a refusal (at most 4 KiB), never the message.
+  key query parameter. Under `COINGECKO_API_PLAN=auto` an HTTP 401 carrying the other plan's code (10011 at the paid root, 10010 at
+  the Demo root) switches the root once per request and retries once, reserving its own budget unit first; a fixed plan never
+  switches. A 403 carrying those codes does not switch: it is a key refusal (`WRONG_KEY_TYPE`, reported, auth circuit). Only the
+  numeric `status.error_code` is read from a 401/403 (at most 4 KiB), never the message.
 - Routes in facts are fixed templates (`GET /onchain/networks/solana/pools/{pool}/trades`, `RPC getAccountInfo`), never URLs;
   CoinGecko call records add the host (`GET /onchain/networks/solana/pools/{pool}/trades [api.coingecko.com]`).
 - `budget.reserve()` before every attempt (retries included); a denial makes no network call and records its real

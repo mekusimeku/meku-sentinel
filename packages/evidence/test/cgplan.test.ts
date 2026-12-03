@@ -173,6 +173,28 @@ describe('auto plan detection', () => {
   });
 });
 
+describe('only HTTP 401 switches plans (design: 401 with error 10011 / 10010)', () => {
+  for (const [key, code, host, base] of [['demo', 10011, PRO, `https://${PRO}/api/v3`], ['pro', 10010, DEMO, `https://${DEMO}/api/v3`]] as const) {
+    it(`a 403 carrying ${code} at ${host} under auto is a key refusal: no switch, no repeat, reported (auth circuit)`, async () => {
+      const f = fakeEnv(baseWorld());
+      const sim = cgSim(f, key, { wrongKeyStatus: 403 });
+      const detected: CgPlan[] = [];
+      const refused: CgAuthFailure[] = [];
+      const b = await collectMandatoryEvidence(deps(f, sim.fetch, { baseUrl: base, onPlanDetected: (p) => detected.push(p), onAuthFailure: (x) => refused.push(x) }), MINT, TEST_POLICY);
+      expect(detected).toEqual([]);
+      expect(sim.seen.every((s) => s.host === host && s.status === 403)).toBe(true);
+      expect(sim.seen.filter((s) => s.path.endsWith(`/tokens/${MINT}`))).toHaveLength(1);
+      expect(refused[0]).toEqual({ reason: 'WRONG_KEY_TYPE', errorCode: code, plan: key === 'demo' ? 'pro' : 'demo' });
+      expect(b.evidence.pool.note).toBe(`HTTP 403 (CoinGecko error ${code}) from ${host}: CoinGecko API key type does not match the plan in use (COINGECKO_API_PLAN)`);
+      expect(b.evidence.pricePrimary.status).not.toBe('OK');
+      // every 403 is reported to the budget gate (in the Worker: the 10-minute auth circuit), unlike the 401 plan switch
+      const reported = f.budget.reports.filter((r) => r.provider === 'COINGECKO_REST' && r.httpStatus === 403).length;
+      expect(reported).toBe(sim.seen.length);
+      expect(reported).toBe(refused.length);
+    });
+  }
+});
+
 describe('a fixed plan never switches', () => {
   for (const [plan, key, code, host] of [['pro', 'demo', 10011, PRO], ['demo', 'pro', 10010, DEMO]] as const) {
     it(`COINGECKO_API_PLAN=${plan} with a ${key} key: WRONG_KEY_TYPE (error ${code}), one attempt, reported`, async () => {
