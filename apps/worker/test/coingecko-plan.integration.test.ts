@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { env, runInDurableObject } from 'cloudflare:test';
 import type { Assessment } from '@sentinel/contracts';
 import type { RpcResult, SentinelCore } from '../src/core';
+import type { SqlBudget } from '../src/budget';
 import { CoinGeckoPlan } from '../src/cgplan';
 import type { Db } from '../src/db';
 import type { Settings } from '../src/env';
@@ -19,7 +20,7 @@ const PRO = 'pro-api.coingecko.com';
 const DEMO = 'api.coingecko.com';
 type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'assess' | 'health' | 'streamStatus' | 'demoMints' | 'startWatch'>;
 interface StreamInternals { close(reason: string): void; deps: StreamDeps }
-interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan; stream: StreamInternals | null; providerGate(p: 'COINGECKO_WS'): string | null; alarm(): Promise<void> }
+interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan; budget: SqlBudget; stream: StreamInternals | null; providerGate(p: 'COINGECKO_WS'): string | null; alarm(): Promise<void> }
 const inst = (raw: unknown) => raw as Inst;
 /** Records every stream.close() of the instance (the real close still runs). Same isolate: the array is the test's own. */
 const spyStreamClose = (stub: DurableObjectStub, into: string[]) => runInDurableObject(stub, (raw) => {
@@ -199,6 +200,71 @@ describe('WebSocket under auto: waits until CoinGecko REST has accepted the key 
         inst(raw).db.run("UPDATE watches SET lifecycle = 'STOPPED', next_check_at = NULL WHERE lifecycle = 'ACTIVE'");
         inst(raw).stream!.close('test end');
       });
+    });
+  }
+});
+
+describe('Demo caps are enforced by the Durable Object budget, not only reported (round-3 review)', () => {
+  it('after a detection in this instance the shared REST budget grants 30 a minute and 300 a day, as health reports', async () => {
+    await scenario({ scenario: 'healthy', keyPlan: 'demo' });
+    const { stub, api } = fresh('demo-caps-enforced');
+    const { p } = await principal(api, '198.18.140.20');
+    await assess(api, p);
+    const h = await health(api);
+    expect(h.providers.coingeckoRest).toMatchObject({ plan: 'demo', planSource: 'detected' });
+    expect(h.budget).toMatchObject({ restMinuteCap: 30, restDailyCap: 300 });
+    const r = await runInDurableObject(stub, async (raw) => {
+      const i = inst(raw);
+      const caps = { minute: i.budget.caps.restMinute, day: i.budget.caps.restDaily };
+      const usedMinute = i.budget.usage().restMinuteUsed;
+      let minuteGrants = 0;
+      let first: string | null = null;
+      for (let n = 0; n < 200; n++) {
+        const g = await i.budget.reserve('COINGECKO_REST', 1, 'interactive');
+        if (!g.ok) { first = g.reason; break; }
+        minuteGrants++;
+      }
+      // the minute window is spent; open new minute windows (as time would) until the day's cap refuses
+      let last: string | null = null;
+      for (let n = 0; n < 2000; n++) {
+        const g = await i.budget.reserve('COINGECKO_REST', 1, 'interactive');
+        if (g.ok) continue;
+        last = g.reason;
+        if (g.reason !== 'MINUTE_CAP') break;
+        i.db.run("DELETE FROM counters WHERE key = 'budget:cg_rest:minute'");
+      }
+      return { caps, usedMinute, minuteGrants, first, last, usedDay: i.budget.usage().restDailyUsed };
+    });
+    expect(r.caps).toEqual({ minute: 30, day: 300 });
+    expect(r.usedMinute).toBeGreaterThan(0); // the assessment's own CoinGecko calls count too
+    expect(r.usedMinute + r.minuteGrants).toBe(30);
+    expect(r.first).toBe('MINUTE_CAP');
+    expect(r.last).toBe('DAILY_CAP');
+    expect(r.usedDay).toBe(300);
+  });
+});
+
+describe('a key refusal reason clears after the next successful CoinGecko call (round-3 review)', () => {
+  for (const kind of ['KEY_REJECTED', 'WRONG_KEY_TYPE'] as const) {
+    it(`${kind}, then a good key and a closed circuit: reason null after one successful call`, async () => {
+      const { stub, api } = fresh(`clear-${kind}`);
+      const { p } = await principal(api, kind === 'KEY_REJECTED' ? '198.18.140.21' : '198.18.140.22');
+      if (kind === 'KEY_REJECTED') await scenario({ scenario: 'cg401' });
+      else {
+        // COINGECKO_API_PLAN=pro with a Demo key (10011 at pro-api, no switch)
+        await scenario({ scenario: 'healthy', keyPlan: 'demo' });
+        await runInDurableObject(stub, (raw) => { const i = inst(raw); i.cfg.coingeckoPlan = 'pro'; i.cgPlan = new CoinGeckoPlan(i.db, 'pro', () => Date.now()); });
+      }
+      await assess(api, p);
+      expect((await health(api)).providers.coingeckoRest).toMatchObject({ state: 'DOWN', reason: kind });
+      // the circuit closed (10 minutes later) but no call yet: the refusal is still the latest word on the key
+      await runInDurableObject(stub, (raw) => { inst(raw).db.run("UPDATE circuits SET open_until = 0 WHERE provider = 'COINGECKO_REST'"); });
+      expect((await health(api)).providers.coingeckoRest.reason).toBe(kind);
+      await scenario({ scenario: 'healthy' }); // a good paid key
+      await new Promise((r) => setTimeout(r, 5)); // workerd's clock moves across I/O only: the success must be later than the refusal
+      const a = await assess(api, p);
+      expect(a.providerCalls.some((c) => c.provider === 'COINGECKO_REST' && c.outcome === 'OK')).toBe(true);
+      expect((await health(api)).providers.coingeckoRest).toMatchObject({ state: 'OK', reason: null });
     });
   }
 });
