@@ -10,7 +10,9 @@ const LONGTAIL = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'; // synthetic lo
 const ALPH = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function b58(bytes) { let n = 0n; for (const x of bytes) n = (n << 8n) | BigInt(x); let o = ''; while (n > 0n) { o = ALPH[Number(n % 58n)] + o; n /= 58n; } for (const x of bytes) { if (x === 0) o = '1' + o; else break; } return o; }
 const HOLDERS = Array.from({ length: 20 }, (_, i) => b58(Uint8Array.from({ length: 32 }, (_, j) => (j * 31 + i * 7 + 11) % 256 || 1)));
-const state = { scenario: 'healthy', calls: [], reserve1: '1646298.18', reserve2: '498020.30' };
+// keyPlan: which CoinGecko plan the test key behaves as ('pro' = a paid key, 'demo' = a Demo key); auth: '<host> <header kinds>'
+// per CoinGecko request (header NAMES only, never values), so tests can check which key header went to which host.
+const state = { scenario: 'healthy', calls: [], reserve1: '1646298.18', reserve2: '498020.30', keyPlan: 'pro', auth: [] };
 
 function mintAccountBase64({ decimals = 6, supply = 6861485400285268n, mintAuthority = false, freezeAuthority = false } = {}) {
   const b = Buffer.alloc(82);
@@ -34,7 +36,23 @@ const trade = (now, px, ageSec) => ({ id: `solana_${Math.floor(now / 1000)}_synt
 
 function json(body, status = 200, headers = {}) { return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } }); }
 
-async function coingecko(url, now) {
+// CoinGecko's documented authentication behaviour (docs.coingecko.com, errors-and-rate-limits): each root accepts only its own
+// key header; a key of the other plan type is refused with 401 and error 10011 (Demo key at the paid root) or 10010 (paid key at
+// the Demo root); no key is 10002. Error bodies follow the documented {"status":{"error_code":...}} shape (synthetic messages).
+function cgAuth(req, url) {
+  const pro = req.headers.get('x-cg-pro-api-key') !== null;
+  const demo = req.headers.get('x-cg-demo-api-key') !== null;
+  state.auth.push(`${url.hostname} ${[pro ? 'pro' : '', demo ? 'demo' : ''].filter(Boolean).join('+') || 'none'}${url.search.includes('x_cg_') ? ' query-key' : ''}`);
+  const own = url.hostname === 'pro-api.coingecko.com' ? pro && !demo : demo && !pro;
+  if (!own) return json({ status: { error_code: 10002, error_message: 'API key missing (synthetic)' } }, 401);
+  if (url.hostname === 'pro-api.coingecko.com' && state.keyPlan === 'demo') return json({ status: { error_code: 10011, error_message: 'wrong key type (synthetic)' } }, 401);
+  if (url.hostname === 'api.coingecko.com' && state.keyPlan !== 'demo') return json({ status: { error_code: 10010, error_message: 'wrong key type (synthetic)' } }, 401);
+  return null;
+}
+
+async function coingecko(url, now, req) {
+  const refused = cgAuth(req, url);
+  if (refused) return refused;
   const p = url.pathname.replace(/^\/api\/v3/, '');
   if (state.scenario === 'cg429') return json({ status: { error_code: 429, error_message: 'rate limited (synthetic)' } }, 429, { 'retry-after': '1' });
   if (state.scenario === 'cg401') return json({ status: { error_code: 10002, error_message: 'invalid key (synthetic)' } }, 401);
@@ -85,11 +103,11 @@ export async function outbound(req) {
   const url = new URL(req.url);
   const now = Date.now();
   if (url.hostname === 'fake-control.test') {
-    if (url.pathname === '/scenario') { const b = await req.json(); Object.assign(state, b); state.calls = []; return json({ ok: true }); }
-    if (url.pathname === '/calls') return json({ calls: state.calls });
+    if (url.pathname === '/scenario') { const b = await req.json(); Object.assign(state, { keyPlan: 'pro' }, b); state.calls = []; state.auth = []; return json({ ok: true }); }
+    if (url.pathname === '/calls') return json({ calls: state.calls, auth: state.auth });
   }
   state.calls.push(`${req.method} ${url.hostname}${url.pathname}`);
-  if (url.hostname === 'pro-api.coingecko.com') return coingecko(url, now);
+  if (url.hostname === 'pro-api.coingecko.com' || url.hostname === 'api.coingecko.com') return coingecko(url, now, req);
   if (RPC_HOSTS.has(url.hostname)) return rpc(req);
   return new Response('blocked by test outbound (synthetic)', { status: 400 });
 }

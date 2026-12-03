@@ -15,24 +15,26 @@ class FakeSocket extends EventTarget {
 const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const POOL = 'C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg';
 
-function setup(opts: { allowed?: boolean; budget?: number } = {}) {
+function setup(opts: { allowed?: boolean; budget?: number; plan?: () => 'pro' | 'demo' } = {}) {
   let now = 1_796_213_300_000;
   const sock = new FakeSocket();
   const obs: unknown[] = [];
   const states: string[] = [];
   let budget = opts.budget ?? 1000;
   let headersSeen: Record<string, string> = {};
+  let connects = 0;
   const sup = new StreamSupervisor({
     url: 'https://stream.coingecko.com/v1',
     apiKey: () => 'test-key-not-real',
+    ...(opts.plan ? { plan: opts.plan } : {}),
     allowed: () => opts.allowed ?? true,
     now: () => now,
     onObservation: (o) => obs.push(o),
     onStateChange: (s) => states.push(s),
     countMessage: () => budget-- > 0,
-    connect: async (_url, headers) => { headersSeen = headers; return sock as unknown as WebSocket; },
+    connect: async (_url, headers) => { connects++; headersSeen = headers; return sock as unknown as WebSocket; },
   });
-  return { sup, sock, obs, states, advance: (ms: number) => { now += ms; }, now: () => now, headers: () => headersSeen };
+  return { sup, sock, obs, states, advance: (ms: number) => { now += ms; }, now: () => now, headers: () => headersSeen, connects: () => connects };
 }
 
 describe('StreamSupervisor (fixture)', () => {
@@ -40,9 +42,32 @@ describe('StreamSupervisor (fixture)', () => {
     expect(parseExact('{"p":0.24153117016379202123,"t":1796213220}')).toEqual({ p: '0.24153117016379202123', t: '1796213220' });
   });
 
-  it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {
-    const t = setup();
+  it('Demo plan (no WebSocket access on Demo): never connects, never sends a key header, state DISABLED', async () => {
+    const t = setup({ plan: () => 'demo' });
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(0);
+    expect(t.headers()).toEqual({});
+    expect(t.sup.status()).toBe('DISABLED');
+  });
+
+  it('a plan that turns out to be Demo while connected closes the socket at the next sync', async () => {
+    let plan: 'pro' | 'demo' = 'pro';
+    const t = setup({ plan: () => plan });
     await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(1);
+    plan = 'demo';
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISABLED');
+    t.advance(120_000);
+    await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(1);
+  });
+
+  it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {
+    const t = setup({ plan: () => 'pro' });
+    await t.sup.sync([MINT]);
+    expect(Object.keys(t.headers()).filter((k) => k.startsWith('x-cg-'))).toEqual(['x-cg-pro-api-key']);
     expect(t.headers()['x-cg-pro-api-key']).toBe('test-key-not-real');
     expect(JSON.parse(t.sock.sent[0]!)).toEqual({ command: 'subscribe', identifier: '{"channel":"OnchainSimpleTokenPrice"}' });
     t.sock.emit({ code: 3000, message: 'Connection established', uuid: 'x' });

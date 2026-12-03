@@ -4,12 +4,13 @@ import {
   type NormalizedIntent, type PolicyEvidence, type PolicyResult, type ProviderCallRecord,
 } from '@sentinel/contracts';
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
-import { buildSyntheticBundle, collectMandatoryEvidence, OPTIONAL_TOOLS, runOptionalTool, type EvidenceBundle, type EvidenceDeps, type SyntheticParams } from '@sentinel/evidence';
+import { buildSyntheticBundle, CG_ENDPOINTS, collectMandatoryEvidence, OPTIONAL_TOOLS, runOptionalTool, type EvidenceBundle, type EvidenceDeps, type SyntheticParams } from '@sentinel/evidence';
 import { explain, runPlanner, serverSentences, withAiBudget, workersAiProvider, type AgentToolPort, type ModelProvider } from '@sentinel/agent';
 import { buildReceiptPayload, signReceipt } from '@sentinel/receipts';
 import type { Settings, Env } from './env';
 import type { KeyRing } from './keys';
 import type { SqlBudget } from './budget';
+import type { CgPlanPort } from './cgplan';
 import type { PendingEvent, Store } from './store';
 
 export const RANK: Record<Decision, number> = { ALLOW: 0, REVIEW: 1, BLOCK: 2 };
@@ -33,6 +34,11 @@ export interface EngineContext {
   conditions: () => PolicyEvidence['conditions'];
   streamObservation: (mint: string) => StreamObservation | null;
   aiEnabled: () => boolean;
+  /**
+   * CoinGecko plan state of this environment (cgplan.ts): the effective plan each collection starts from, and where a plan
+   * detected under COINGECKO_API_PLAN=auto or a refused key is recorded. Absent: the configured plan, 'pro' under 'auto'.
+   */
+  cgPlan?: CgPlanPort;
 }
 
 export interface AssessOptions {
@@ -71,12 +77,21 @@ export function replaySubjectKey(principal: string, watchId: string, intentHash:
 }
 
 function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'): EvidenceDeps {
+  const port = ctx.cgPlan;
+  const plan = port?.current().plan ?? (ctx.settings.coingeckoPlan === 'demo' ? 'demo' : 'pro');
   return {
     fetch: ctx.fetch,
     clock: ctx.clock,
     budget: ctx.budget,
     priority,
-    coingecko: { baseUrl: ctx.settings.coingeckoBase, apiKey: ctx.env.COINGECKO_API_KEY ?? null },
+    // Starts at the root of the effective plan (stored detection first, so a Demo key goes straight to the Demo root).
+    coingecko: {
+      baseUrl: CG_ENDPOINTS[plan].root,
+      apiKey: ctx.env.COINGECKO_API_KEY ?? null,
+      plan: ctx.settings.coingeckoPlan,
+      onPlanDetected: port ? (p) => port.detected(p) : undefined,
+      onAuthFailure: port ? (f) => port.authFailed(f) : undefined,
+    },
     solana: { rpcUrl: ctx.settings.solanaRpcUrl, fallbackRpcUrls: ctx.settings.solanaRpcFallbacks },
     // Bounds the worst case (per request: 3 x timeout + backoff; token lookup then trades/OHLCV); calls not started
     // in time become ERROR fields, never favourable evidence.

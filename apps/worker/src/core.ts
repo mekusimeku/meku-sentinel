@@ -4,10 +4,11 @@ import {
   toRfc3339, validateIntent, type ApiErrorCode, type Assessment, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
   type ReceiptStatus, type SignedReceipt, type StreamStatus, type WatchEvent, type WatchState,
 } from '@sentinel/contracts';
-import { COINGECKO_PRO_HOST, CG_API_KEY_HEADER, defaultRandom, defaultSleep, requestJson, type SyntheticParams, type EvidenceBundle } from '@sentinel/evidence';
+import { COINGECKO_DEMO_HOST, COINGECKO_PRO_HOST, cgRequest, cgSession, defaultRandom, defaultSleep, type CgAuthFailure, type CgPlan, type SyntheticParams, type EvidenceBundle } from '@sentinel/evidence';
 import { Db } from './db';
 import { settings, type Env, type Settings } from './env';
-import { SqlBudget } from './budget';
+import { SqlBudget, type BudgetCaps } from './budget';
+import { CoinGeckoPlan, effectiveRestCaps, type CgPlanPort, type CgPlanSource } from './cgplan';
 import { KeyRing } from './keys';
 import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
@@ -79,9 +80,17 @@ export const DEMO_REFRESH_META = 'demo_longtail_refreshing_until';
 export const PURGE_RETRY_MS = 5 * MINUTE;
 /**
  * Why the CoinGecko WebSocket may not run (health `providers.coingeckoWs.reason`, stream status `reason`); null while it may.
+ * PLAN_NOT_SUPPORTED: the effective CoinGecko plan is Demo, which has no WebSocket access (paid plans only).
  * DAILY_MESSAGE_BUDGET_SPENT: the day's WS_DAILY_MESSAGES are used; it reopens after the UTC day rolls over.
  */
-export type StreamReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'WS_DISABLED' | 'DAILY_MESSAGE_BUDGET_SPENT';
+export type StreamReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'PLAN_NOT_SUPPORTED' | 'WS_DISABLED' | 'DAILY_MESSAGE_BUDGET_SPENT';
+/**
+ * Why CoinGecko REST is not OK (health `providers.coingeckoRest.reason`); null when nothing is known to be wrong.
+ * KEY_REJECTED: CoinGecko refused the key (missing / invalid; e.g. error 10002). WRONG_KEY_TYPE: the key belongs to the other
+ * plan and COINGECKO_API_PLAN fixes the plan (10010 / 10011). CIRCUIT_OPEN: paused after rate limiting or repeated failures.
+ * Both key reasons stay until the next successful CoinGecko call.
+ */
+export type CoingeckoRestReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'KEY_REJECTED' | 'WRONG_KEY_TYPE' | 'CIRCUIT_OPEN';
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
 export interface DemoItem { mint: string; label: string; selection: string }
 
@@ -106,6 +115,7 @@ export class SentinelCore extends DurableObject<Env> {
   private store: Store | null = null;
   private keys: KeyRing | null = null;
   private budget: SqlBudget | null = null;
+  private cgPlan: CoinGeckoPlan | null = null;
   private stream: StreamSupervisor | null = null;
   private obs = new Map<string, StreamObservation>();
   private lastTriggerPrice = new Map<string, string>();
@@ -142,16 +152,14 @@ export class SentinelCore extends DurableObject<Env> {
     this.store = new Store(this.db, environment);
     this.keys = new KeyRing(this.db, environment, environment === 'live' ? this.env.SENTINEL_SIGNING_KEY : undefined);
     const cfg = this.cfg;
-    this.budget = new SqlBudget(
-      this.db,
-      { restMinute: cfg.restRpmCap, restDaily: cfg.restDailyCap, rpcMinute: cfg.rpcRpmCap, aiDaily: cfg.aiDailyCap, wsDailyMessages: WS_DAILY_MESSAGES },
-      () => Date.now(),
-      (provider) => this.providerGate(provider),
-    );
+    this.cgPlan = new CoinGeckoPlan(this.db, cfg.coingeckoPlan, () => Date.now());
+    // Caps are read at every reservation: the CoinGecko REST caps follow the effective plan (clamped under Demo, cgplan.ts).
+    this.budget = new SqlBudget(this.db, () => this.budgetCaps(), () => Date.now(), (provider) => this.providerGate(provider));
     if (environment === 'live') {
       this.stream = new StreamSupervisor({
         url: cfg.coingeckoWsUrl,
         apiKey: () => this.env.COINGECKO_API_KEY ?? null,
+        plan: () => this.cgPlan!.current().plan,
         // The day's WebSocket message budget is part of "allowed": once it is spent the stream stays closed until the UTC day
         // rolls over, instead of reconnecting (and receiving uncounted, billed messages) every backoff period.
         allowed: () => this.providerGate('COINGECKO_WS') === null && this.budget!.usage().wsDailyMessages < WS_DAILY_MESSAGES,
@@ -173,8 +181,32 @@ export class SentinelCore extends DurableObject<Env> {
       if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     }
     if (provider === 'WORKERS_AI' && !cfg.hasAi) return 'DISABLED';
+    if (provider === 'COINGECKO_WS' && this.cgPlan!.current().plan === 'demo') return 'DISABLED'; // no WebSocket on Demo
     if (provider === 'COINGECKO_WS' && !cfg.wsEnabled) return 'DISABLED';
     return null;
+  }
+
+  /** Budget caps in force now: CoinGecko REST caps of the effective plan (clamped under Demo), the rest as configured. */
+  private budgetCaps(): BudgetCaps {
+    const cfg = this.cfg!;
+    const rest = effectiveRestCaps(cfg.restRpmCap, cfg.restDailyCap, this.cgPlan!.current().plan);
+    return { restMinute: rest.restMinute, restDaily: rest.restDaily, rpcMinute: cfg.rpcRpmCap, aiDaily: cfg.aiDailyCap, wsDailyMessages: WS_DAILY_MESSAGES };
+  }
+
+  /**
+   * The plan port handed to evidence collection: records a detected plan or a refused key in this object's meta, and closes the
+   * WebSocket as soon as the plan turns out to be Demo (no WebSocket access on Demo).
+   */
+  private cgPlanPort(): CgPlanPort {
+    const plan = this.cgPlan!;
+    return {
+      current: () => plan.current(),
+      detected: (p: CgPlan) => {
+        plan.detected(p);
+        if (plan.current().plan === 'demo') this.stream?.close('CoinGecko plan without WebSocket');
+      },
+      authFailed: (f: CgAuthFailure) => plan.authFailed(f),
+    };
   }
 
   private killSwitch(): boolean { return this.db.getMeta(KILL_SWITCH_META) === '1'; }
@@ -200,6 +232,7 @@ export class SentinelCore extends DurableObject<Env> {
         return o && Date.now() - o.receivedAtMs < 60_000 ? o : null;
       },
       aiEnabled: () => this.db.getMeta('ai_disabled') !== '1',
+      cgPlan: this.cgPlanPort(),
     };
   }
 
@@ -220,6 +253,7 @@ export class SentinelCore extends DurableObject<Env> {
       const s = await createSession(this.db, typeof clientIp === 'string' ? clientIp.slice(0, 64) : null, Date.now());
       await this.ensurePurgeAlarm();
       const cfg = this.cfg!;
+      const caps = this.budgetCaps();
       return {
         sessionToken: s.sessionToken, expiresAt: toRfc3339(s.expiresAt),
         limits: {
@@ -227,10 +261,10 @@ export class SentinelCore extends DurableObject<Env> {
           assessmentsPerHourPerClient: ASSESSMENTS_PER_CLIENT_PER_HOUR, assessmentsPerHourPerNetwork: ASSESSMENTS_PER_NETWORK_PER_HOUR,
           maxActiveWatchesPerClient: WATCHES_PER_CLIENT.live,
           aiDailyUnitsPerClient: Math.max(1, Math.floor(cfg.aiDailyCap * BUCKET_SHARE.WORKERS_AI!.day)),
-          coingeckoDailyCallsPerClient: Math.max(1, Math.floor(cfg.restDailyCap * BUCKET_SHARE.COINGECKO_REST!.day)),
+          coingeckoDailyCallsPerClient: Math.max(1, Math.floor(caps.restDaily * BUCKET_SHARE.COINGECKO_REST!.day)),
           maxActiveWatchesPerNetwork: WATCHES_PER_NETWORK.live,
           aiDailyUnitsPerNetwork: Math.max(1, Math.floor(cfg.aiDailyCap * NETWORK_SHARE.WORKERS_AI!.day)),
-          coingeckoDailyCallsPerNetwork: Math.max(1, Math.floor(cfg.restDailyCap * NETWORK_SHARE.COINGECKO_REST!.day)),
+          coingeckoDailyCallsPerNetwork: Math.max(1, Math.floor(caps.restDaily * NETWORK_SHARE.COINGECKO_REST!.day)),
         },
       };
     });
@@ -321,6 +355,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (!cfg.liveEnabled) return 'LIVE_DISABLED';
     if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
     if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+    if (this.cgPlan!.current().plan === 'demo') return 'PLAN_NOT_SUPPORTED';
     if (!cfg.wsEnabled) return 'WS_DISABLED';
     if (this.budget!.usage().wsDailyMessages >= WS_DAILY_MESSAGES) return 'DAILY_MESSAGE_BUDGET_SPENT';
     return null;
@@ -591,8 +626,12 @@ export class SentinelCore extends DurableObject<Env> {
         return 'DEGRADED';
       };
       const u = this.budget!.usage();
+      const caps = this.budgetCaps();
+      // CoinGecko plan in use (null without a key): config = COINGECKO_API_PLAN, detected = learned from CoinGecko's own
+      // wrong-key-type code and stored, default = 'pro' under auto before any detection.
+      const plan: { plan: CgPlan | null; planSource: CgPlanSource | null } = cfg.hasCoingeckoKey ? (({ plan: p, source }) => ({ plan: p, planSource: source }))(this.cgPlan!.current()) : { plan: null, planSource: null };
       const providers = {
-        coingeckoRest: { state: pstate('COINGECKO_REST'), lastSuccessAt: coarse(ph('COINGECKO_REST')?.last_success_at) },
+        coingeckoRest: { state: pstate('COINGECKO_REST'), lastSuccessAt: coarse(ph('COINGECKO_REST')?.last_success_at), ...plan, reason: this.restReason(now) },
         coingeckoWs: { state: this.streamState(), lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null), reason: this.streamReason() },
         solanaRpc: { state: pstate('SOLANA_RPC'), lastSuccessAt: coarse(ph('SOLANA_RPC')?.last_success_at) },
       };
@@ -613,10 +652,29 @@ export class SentinelCore extends DurableObject<Env> {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
         policy: { id: 'demo-conservative-v1', version: 1, hash: await currentPolicyHash() }, ai, providers,
-        budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: cfg.restRpmCap, restDailyUsed: u.restDailyUsed, restDailyCap: cfg.restDailyCap, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
+        budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: caps.restMinute, restDailyUsed: u.restDailyUsed, restDailyCap: caps.restDaily, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
         watches: { active: this.activeCount(), max: cfg.maxWatches }, retention, storage,
       };
     });
+  }
+
+  /**
+   * Why CoinGecko REST is not OK (see CoingeckoRestReason): the provider gate first (same order as streamReason), then an open
+   * circuit (an AUTH circuit names the key refusal), then a key refusal newer than the last successful CoinGecko call.
+   */
+  private restReason(now: number): CoingeckoRestReason | null {
+    const cfg = this.cfg!;
+    if (this.environment !== 'live') return 'NOT_LIVE';
+    if (this.killSwitch()) return 'KILL_SWITCH';
+    if (!cfg.liveEnabled) return 'LIVE_DISABLED';
+    if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
+    if (now >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+    const auth = this.cgPlan!.lastAuthFailure();
+    const lastOk = this.db.first<{ last_success_at: number | null }>("SELECT last_success_at FROM provider_health WHERE provider = 'COINGECKO_REST'")?.last_success_at ?? 0;
+    const authCurrent = auth !== null && auth.at >= lastOk ? auth.reason : null;
+    const c = this.db.first<{ open_until: number; reason: string | null }>("SELECT open_until, reason FROM circuits WHERE provider = 'COINGECKO_REST'");
+    if (c && c.open_until > now) return c.reason === 'AUTH' ? authCurrent ?? 'KEY_REJECTED' : 'CIRCUIT_OPEN';
+    return authCurrent;
   }
 
   /**
@@ -647,15 +705,15 @@ export class SentinelCore extends DurableObject<Env> {
     let item: DemoItem | null = null;
     // Same hardened path as evidence collection (requestJson): fixed host + route template, budget reserved and reported,
     // circuit accounting, redirect: 'manual' (Workers reject 'error'), timeout over headers and body, streamed byte cap.
+    // Plan-aware like evidence collection (cgplan.ts): the effective plan's root and its own key header, one switch at most.
     const key = this.env.COINGECKO_API_KEY;
     if (this.cfg!.hasCoingeckoKey && typeof key === 'string' && !/[\r\n]/.test(key)) {
-      const r = await requestJson({
-        fetch: (u, init) => fetch(u, init), clock: systemClock, budget: this.budget!, priority: 'interactive', allowedHosts: new Set([COINGECKO_PRO_HOST]),
+      const port = this.cgPlanPort();
+      const session = cgSession({ setting: this.cfg!.coingeckoPlan, start: port.current().plan, apiKey: key, onPlanDetected: (p) => port.detected(p), onAuthFailure: (f) => port.authFailed(f) });
+      const r = await cgRequest({
+        fetch: (u, init) => fetch(u, init), clock: systemClock, budget: this.budget!, priority: 'interactive', allowedHosts: new Set([COINGECKO_PRO_HOST, COINGECKO_DEMO_HOST]),
         timeoutMs: 8000, maxRetries: 0, sleep: defaultSleep, random: defaultRandom, deadlineAtMs: null,
-      }, {
-        provider: 'COINGECKO_REST', route: 'GET /onchain/networks/solana/trending_pools', url: `${this.cfg!.coingeckoBase}/onchain/networks/solana/trending_pools?page=1`,
-        method: 'GET', headers: { [CG_API_KEY_HEADER]: key, accept: 'application/json' }, maxBodyBytes: 400_000,
-      }, []);
+      }, session, { route: 'GET /onchain/networks/solana/trending_pools', path: '/onchain/networks/solana/trending_pools?page=1', maxBodyBytes: 400_000 }, []);
       if (r.ok) {
         const j = r.data as { data?: unknown };
         const majors = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN']);

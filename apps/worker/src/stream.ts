@@ -1,9 +1,15 @@
 import { isSolanaAddress, parseProviderDecimal, type StreamStatus } from '@sentinel/contracts';
+import { CG_PRO_KEY_HEADER, type CgPlan } from '@sentinel/evidence';
 import type { StreamObservation } from './engine';
 
 export interface StreamDeps {
   url: string; // https://stream.coingecko.com/v1 (fetch-upgrade form of wss://)
   apiKey: () => string | null;
+  /**
+   * Effective CoinGecko plan (cgplan.ts); default 'pro'. The WebSocket API needs a paid plan (Basic and above; not on Demo:
+   * https://docs.coingecko.com/websocket), so under 'demo' the stream never connects and the paid-plan key header is never sent.
+   */
+  plan?: () => CgPlan;
   allowed: () => boolean; // live enabled, key present, kill switch off, access not ended, WS budget available
   now: () => number;
   onObservation: (o: StreamObservation) => void;
@@ -71,8 +77,8 @@ export class StreamSupervisor {
   async sync(mints: string[]): Promise<number | null> {
     this.desired = new Set(mints.filter((m) => isSolanaAddress(m)).slice(0, MAX_SUBSCRIPTIONS));
     const now = this.deps.now();
-    if (this.desired.size === 0 || !this.deps.allowed()) {
-      this.close(this.desired.size === 0 ? 'no active watches' : 'stream not allowed (disabled, no key, kill switch, access ended or budget)');
+    if (this.desired.size === 0 || !this.deps.allowed() || !this.paidPlan()) {
+      this.close(this.desired.size === 0 ? 'no active watches' : 'stream not allowed (disabled, no key, plan without WebSocket, kill switch, access ended or budget)');
       this.setState(this.desired.size === 0 ? 'DISCONNECTED' : 'DISABLED', 'sync');
       return null;
     }
@@ -90,14 +96,20 @@ export class StreamSupervisor {
     return now + 30_000;
   }
 
+  /** The WebSocket is a paid-plan feature: never connect (nor send the paid-plan key header) under the Demo plan. */
+  private paidPlan(): boolean {
+    return (this.deps.plan?.() ?? 'pro') === 'pro';
+  }
+
   private async open(): Promise<void> {
     if (this.connecting) return;
     const key = this.deps.apiKey();
     if (!key) { this.setState('DISABLED', 'no key'); return; }
+    if (!this.paidPlan()) { this.setState('DISABLED', 'plan without WebSocket'); return; }
     this.connecting = true;
     this.setState('CONNECTING', 'open');
     try {
-      const headers = { Upgrade: 'websocket', 'x-cg-pro-api-key': key };
+      const headers = { Upgrade: 'websocket', [CG_PRO_KEY_HEADER]: key };
       let ws: WebSocket | null;
       if (this.deps.connect) ws = await this.deps.connect(this.deps.url, headers);
       else {

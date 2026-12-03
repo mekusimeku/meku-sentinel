@@ -45,36 +45,47 @@ export const NEWCOMER_UNITS: Readonly<Partial<Record<Provider, number>>> = { WOR
  * Counters live in Durable Object SQLite, so they survive restarts and deploys.
  */
 export class SqlBudget implements BudgetGate {
+  /**
+   * `caps` may be a function, read at every reservation: the SentinelCore passes the caps of the EFFECTIVE CoinGecko plan
+   * (cgplan.ts: REST caps clamped under Demo), so a plan detected mid-collection applies to the very next attempt. Every
+   * share below (per bucket, per network, background, newcomer reserve) is taken of these effective caps.
+   */
   constructor(
     private readonly db: Db,
-    private readonly caps: BudgetCaps,
+    private readonly capsSource: BudgetCaps | (() => BudgetCaps),
     private readonly now: () => number,
     private readonly gate: (provider: Provider) => BudgetDenial | null, // kill switch, access ended, live disabled
     private readonly bucket: string | null = null,
     private readonly network: string | null = null,
   ) {}
 
+  /** The caps in force now. */
+  get caps(): BudgetCaps {
+    return typeof this.capsSource === 'function' ? this.capsSource() : this.capsSource;
+  }
+
   /**
    * Same shared counters and gate, plus the per-bucket share for `bucket` (see BUCKET_SHARE / NEWCOMER_RESERVE) and, when
    * `network` is given, the per-network share of all buckets of that network (NETWORK_SHARE).
    */
   forBucket(bucket: string, network: string | null = null): SqlBudget {
-    return new SqlBudget(this.db, this.caps, this.now, this.gate, bucket, network);
+    return new SqlBudget(this.db, this.capsSource, this.now, this.gate, bucket, network);
   }
 
   private limits(provider: Provider): Array<{ key: string; cap: number; window: number }> {
+    const caps = this.caps;
     switch (provider) {
       case 'COINGECKO_REST':
         return [
-          { key: 'budget:cg_rest:minute', cap: this.caps.restMinute, window: MINUTE },
-          { key: 'budget:cg_rest:day', cap: this.caps.restDaily, window: DAY },
+          { key: 'budget:cg_rest:minute', cap: caps.restMinute, window: MINUTE },
+          { key: 'budget:cg_rest:day', cap: caps.restDaily, window: DAY },
         ];
       case 'SOLANA_RPC':
-        return [{ key: 'budget:rpc:minute', cap: this.caps.rpcMinute, window: MINUTE }];
+        return [{ key: 'budget:rpc:minute', cap: caps.rpcMinute, window: MINUTE }];
       case 'WORKERS_AI':
-        return [{ key: 'budget:ai:day', cap: this.caps.aiDaily, window: DAY }];
+        return [{ key: 'budget:ai:day', cap: caps.aiDaily, window: DAY }];
       case 'COINGECKO_WS':
-        return [{ key: 'budget:cg_ws:day', cap: this.caps.wsDailyMessages, window: DAY }];
+        return [{ key: 'budget:cg_ws:day', cap: caps.wsDailyMessages, window: DAY }];
     }
   }
 
