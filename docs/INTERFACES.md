@@ -179,16 +179,18 @@ additive for clients unless noted.
   `CG_DEMO_KEY_HEADER` (`x-cg-demo-api-key`); `CG_API_KEY_HEADER` stays as an alias of the paid header. `requestJson` refuses with
   `CONFIG` before any fetch: a key header for a host other than its own, more than one key header, and a key query parameter.
   `HttpRequest` gains `readProviderErrorCode?` (on 401/403 read at most 4 KiB of the body for a numeric `status.error_code`) and
-  `unreportedErrorCodes?` (401/403 attempts with these codes are not reported to the budget gate, so they open no circuit; their
-  budget unit stays spent). `HttpFailure` gains `providerErrorCode?`. A 401/403 failure detail with a code reads
+  `unreportedErrors?: Array<{ status: 401 | 403; code }>` (attempts matching both the status and the code are not reported to the
+  budget gate, so they open no circuit; their budget unit stays spent. Round-2 fix: was `unreportedErrorCodes?`, matched on either
+  status). `HttpFailure` gains `providerErrorCode?`. A 401/403 failure detail with a code reads
   `HTTP 401 (CoinGecko error 10002)`; the provider's message is never kept.
 - `@sentinel/evidence` `cgplan.ts` (new, exported): `CgPlan` (`'pro'|'demo'`), `CgPlanSetting`, `CG_ENDPOINTS` (root, host and key
   header per plan), `CG_ERROR` (10002 / 10005 / 10010 / 10011), `WRONG_ROOT_CODE`, `otherCgPlan`, `cgSession(...)`, `cgRequest(env,
-  session, { route, path, maxBodyBytes, exactNumbers?, timeoutMs? }, calls)` (at most one plan switch per request; the retry reserves
-  budget like every attempt), `cgFailureNote`, `cgRouteLabel`, types `CgSession`, `CgAuthFailure`, `CgAuthReason`
+  session, { route, path, maxBodyBytes, exactNumbers?, timeoutMs? }, calls)` (at most one plan switch per request, on HTTP 401 with
+  the wrong-root code only: a 403 with 10010/10011 is a `WRONG_KEY_TYPE` refusal, reported; the retry reserves budget like every
+  attempt), `cgFailureNote`, `cgRouteLabel`, types `CgSession`, `CgAuthFailure`, `CgAuthReason`
   (`KEY_REJECTED`|`WRONG_KEY_TYPE`), `CgRefusal` (adds `PLAN_RESTRICTED`), `CgRequest`, `CgResult`.
-- `EvidenceDeps.coingecko` gains `plan?: CgPlanSetting` (default `'pro'`, the previous behaviour), `onPlanDetected?(plan)` and
-  `onAuthFailure?(failure)`. `baseUrl` may be either root (`normalizeCgBaseUrl` accepts exactly the two).
+- `EvidenceDeps.coingecko` gains `plan?: CgPlanSetting` (default `'auto'`: it starts at `baseUrl`'s plan and may switch once per
+  request on 10010/10011; pass `'pro'` to keep the old fixed behaviour), `onPlanDetected?(plan)` and `onAuthFailure?(failure)`. `baseUrl` may be either root (`normalizeCgBaseUrl` accepts exactly the two).
 - `ProviderCallRecord.route` of CoinGecko REST calls now ends with ` [<host>]` (e.g. `GET /onchain/networks/solana/tokens/{mint}
   [api.coingecko.com]`), like RPC records. Fact routes are unchanged (fact digests unaffected). Field notes for 401/403 name the
   host and the code: `HTTP 401 (CoinGecko error 10002) from pro-api.coingecko.com: CoinGecko API key missing or rejected`; other
@@ -201,6 +203,9 @@ additive for clients unless noted.
   passes the effective caps (Demo: `min(restRpmCap, 30)`, `min(restDailyCap, 300)`); all shares apply to them. `POST /api/v1/sessions`
   `limits.coingeckoDailyCallsPerClient` / `PerNetwork` follow the effective daily cap.
 - `StreamDeps.plan?: () => CgPlan`: under `demo` the stream never connects and the paid key header is never sent.
+  `StreamDeps.keyConfirmed?: () => boolean` (default true; round-2 fix): while false the stream opens no connection. The SentinelCore
+  passes `CoinGeckoPlan.keyConfirmed(lastRestSuccessAt)`: a fixed plan is confirmed by configuration; under `auto` only a CoinGecko REST
+  success in this Durable Object instance confirms it, so after a restart a Demo key is never sent to the stream as the paid key.
   `StreamReason` gains `PLAN_NOT_SUPPORTED` (health `providers.coingeckoWs.reason`, `GET /api/v1/stream/status` `reason`), checked
   after `ACCESS_ENDED` and before `WS_DISABLED`.
 - `GET /api/v1/health` `providers.coingeckoRest` gains `plan` (`'pro'|'demo'|null`), `planSource` (`'config'|'detected'|'default'|null`)

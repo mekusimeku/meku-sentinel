@@ -40,7 +40,8 @@ purge of this environment: `FAILING` while its latest attempts failed (they retr
 retention purge frees space; `HIGH` from 80 %; `usedPercent` is the share of the guard in 10 % steps (no byte counts, so it says
 nothing about any one session's activity). `status` is `degraded` while it is `FULL`.
 `providers.coingeckoWs` also carries `reason` (additive): why the WebSocket may not run, or `null` while it may (its `state` is then
-`CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it). Values: `KILL_SWITCH`,
+`CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it; under `COINGECKO_API_PLAN=auto`
+also `DISCONNECTED` after a Durable Object start until CoinGecko REST has accepted the key, normally one recheck, 30 s). Values: `KILL_SWITCH`,
 `LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `PLAN_NOT_SUPPORTED` (the CoinGecko plan in
 use is Demo, which has no WebSocket access; additive 2026-12-03), `WS_DISABLED` (operator switch
 `COINGECKO_WS_ENABLED`), `DAILY_MESSAGE_BUDGET_SPENT` (the day's `wsDailyMessagesCap` messages are used; the stream reopens after the

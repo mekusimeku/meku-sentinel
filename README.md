@@ -109,7 +109,7 @@ error codes and sampled latencies (measured from the build container with the ke
 | `GET /onchain/networks/solana/tokens/{mint}/info` | issuer context (listed, GeckoTerminal-verified, honeypot flag) and top-20 holder distribution (beta) |
 | `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour` | AI tool `ohlcv_context_1h` (context only) |
 | `GET /onchain/networks/solana/trending_pools` | demo catalog: one long-tail sample selected by a fixed, outcome-blind rule |
-| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks (paid plan only; under Demo the stream stays off with reason `PLAN_NOT_SUPPORTED` and watches use scheduled rechecks). Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
+| WebSocket `OnchainSimpleTokenPrice` (`wss://stream.coingecko.com/v1`) | price updates for watched mints trigger early rechecks (paid plan only; under Demo the stream stays off with reason `PLAN_NOT_SUPPORTED` and watches use scheduled rechecks; under `auto` it opens only after CoinGecko REST has accepted the key since the Worker last started, so a Demo key is never sent to it). Implemented and tested against fakes; **live verification (G10/G11) is BLOCKED on the key** |
 
 Budgets: 60 REST calls per minute and 5,000 per day on a paid plan, clamped to 30 per minute and 300 per day under Demo (Demo allows
 100 calls per minute and 10,000 credits per month, so this keeps a hosted demo inside the month). Background work is capped at 80 %, and

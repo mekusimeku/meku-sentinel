@@ -61,14 +61,17 @@ nothing to do with these: it does not create, change or approve an API key.
 |---|---|---|
 | `NO_API_KEY` | secret `COINGECKO_API_KEY` is not set (or shorter than 8 characters) | add the secret (table above); setting it redeploys the Worker |
 | `KEY_REJECTED` | CoinGecko refused the key: error 10002 (missing or not accepted) or a 401/403 without a known code | copy the key again from the CoinGecko developer dashboard and replace the secret; check it was not revoked or regenerated |
-| `WRONG_KEY_TYPE` | `COINGECKO_API_PLAN` is pinned to the other plan: 10011 = Demo key while pinned to `pro`, 10010 = paid key while pinned to `demo` | set `COINGECKO_API_PLAN` back to `auto` in `wrangler.jsonc` and deploy, or install a key of the pinned type |
+| `WRONG_KEY_TYPE` | `COINGECKO_API_PLAN` is pinned to the other plan: 10011 = Demo key while pinned to `pro`, 10010 = paid key while pinned to `demo`. Under `auto`: CoinGecko sent 10010/10011 with HTTP 403 instead of the documented 401 (only a 401 switches plans) | pinned: set `COINGECKO_API_PLAN` back to `auto` in `wrangler.jsonc` and deploy, or install a key of the pinned type. Under `auto`: pin the plan of the key you installed (`pro` or `demo`) and deploy, and report the 403 (the call record shows `HTTP 403 (CoinGecko error 1001x)`) |
 | `CIRCUIT_OPEN` | calls paused after rate limiting (429) or repeated failures | none; calls resume when the circuit closes |
 | `ACCESS_ENDED` / `LIVE_DISABLED` / `KILL_SWITCH` | `SENTINEL_ACCESS_ENDS_AT` passed (applies to either plan), live calls off, or kill switch on | see "Access end" and "Kill switch / disable" |
 
 `KEY_REJECTED` and `WRONG_KEY_TYPE` open a 10-minute auth circuit and stay shown until the next successful CoinGecko call, so after
 replacing the secret wait up to 10 minutes and run one assessment, then check health again (do not poll). Under `auto` a Demo key costs
 one refused call (10011 at `pro-api.coingecko.com`) once; it then switches to `api.coingecko.com`, stores `plan: demo`, and opens no
-circuit. Replacing a Demo key with a paid key later is detected the same way (10010). Under Demo the WebSocket is off:
+circuit. Replacing a Demo key with a paid key later is detected the same way (10010). Under `auto` the WebSocket waits, after every
+Durable Object start (each deploy, including a secret change), for the first successful CoinGecko REST call: until then
+`providers.coingeckoWs` reads `DISCONNECTED` with `reason: null` while watches are active, normally for at most one recheck
+interval (30 s). This keeps a newly installed Demo key from being sent to the stream as a paid key. Under Demo the WebSocket is off:
 `providers.coingeckoWs.reason` = `PLAN_NOT_SUPPORTED` is expected, watches re-check over REST, and the REST caps shown in `budget` are
 clamped to 30 per minute and 300 per day. Error 10005 (endpoint not included in the plan) opens no circuit and sets no reason: the
 affected evidence field is `ERROR` with the note "endpoint not included in this CoinGecko API plan", and the decision is never `ALLOW`

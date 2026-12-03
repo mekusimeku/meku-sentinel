@@ -18,6 +18,9 @@ Diagnosis (2026-12-03): the hosted Worker has **no** `COINGECKO_API_KEY` secret,
 `reason: NO_API_KEY`. The code now accepts **either** key type: a paid-plan key (the sponsored Analyst key) or a free CoinGecko
 **Demo** key. The CoinGecko token listing application is separate: it does not create, change or approve an API key, and no API
 key depends on it. No paid subscription is needed for this step.
+Which build: a **paid key works on the current deployment**. A **Demo key works only once the CoinGecko plan support build (branch
+`fx/cg`) is deployed**; the deployment running now knows only `pro-api.coingecko.com` and would refuse a Demo key on every call (error
+10011, then a 10-minute pause). The agent deploys that build and confirms its `buildSha` in `/api/v1/health` before step 7.
 1. Get the key: CoinGecko developer dashboard (coingecko.com → sign in → **Developer's Dashboard**) → copy the API key. A Demo key
    works; it gives REST data only (no WebSocket price stream, lower limits), so the Analyst key is better if you have it.
 2. Open the Worker settings directly:
