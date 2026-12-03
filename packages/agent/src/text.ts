@@ -95,23 +95,24 @@ const ADVICE = new RegExp(
 /**
  * Allegation vocabulary that is never allowed in model prose (final review TOKEN2022-3). A capability is a power someone
  * holds, not evidence of intent: the model may describe what a delegate, authority or program can do, never accuse anyone.
- * Whole words only (anchored on word boundaries), so words that merely start with one of these, such as "drainage",
- * "exploration", "stealth" or "crimson", pass. "scam" and "rug" are refused with the advice vocabulary above.
+ * Each entry is anchored at the start of a word and, for a stem (`\w*`), covers every word that starts with it
+ * ("malicious", "maliciousness", "scammed", "rugpulls", "confiscations"). Stems are chosen so that ordinary words pass:
+ * "drain" and "steal" are whole words only ("drainage", "stealth" pass), "crimin" takes the criminal forms only
+ * ("criminology" passes), "scam" excludes "scamp", "rob" excludes "robust". "scam" and "rug" are also refused with the
+ * advice vocabulary above.
  */
 const ALLEGATION = new RegExp(
-  '\\b(' +
+  '\\b(?:' +
     [
-      'malicious', 'maliciously', 'malice', 'malevolent', 'nefarious',
-      'fraud', 'frauds', 'fraudulent', 'fraudulently', 'fraudster', 'fraudsters', 'defraud', 'defrauds', 'defrauded', 'defrauding',
-      'steal', 'steals', 'stealing', 'stole', 'stolen', 'theft', 'thefts', 'thief', 'thieves',
-      'confiscate', 'confiscates', 'confiscated', 'confiscating', 'confiscation', 'confiscatory',
+      'malic\\w*', 'malevolen\\w*', 'nefarious\\w*',
+      'fraud\\w*', 'defraud\\w*', 'scam(?!p)\\w*', 'swindl\\w*', 'grift\\w*', 'con artists?',
+      'steal', 'steals', 'stealer', 'stealers', 'stealing', 'stole', 'stolen', 'theft\\w*', 'thie(?:f|v)\\w*',
+      'rob', 'robs', 'robbed', 'robbing', 'robber\\w*', 'loot\\w*', 'plunder\\w*', 'siphon\\w*', 'embezzl\\w*',
+      'extort\\w*', 'launder\\w*', 'confiscat\\w*',
       'drain', 'drains', 'drained', 'draining', 'drainer', 'drainers',
-      'honeypot', 'honeypots', 'honey pot', 'honey-pot',
-      'exploit', 'exploits', 'exploited', 'exploiting', 'exploitation', 'exploitative', 'exploiter', 'exploiters',
-      'criminal', 'criminals', 'criminally', 'crime', 'crimes',
-      'ponzi', 'pyramid scheme', 'scams', 'scammer', 'scammers', 'scammy', 'rugged', 'rug pull', 'rug-pull', 'rugpulled',
-      'swindle', 'swindles', 'swindled', 'swindler', 'con artist', 'embezzle', 'embezzled', 'embezzlement',
-      'illicit', 'predatory', 'deceptive', 'deceive', 'deceives', 'deceived', 'cheat', 'cheats', 'cheated', 'cheating',
+      'honey[- ]?pot\\w*', 'exploit\\w*', 'rug[- ]?pull\\w*', 'rugged', 'pump[- ]and[- ]dump\\w*', 'ponzi\\w*', 'pyramid schemes?',
+      'crimin(?:al|als|ally|ality)', 'crimes?', 'crook\\w*', 'illegal\\w*', 'illicit\\w*', 'unlawful\\w*', 'predator\\w*',
+      'decei\\w*', 'decept\\w*', 'dishonest\\w*', 'cheat\\w*', 'manipulat\\w*', 'shady', 'traps?', 'hackers?', 'bad actors?',
     ].join('|') +
     ')\\b',
   'i',

@@ -54,11 +54,19 @@ dropped and recorded in `rejected`, and the server sentences always remain.
    uncertainties from the same captures still pass.
 
 6. No allegations (`POLICY_OVERRIDE`, detail "contains allegation wording", final review TOKEN2022-3, 2026-12-03): a
-   capability is a power someone holds, never evidence of intent. Refused whole words (word boundaries, so
-   "drainage", "exploration" or "stealth" pass): malicious, malice, nefarious, fraud, fraudulent, defraud, steal,
-   stole, stolen, theft, thief, confiscate, confiscation, drain, drained, honeypot, exploit, exploitation, criminal,
-   crime, ponzi, pyramid scheme, scammer, rugged, rug pull, swindle, embezzle, illicit, predatory, deceptive, cheat
-   and their close variants (scam and rug are already refused by rule 4). The EXPLAIN prompt says the same (rule 6:
+   capability is a power someone holds, never evidence of intent. Refused (`packages/agent/src/text.ts`, `ALLEGATION`),
+   anchored at the start of a word; a stem written `x*` refuses every word that starts with it:
+   - stems: malic\*, malevolen\*, nefarious\*, fraud\*, defraud\*, scam\* (not scamp), swindl\*, grift\*, theft\*,
+     thief\* / thiev\*, robber\*, loot\*, plunder\*, siphon\*, embezzl\*, extort\*, launder\*, confiscat\*,
+     honeypot\* (also "honey pot", "honey-pot"), exploit\*, rugpull\* (also "rug pull", "rug-pull"), pump and dump\*,
+     ponzi\*, crook\*, illegal\*, illicit\*, unlawful\*, predator\*, decei\*, decept\*, dishonest\*, cheat\*, manipulat\*;
+   - whole words only: steal, steals, stealer(s), stealing, stole, stolen, rob, robs, robbed, robbing, drain, drains,
+     drained, draining, drainer(s), criminal, criminals, criminally, criminality, crime(s), rugged, pyramid scheme(s),
+     con artist(s), shady, trap(s), hacker(s), bad actor(s).
+
+   So "drainage", "stealth", "robust" (refused by rule 4 anyway), "criminology", "scampi", "trapezoid" and "exploration"
+   are not allegation wording (scam and rug are also refused by rule 4). Close variants are pinned by unit tests
+   (`packages/agent/test/text.test.ts`, "allegation wording is refused"). The EXPLAIN prompt says the same (rule 6:
    describe a capability only as a power an authority, delegate or program holds; a provider listing is not vetting
    of the issuer), and the EXPLAIN input lists the capabilities that triggered the decision as server labels
    (`capabilities[]`: name, class, disposition, active, evidence ids; no addresses or numbers), so the model can
