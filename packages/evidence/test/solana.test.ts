@@ -106,7 +106,8 @@ describe('rpcCall (fixture, fake fetch)', () => {
       await vi.advanceTimersByTimeAsync(RPC_HEAVY_ATTEMPT_MS - RPC_FAILOVER_ATTEMPT_MS);
       expect(await p).toMatchObject({ ok: false, status: 'ERROR' });
       expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT']); // one attempt, so one circuit failure at most
-      expect(f.budget.reports.filter((r) => r.outcome === 'TIMEOUT')).toHaveLength(1);
+      // reported, but never counted toward the shared RPC circuit (overlapping heavy reads must not open it)
+      expect(f.budget.reports.filter((r) => r.outcome === 'TIMEOUT')).toEqual([{ provider: 'SOLANA_RPC', outcome: 'TIMEOUT', httpStatus: null, circuit: false }]);
     } finally {
       vi.useRealTimers();
     }
@@ -142,6 +143,7 @@ describe('rpcCall (fixture, fake fetch)', () => {
       await vi.advanceTimersByTimeAsync(3 * RPC_FAILOVER_ATTEMPT_MS + 1_000);
       expect(await p).toMatchObject({ ok: false, status: 'ERROR' });
       expect(calls.map((c) => c.outcome)).toEqual(['TIMEOUT', 'TIMEOUT', 'TIMEOUT']);
+      expect(f.budget.reports.filter((r) => r.outcome === 'TIMEOUT').every((r) => !('circuit' in r))).toBe(true); // still counted
     } finally {
       vi.useRealTimers();
     }

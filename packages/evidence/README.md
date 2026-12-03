@@ -65,10 +65,11 @@ Worker passes 10 s for interactive and 20 s for background collections; without 
 - RPC failover: while a later endpoint can still be tried, a 429 fails fast (no retry, 3.5 s attempt). If every later endpoint
   then fails or cannot prove mainnet, the first proven endpoint that only rate-limited gets one ordinary attempt with the normal
   429 retries (hosted, 2026-12-03: the only proven public endpoint 429'd the base64 mint read after serving the jsonParsed one).
-- `getTokenLargestAccounts` is slow by nature for widely held mints (Helius, JUP: 2-4 s). It gets one attempt of up to 6 s per
-  endpoint (clamped by the collection deadline) and a TIMEOUT is not retried, so one slow answer can no longer add three
-  consecutive failures to the shared RPC circuit (hosted, 2026-12-03: that opened the circuit for 30 s and every later
-  assessment lost its network check). Missing holder data is covered by CoinGecko holder data (policy C2).
+- `getTokenLargestAccounts` is slow by nature for widely held mints (Helius, JUP: about 1.3-5.9 s, sometimes over 6 s). It
+  gets one attempt of up to 6 s per endpoint (clamped by the collection deadline), a TIMEOUT is not retried, and its failures
+  are reported with `circuit: false` (`circuitExempt`): recorded in provider health but never counted toward the shared RPC
+  circuit, also when assessments overlap (hosted, 2026-12-03: three such failures in a row opened the circuit for 30 s and
+  every later assessment lost its network check). Missing holder data is covered by CoinGecko holder data (policy C2).
 - Redirects are never followed: `redirect: 'manual'` and any non-2xx is an error (Workers reject
   `redirect: 'error'`).
 

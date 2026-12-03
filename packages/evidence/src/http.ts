@@ -81,6 +81,12 @@ export interface HttpRequest {
    * the collection budget again and adds consecutive failures to the provider circuit (hosted, 2026-12-03).
    */
   noRetryOnTimeout?: boolean;
+  /**
+   * Failures of this request are reported to the budget with `circuit: false`: recorded in provider health but not counted toward
+   * the shared provider circuit. For a method whose loss other evidence covers (hosted, 2026-12-03: three overlapping heavy-read
+   * timeouts still opened the shared Solana RPC circuit, so every later assessment lost its network check).
+   */
+  circuitExempt?: boolean;
   /** Per-attempt timeout for this request, capped by env.timeoutMs (e.g. shorter for RPC endpoints that have a fallback). */
   timeoutMs?: number;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
@@ -309,9 +315,10 @@ export function gateDenial(reason: string): { outcome: Extract<FailureOutcome, '
   return { outcome: 'BUDGET_DENIED', detail: `budget denied (${/^[A-Z_]{1,40}$/.test(reason) ? reason : 'UNKNOWN'})` };
 }
 
-async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOutcome, httpStatus: number | null): Promise<void> {
+async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOutcome, httpStatus: number | null, circuitExempt = false): Promise<void> {
   try {
-    await env.budget.report(provider, outcome, httpStatus);
+    if (circuitExempt) await env.budget.report(provider, outcome, httpStatus, { circuit: false });
+    else await env.budget.report(provider, outcome, httpStatus);
   } catch {
     /* a failing budget store must never break evidence collection */
   }
@@ -361,7 +368,7 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
     const handled = r.errorCode !== undefined && req.unreportedErrors?.some((e) => e.status === r.httpStatus && e.code === r.errorCode) === true;
-    if (!handled) await safeReport(env, req.provider, r.outcome, r.httpStatus);
+    if (!handled) await safeReport(env, req.provider, r.outcome, r.httpStatus, req.circuitExempt === true && r.outcome !== 'OK');
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
     if (r.errorCode !== undefined) failure.providerErrorCode = r.errorCode;

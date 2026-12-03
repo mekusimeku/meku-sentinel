@@ -1,4 +1,4 @@
-import type { BudgetDenial, BudgetGate, BudgetPriority, ProviderCallRecord } from '@sentinel/contracts';
+import type { BudgetDenial, BudgetGate, BudgetPriority, BudgetReportOptions, ProviderCallRecord } from '@sentinel/contracts';
 import type { Db } from './db';
 import { DAY, MINUTE, consumeInTx, peek } from './counters';
 
@@ -133,7 +133,7 @@ export class SqlBudget implements BudgetGate {
     return ok === null ? { ok: true } : { ok: false, reason: ok as BudgetDenial };
   }
 
-  report(provider: Provider, outcome: ProviderCallRecord['outcome'], httpStatus: number | null): void {
+  report(provider: Provider, outcome: ProviderCallRecord['outcome'], httpStatus: number | null, opts?: BudgetReportOptions): void {
     const now = this.now();
     if (outcome === 'OK') {
       this.db.run(
@@ -156,6 +156,9 @@ export class SqlBudget implements BudgetGate {
     );
     // An RPC endpoint refusing (403/429) is handled by ordered per-method failover; it must not trip the shared RPC circuit.
     if (provider === 'SOLANA_RPC' && (httpStatus === 403 || httpStatus === 429)) return;
+    // A failure the caller marked as covered by other evidence (getTokenLargestAccounts: CoinGecko holders, policy C2) is
+    // recorded above but never counts toward the shared circuit (hosted, 2026-12-03: overlapping heavy-read timeouts opened it).
+    if (opts?.circuit === false) return;
     const row = this.db.first<{ consecutive_failures: number }>('SELECT consecutive_failures FROM circuits WHERE provider = ?', provider);
     const failures = (row?.consecutive_failures ?? 0) + 1;
     let openFor = 0;

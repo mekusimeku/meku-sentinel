@@ -27,9 +27,10 @@ export type RpcMethod = keyof typeof RPC_ROUTES;
 export const RPC_FAILOVER_ATTEMPT_MS = 3_500;
 /**
  * `getTokenLargestAccounts` is slow by nature for widely held mints: a keyed endpoint (Helius, hosted 2026-12-03) answered it
- * for JUP in 2-4 s, so the 3.5 s failover cap timed it out and the retries opened the shared RPC circuit for 30 s, degrading
- * every assessment after it. It gets one attempt of up to 6 s per endpoint (still clamped by the collection deadline) and no
- * retry after a TIMEOUT; other failures keep the usual handling. Its loss is covered by CoinGecko holder data (policy C2).
+ * for JUP in about 1.3-5.9 s and sometimes not within 6 s, so the 3.5 s failover cap timed it out and the retries opened the
+ * shared RPC circuit for 30 s, degrading every assessment after it. It gets one attempt of up to 6 s per endpoint (still
+ * clamped by the collection deadline), no retry after a TIMEOUT, and its failures never count toward the shared circuit
+ * (`circuitExempt`; overlapping assessments must not add them up either). Its loss is covered by CoinGecko holder data (C2).
  */
 export const RPC_HEAVY_ATTEMPT_MS = 6_000;
 
@@ -117,6 +118,7 @@ export async function rpcCall(
       // largest-accounts read gets one longer attempt instead (RPC_HEAVY_ATTEMPT_MS).
       timeoutMs: method === 'getTokenLargestAccounts' ? RPC_HEAVY_ATTEMPT_MS : opts.failoverAvailable === true ? RPC_FAILOVER_ATTEMPT_MS : undefined,
       noRetryOnTimeout: method === 'getTokenLargestAccounts',
+      circuitExempt: method === 'getTokenLargestAccounts',
     },
     calls,
   );

@@ -314,7 +314,7 @@ export interface FakeEnv {
   clock: ReturnType<typeof fixedClock>;
   fetch: FetchLike;
   log: FetchLogEntry[];
-  budget: BudgetGate & { reserves: Array<{ provider: string; priority: BudgetPriority }>; reports: Array<{ provider: string; outcome: ProviderCallRecord['outcome']; httpStatus: number | null }> };
+  budget: BudgetGate & { reserves: Array<{ provider: string; priority: BudgetPriority }>; reports: Array<{ provider: string; outcome: ProviderCallRecord['outcome']; httpStatus: number | null; circuit?: boolean | undefined }> };
   sleeps: number[];
   deps(over?: Partial<EvidenceDeps>): EvidenceDeps;
 }
@@ -362,7 +362,7 @@ export function fakeEnv(world: World, faults: Fault[] = [], opts: { delayMs?: nu
   const counts = new Map<Endpoint, number>();
   const sleeps: number[] = [];
   const reserves: Array<{ provider: string; priority: BudgetPriority }> = [];
-  const reports: Array<{ provider: string; outcome: ProviderCallRecord['outcome']; httpStatus: number | null }> = [];
+  const reports: Array<{ provider: string; outcome: ProviderCallRecord['outcome']; httpStatus: number | null; circuit?: boolean | undefined }> = [];
   const budget = {
     reserves,
     reports,
@@ -374,8 +374,8 @@ export function fakeEnv(world: World, faults: Fault[] = [], opts: { delayMs?: nu
       reserves.push({ provider, priority });
       return { ok: true as const };
     },
-    report(provider: ProviderCallRecord['provider'], outcome: ProviderCallRecord['outcome'], httpStatus: number | null) {
-      reports.push({ provider, outcome, httpStatus });
+    report(provider: ProviderCallRecord['provider'], outcome: ProviderCallRecord['outcome'], httpStatus: number | null, opts?: { circuit?: boolean }) {
+      reports.push(opts === undefined ? { provider, outcome, httpStatus } : { provider, outcome, httpStatus, circuit: opts.circuit });
     },
   };
 

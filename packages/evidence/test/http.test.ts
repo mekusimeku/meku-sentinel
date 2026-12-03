@@ -12,7 +12,7 @@ type Script = Array<(init: RequestInit | undefined) => Promise<Response> | Respo
 function env(script: Script, over: Partial<HttpEnv> = {}) {
   const clock = fixedClock(1_800_000_000_000);
   const reserves: string[] = [];
-  const reports: Array<[string, string, number | null]> = [];
+  const reports: Array<[string, string, number | null] | [string, string, number | null, { circuit?: boolean }]> = [];
   const sleeps: number[] = [];
   let i = 0;
   const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -30,8 +30,8 @@ function env(script: Script, over: Partial<HttpEnv> = {}) {
         reserves.push(p);
         return { ok: true };
       },
-      report(p, o, s) {
-        reports.push([p, o, s]);
+      report(p, o, s, opts) {
+        reports.push(opts === undefined ? [p, o, s] : [p, o, s, opts]);
       },
     },
     priority: 'interactive',
@@ -192,6 +192,16 @@ describe('requestJson (unit, fake fetch)', () => {
     const calls2: ProviderCallRecord[] = [];
     expect((await requestJson(t2.e, req({ noRetryOnTimeout: true }), calls2)).ok).toBe(true);
     expect(calls2.map((c) => c.outcome)).toEqual(['HTTP_ERROR', 'OK']);
+  });
+
+  it('circuitExempt: every failure is reported with circuit: false, an OK is reported as usual', async () => {
+    const t = env([() => new Response('busy', { status: 503 }), json({ ok: 1 })]);
+    const calls: ProviderCallRecord[] = [];
+    expect((await requestJson(t.e, req({ circuitExempt: true }), calls)).ok).toBe(true);
+    expect(t.reports).toEqual([['COINGECKO_REST', 'HTTP_ERROR', 503, { circuit: false }], ['COINGECKO_REST', 'OK', 200]]);
+    const t2 = env([() => new Response('busy', { status: 503 }), json({ ok: 1 })]);
+    await requestJson(t2.e, req(), []);
+    expect(t2.reports).toEqual([['COINGECKO_REST', 'HTTP_ERROR', 503], ['COINGECKO_REST', 'OK', 200]]); // default unchanged
   });
 
   it('TIMEOUT also covers a body that stalls after headers', async () => {

@@ -534,9 +534,16 @@ export interface ApiErrorBody {
 /** Budget gate shared by every provider path (REST, RPC, AI). Persisted by the server. */
 export type BudgetPriority = 'interactive' | 'background';
 export type BudgetDenial = 'MINUTE_CAP' | 'DAILY_CAP' | 'CIRCUIT_OPEN' | 'ACCESS_ENDED' | 'DISABLED';
+/**
+ * `circuit: false` records a failure in provider health without counting it toward the provider circuit (a method that is slow
+ * by nature and whose loss other evidence covers must not cut off every other call to that provider).
+ */
+export interface BudgetReportOptions {
+  circuit?: boolean;
+}
 export interface BudgetGate {
   reserve(provider: ProviderCallRecord['provider'], units: number, priority: BudgetPriority): Promise<{ ok: true } | { ok: false; reason: BudgetDenial }>;
-  report(provider: ProviderCallRecord['provider'], outcome: ProviderCallRecord['outcome'], httpStatus: number | null): Promise<void> | void;
+  report(provider: ProviderCallRecord['provider'], outcome: ProviderCallRecord['outcome'], httpStatus: number | null, opts?: BudgetReportOptions): Promise<void> | void;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
