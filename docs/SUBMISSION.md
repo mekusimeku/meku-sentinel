@@ -6,8 +6,8 @@ Status: READY FOR THE FOUNDER (release `561271e`, deployed, 2026-12-03). `apps/`
 submitted or posted by the build agent.
 
 ## Founder steps still open (docs/FOUNDER_STEPS.md)
-1. Create the release tag `v1.0.0` at `561271e` on GitHub (the build session cannot push tags: TAG-561271e) and confirm the two
-   publication decisions (docs/FOUNDER_STEPS.md C.5). Then make https://github.com/mekusimeku/meku-sentinel public. It is private now, with the full history on `main` and `integration`
+1. Confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub (the build session cannot
+   push tags: TAG-561271e; docs/FOUNDER_STEPS.md C.5). Then make https://github.com/mekusimeku/meku-sentinel public. It is private now, with the full history on `main` and `integration`
    (G26, G37).
 2. Enable GitHub Actions for the repository, so the registered `ci` workflow runs on push (CI-561271e, CI-bb1329f, G33).
 3. Check the `sentinel.meku.farm` forward (DOMAIN-bb1329f, DOMAIN-561271e). It must be a 301/302 redirect to the workers.dev URL; masked or iframe
@@ -27,7 +27,7 @@ submitted or posted by the build agent.
 |---|---|
 | Live app | https://meku-sentinel.mekusi-team.workers.dev (the canonical URL and the receipt issuer) |
 | Public repository | https://github.com/mekusimeku/meku-sentinel ⟨private until the founder makes it public⟩ |
-| Deployed commit | `561271eba4c13e963c7864096e134fe441797fce`, release tag `v1.0.0` (created on GitHub by the founder, docs/FOUNDER_STEPS.md C.5; live at `/api/v1/health` → `buildSha`, status `ok`; DEPLOY-561271e) |
+| Deployed commit | `561271eba4c13e963c7864096e134fe441797fce`, release tag `v1.0.0` ⟨not on GitHub yet: the founder creates it, docs/FOUNDER_STEPS.md C.5, TAG-561271e⟩. Live at `/api/v1/health` → `buildSha` 561271e (DEPLOY-561271e); `status` can read `degraded` until the next successful Solana RPC call (HEALTH-561271e, see Limitations) |
 | Custom domain | `https://sentinel.meku.farm` ⟨a forward the founder configured at meku.farm's DNS provider; not verified yet (DOMAIN-bb1329f, DOMAIN-561271e). Use the workers.dev URL in the form until it is checked. Receipts are issued by the workers.dev origin⟩ |
 | Demo video (≤ 3 min) | ⟨founder records; script in docs/VIDEO_SCRIPT.md⟩ |
 | MCP endpoint | https://meku-sentinel.mekusi-team.workers.dev/mcp (guest session; see docs/MCP.md) |
@@ -99,7 +99,8 @@ in NOTICE.md.
   output, and 0 matches in the deployed bundle (SCAN-DEPLOYED-561271e).
 - CI: the `ci` workflow is on GitHub and registered, but no run has started on push (CI-561271e, CI-bb1329f; waiting on the founder
   enabling GitHub Actions). No CI result is claimed. The same steps pass from a clean clone (TESTS-561271e).
-- Hosted, at the release commit (ledger rows DEPLOY-, HC-, OVERLAP-, RPC-32603-, G22-, G36-, LIVE-MARKET-, ROLLBACK-561271e):
+- Hosted, at the release commit (ledger rows DEPLOY-, HC-, OVERLAP-, RPC-32603-, G22-, G36-, LIVE-MARKET-, HEALTH-561271e; the
+  rollback drill ROLLBACK-561271e ran in local workerd, not hosted):
   - autonomous watch with rechecks every 30 s (6 assessments: the start and 5 rechecks), an adverse-recheck revocation, then
     revoked on expiry; SSE with resume
   - Challenge Lab revocation and live-verifier refusal
@@ -134,8 +135,9 @@ in NOTICE.md.
   medium-or-higher finding) that found the overlapping-assessment case fixed in 561271e (PREPUB-364e976). It is not a human audit.
 
 ## Limitations (state these in the submission)
-- Hosted health reads `status: degraded` with `solanaRpc: DEGRADED` whenever the most recent Solana RPC call failed, for example a
-  JUP top-accounts -32603 or a fallback's 429/403, until the next successful RPC call (HEALTH-561271e). No circuit is open then
+- Hosted health reads `status: degraded` with `solanaRpc: DEGRADED` whenever the most recent Solana RPC call failed, for example a fallback's 429/403 or a timeout during failover
+  (a JSON-RPC error such as Helius' -32603 arrives as HTTP 200 and counts as a transport success), until the next successful RPC
+  call (HEALTH-561271e). No circuit is open then
   (`DOWN` would say so), and assessments run normally.
 - Workers AI runs under a 50-unit daily cap with per-client shares. When a share is used up, or slow evidence leaves no time, the
   trace says so and only server sentences are shown. The decision never depends on the AI.

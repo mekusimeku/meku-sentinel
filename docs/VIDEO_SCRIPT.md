@@ -1,7 +1,7 @@
 # Demo video script (≤ 180 s, record the actual hosted build only)
 
 Rules:
-- **Precondition: record only after** `GET /api/v1/health` shows `coingeckoRest: OK` (the CoinGecko key is installed as a Worker secret)
+- **Precondition: record only after** `GET /api/v1/health` shows `providers.coingeckoRest.state` `OK` (`curl -s https://meku-sentinel.mekusi-team.workers.dev/api/v1/health | jq .providers.coingeckoRest`) (the CoinGecko key is installed as a Worker secret)
   **and** `GET /api/v1/demo/mints` lists a long-tail sample. Without the key there are no pools, trades, WebSocket updates or AI tools to
   show. If you must record before that, replace the 00:15–00:55 segment with an honest "degraded" segment showing the REVIEW reasons,
   the health badge and the server timeline, and say why.

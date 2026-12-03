@@ -1,6 +1,6 @@
 # STATUS: MEKU SENTINEL (kept current; used to resume work)
 
-Updated 2026-12-03 ~11:40 UTC by the lead. Release: code commit `561271e` (561271eba4c13e963c7864096e134fe441797fce), deployed
+Updated 2026-12-03 ~12:40 UTC by the lead. Release: code commit `561271e` (561271eba4c13e963c7864096e134fe441797fce), deployed
 and verified. `main` = `integration`. Commits after `561271e` change only docs (ledger, evidence files, release docs) and
 `scripts/live-market-sample.mjs` (new `--parallel` option, evidence tooling); apps/ and packages/ at `main` HEAD equal `561271e`.
 The release tag `v1.0.0` exists locally at `561271e`; the build session's git proxy refuses tag pushes (HTTP 403, TAG-561271e),
@@ -12,7 +12,8 @@ circuit reporting (apps/worker/src/budget.ts, packages/contracts), the provider-
 tests/unit/rpc-heavy-circuit.test.ts.
 
 ## Hosted
-- Deployed `561271e` at https://meku-sentinel.mekusi-team.workers.dev (`/api/v1/health` `buildSha` 561271e, status `ok`), through
+- Deployed `561271e` at https://meku-sentinel.mekusi-team.workers.dev (`/api/v1/health` `buildSha` 561271e; status `ok` right after deploy and during the battery,
+  DEPLOY-561271e and OVERLAP-561271e; `degraded` with solanaRpc DEGRADED and no circuit open at 12:09:49Z, HEALTH-561271e), through
   the hash-verified relay (DEPLOY-561271e: manifest 1d6e6cb1…bbda, bundle e4266c1e…510f, secrets kept). Policy
   `demo-conservative-v1`, hash `3fb6309a…ebf3`. The workers.dev URL is the canonical URL and the receipt issuer.
 - Custom domain https://sentinel.meku.farm: a forward the founder configured at meku.farm's DNS provider. Not verified: the
@@ -67,8 +68,9 @@ tests/unit/rpc-heavy-circuit.test.ts.
   are fixed in the docs; its low items are maintenance notes in that row.
 
 ## Known limitations (documented, not blocking)
-- Hosted health reads `status: degraded` with `solanaRpc: DEGRADED` whenever the most recent Solana RPC call failed, for example a
-  JUP top-accounts -32603 or a fallback's 429/403, until the next successful RPC call (HEALTH-561271e). No circuit is open then
+- Hosted health reads `status: degraded` with `solanaRpc: DEGRADED` whenever the most recent Solana RPC call failed, for example a fallback's 429/403 or a timeout during failover
+  (a JSON-RPC error such as Helius' -32603 arrives as HTTP 200 and counts as a transport success), until the next successful RPC
+  call (HEALTH-561271e). No circuit is open then
   (`DOWN` would say so), and assessments run normally.
 - The keyless public Solana RPCs, now only fallbacks after Helius, still answer Cloudflare egress with 429/403 (HC-561271e,
   RPC-32603-561271e). If Helius fails, SENTINEL fails closed.
@@ -81,9 +83,9 @@ tests/unit/rpc-heavy-circuit.test.ts.
   PREPUB-364e976.
 
 ## Founder actions (docs/FOUNDER_STEPS.md)
-1. Create the release tag `v1.0.0` at `561271e` on GitHub and confirm the publication decisions (docs/FOUNDER_STEPS.md C.5), then
-   make https://github.com/mekusimeku/meku-sentinel public. The founder created it; it is private now, with the full history on
-   `main` and `integration` (G26/G37).
+1. Confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub (docs/FOUNDER_STEPS.md C.5;
+   not on GitHub yet, TAG-561271e), then make https://github.com/mekusimeku/meku-sentinel public. The founder created the
+   repository; it is private now, with the full history on `main` and `integration` (G26/G37).
 2. Enable GitHub Actions for the repository, so the registered `ci` workflow runs on push (CI-561271e, CI-bb1329f, G33).
 3. Check the `sentinel.meku.farm` forward (DOMAIN-bb1329f, DOMAIN-561271e). It must be a 301/302 redirect to the workers.dev URL; masked or iframe
    forwarding cannot work, because the app sends CSP `frame-ancestors 'none'`. Receipts are issued by the workers.dev origin.

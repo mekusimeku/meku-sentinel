@@ -22,7 +22,8 @@ configured policy at this instant"*. It is not financial advice, not a guarantee
 > **Current hosted state (read this first).** The hosted Worker runs release `561271e` with the CoinGecko API key installed
 > (paid plan): live CoinGecko onchain market data, WebSocket price triggers during watches, holder data, AI PLAN with read-only
 > tools, and AI EXPLAIN. Solana reads go to the founder's keyed Helius mainnet endpoint first, with public endpoints as ordered
-> fallbacks; health read `ok` after the release battery (ledger HC-561271e, OVERLAP-561271e). When evidence is missing, stale or conflicting,
+> fallbacks; health read `ok` right after deploy and during the release battery (ledger DEPLOY-561271e, OVERLAP-561271e), and
+> `degraded` after it (solanaRpc DEGRADED because the last Solana RPC call had failed; no circuit open; HEALTH-561271e). When evidence is missing, stale or conflicting,
 > SENTINEL fails closed (`REVIEW`, with reasons) and never guesses. Workers AI runs under a small daily cap with per-client shares;
 > when a share is used up, the decision still comes from the policy and only server sentences are shown. `GET /api/v1/health` shows
 > each provider's state. The canonical URL and receipt issuer is `https://meku-sentinel.mekusi-team.workers.dev`. A forward from
@@ -39,21 +40,23 @@ configured policy at this instant"*. It is not financial advice, not a guarantee
 
 ## 30-second quickstart (hosted)
 Needs `curl` and `jq`; the verification step also needs a clone of this repository and Node.js >= 22.18 (no `pnpm install`). Run
-both blocks from the clone's root, back to back: a receipt lives at most 30 s.
+both blocks from the clone's root, back to back: a receipt lives at most 30 s. The files go to a temporary directory, so the clone
+stays clean for `pnpm test:all` (a run with untracked files counts as dirty).
 ```bash
 BASE=https://meku-sentinel.mekusi-team.workers.dev
+Q=$(mktemp -d)   # quickstart output stays outside the clone
 TOKEN=$(curl -s -X POST $BASE/api/v1/sessions -H 'content-type: application/json' -d '{}' | jq -r .sessionToken)   # guest session, no signup
 curl -s -X POST $BASE/api/v1/assessments -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"chain":"solana","mint":"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN","side":"ACQUIRE","usdNotional":"250","policyId":"demo-conservative-v1","requestId":"demo_req_0001"}' \
-  > assessment.json
-jq '.assessment | {decision, coverage, reasons: [.reasons[].code], ai: .agent.status, receipt: .receipt.payload.receiptId}' assessment.json
-jq '.assessment.receipt' assessment.json > receipt.json
-jq '.assessment.intent' assessment.json > intent.json
+  > $Q/assessment.json
+jq '.assessment | {decision, coverage, reasons: [.reasons[].code], ai: .agent.status, receipt: .receipt.payload.receiptId}' $Q/assessment.json
+jq '.assessment.receipt' $Q/assessment.json > $Q/receipt.json
+jq '.assessment.intent' $Q/assessment.json > $Q/intent.json
 POLICY_HASH=$(curl -s $BASE/api/v1/policies/demo-conservative-v1 | jq -r .hash)
 ```
 Then verify the receipt independently, within its 30 s lifetime (exit code 0 = proceed, 1 = refuse, 2 = usage or environment error):
 ```bash
-node packages/client/src/cli.ts verify --receipt receipt.json --intent intent.json --origin $BASE \
+node packages/client/src/cli.ts verify --receipt $Q/receipt.json --intent $Q/intent.json --origin $BASE \
   --policy-hash "$POLICY_HASH" --max-ttl-sec 30   # Node >= 22.18
 ```
 SENTINEL issues receipts valid for at most 30 s. `--max-ttl-sec` is the verifier's own bound on a receipt's lifetime: the CLI defaults
@@ -201,7 +204,8 @@ packages/evidence/test/live.coingecko.test.ts tests/live/chain.live.test.ts` (`C
   with JSON-RPC error -32603 instead (RPC-32603-561271e). That field is then `ERROR` and CoinGecko top-20 holder data stands in
   (`CONCENTRATION_FROM_HOLDERS`; HC-561271e, LIVE-MARKET-561271e, RPC-32603-561271e). If neither source is available, SENTINEL
   fails closed (`REVIEW`, with reasons) instead of guessing.
-- Failures of `getTokenLargestAccounts` are recorded in provider health but never count toward the shared Solana RPC circuit, so
+- Failures of `getTokenLargestAccounts` are recorded in provider health (a JSON-RPC error such as -32603 arrives as HTTP 200 and
+  counts there as a transport success) but never count toward the shared Solana RPC circuit, so
   slow top-accounts reads, even from overlapping assessments, cannot cut off the other Solana reads (fixed in `561271e`,
   PREPUB-364e976). Live, three JUP assessments sent at once had two top-accounts timeouts and 0 `CIRCUIT_OPEN` (OVERLAP-561271e).
   The case of three overlapping timeouts is covered by `tests/unit/rpc-heavy-circuit.test.ts`, not by a live run.
@@ -216,7 +220,7 @@ packages/evidence/test/live.coingecko.test.ts tests/live/chain.live.test.ts` (`C
 [docs/INTERFACES.md](docs/INTERFACES.md) · [docs/RUNBOOK.md](docs/RUNBOOK.md) (deploy, rollback, kill switch)
 
 ## Release status
-Release `561271e` (release tag `v1.0.0`, created on GitHub by the founder: docs/FOUNDER_STEPS.md C.5), deployed through the hash-verified relay and verified on the hosted app on 2026-12-03: health
+Release `561271e` (release tag `v1.0.0`, local only until the founder creates it on GitHub: docs/FOUNDER_STEPS.md C.5, TAG-561271e), deployed through the hash-verified relay and verified on the hosted app on 2026-12-03: health
 `buildSha` 561271e, status `ok` (DEPLOY-561271e; details in [STATUS.md](STATUS.md) and [docs/EVIDENCE_LEDGER.md](docs/EVIDENCE_LEDGER.md)).
 Later commits on `main` change only documentation, evidence files and one evidence script (`scripts/live-market-sample.mjs`, new
 `--parallel` option); `apps/` and `packages/` at `main` HEAD are identical to `561271e`. History: `9144faa` (previous release) →
@@ -246,7 +250,9 @@ the provider-fault matrix test was updated, `tests/unit/rpc-heavy-circuit.test.t
   enabling GitHub Actions so CI runs, the video). NOT_RUN: G40 (form submission, a founder step) and G30 (no iPhone hardware test;
   browser emulation only; an optional founder check). G11 (no live provider-side WebSocket drop observed) and G31 (no written
   confirmation of CoinGecko's retention terms) are documented gaps. The ledger's gate table lists each one.
-- Founder steps still open: make the GitHub repository public (it is private now), enable GitHub Actions, check the
+- Founder steps still open: confirm the two publication decisions, then create the release tag `v1.0.0` at `561271e` on GitHub
+  (the build session cannot push tags: TAG-561271e; docs/FOUNDER_STEPS.md C.5), then make the GitHub repository public (it is
+  private now), enable GitHub Actions, check the
   `sentinel.meku.farm` forward (it must redirect to the workers.dev URL; a masked or framed forward cannot work because the app
   sends `frame-ancestors 'none'`), record the video ([docs/VIDEO_SCRIPT.md](docs/VIDEO_SCRIPT.md)) and submit the form
   ([docs/SUBMISSION.md](docs/SUBMISSION.md)). Optional: an iPhone hardware check (G30), and removing the CoinGecko key from the build

@@ -2,8 +2,8 @@
 
 Status 2026-12-03: release `561271e` is deployed (DEPLOY-561271e). Done: B (CoinGecko Worker secret), B2 (Helius RPC secret),
 C steps 1-4 (the private repository with the full history on `main` and `integration`). Open:
-1. Create the release tag `v1.0.0` at `561271e` and confirm the two publication decisions (C, step 5), then make the repository
-   public (C, step 6).
+1. Confirm the two publication decisions (C, step 5); if the trailers are kept, create the release tag `v1.0.0` at `561271e`
+   (C, step 5); then make the repository public (C, step 6).
 2. Enable GitHub Actions (E).
 3. Check the `sentinel.meku.farm` forward (F).
 4. Record the video (D, docs/VIDEO_SCRIPT.md).
@@ -80,17 +80,21 @@ almost no chain evidence.
 3. Safari → **https://claude.ai/connect-github** → connect / reconnect GitHub. When GitHub asks, install or configure the **Claude** GitHub App for
    the `mekusimeku` organization with access to `meku-sentinel` (Only select repositories → `meku-sentinel`) → **Save**.
 4. Tell the agent "repo ready" → it requests access through the approval interface (you approve a card) and pushes the dated history.
-   The repository becomes public only after the release review passes (it passed: PREPUB-364e976); MIT applies to the original
-   SENTINEL code only (NOTICE.md).
-5. Before making it public, decide on two things the final review raised (docs/INDEPENDENT_REVIEW.md, round 6, SECURITY-7):
-   - Every commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers. The session link is
+   The repository becomes public only after the release review passes (it passed: PREPUB-364e976; the history to be published was
+   scanned again at `main` HEAD with 0 findings: SCAN-PUBLISH); MIT applies to the original SENTINEL code only (NOTICE.md).
+5. Before making it public, decide on two things the final review raised (docs/INDEPENDENT_REVIEW.md, round 6, SECURITY-7), in
+   this order, and only then create the tag (removing the trailers changes every SHA, so a tag made first would keep the old
+   commits reachable):
+   - Every non-merge commit carries the standard `Co-Authored-By` and `Claude-Session` attribution trailers (12 merge commits with
+     default messages do not). The session link is
      access-controlled and grants nothing, but it is an internal identifier. Keeping it is the default; removing it means rewriting
      history before the repository is made public (every SHA changes, including the deployed one, so the hosted app is redeployed
      and the ledger re-pinned).
    - Publish only `main`, `integration` (identical to `main`) and the release tag, not the internal lane, fix and review branches.
      On GitHub now: `main` and `integration` (CI-561271e).
-   - The release tag: the build session's git proxy refuses tag pushes (HTTP 403, TAG-561271e), so create it on GitHub:
-     the repository → **Releases** → **Draft a new release** → **Choose a tag** → type `v1.0.0` → **Create new tag** → **Target**:
+   - Then the release tag: the build session's git proxy refuses tag pushes (HTTP 403, TAG-561271e), so create it on GitHub:
+     open https://github.com/mekusimeku/meku-sentinel/releases/new (or **Releases** → **Create a new release**, labelled **Draft a
+     new release** once a release exists) → **Choose a tag** → type `v1.0.0` → **Create new tag** → **Target**:
      **Recent commits** → `561271e` ("evidence, worker: getTokenLargestAccounts failures never count toward the shared RPC
      circuit") → title `v1.0.0` → **Publish release**. Then open https://github.com/mekusimeku/meku-sentinel/tree/v1.0.0 and check
      that the commit shown is `561271e`.
