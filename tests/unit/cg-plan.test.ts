@@ -48,6 +48,23 @@ describe('CoinGeckoPlan (effective plan and source)', () => {
     expect(new CoinGeckoPlan(db2, 'auto', () => NOW_MS).current()).toEqual({ plan: 'pro', source: 'default' });
   });
 
+  it('keyConfirmed (WebSocket gate): a REST success in this instance and no refusal since, for every plan setting', () => {
+    for (const setting of ['auto', 'pro', 'demo'] as const) {
+      const db = memoryDb();
+      const clock = { t: NOW_MS };
+      const plan = new CoinGeckoPlan(db, setting, () => clock.t);
+      expect(plan.keyConfirmed(null), `${setting}: no success yet`).toBe(false);
+      expect(plan.keyConfirmed(NOW_MS - 1), `${setting}: success before this instance started`).toBe(false);
+      expect(plan.keyConfirmed(NOW_MS + 5), `${setting}: success in this instance`).toBe(true);
+      // a refusal newer than (or as new as) the last success closes the gate, whatever COINGECKO_API_PLAN says
+      clock.t = NOW_MS + 10;
+      plan.authFailed({ reason: setting === 'auto' ? 'KEY_REJECTED' : 'WRONG_KEY_TYPE', errorCode: setting === 'demo' ? 10010 : 10011, plan: setting === 'demo' ? 'demo' : 'pro' });
+      expect(plan.keyConfirmed(NOW_MS + 5), `${setting}: refused after the success`).toBe(false);
+      expect(plan.keyConfirmed(NOW_MS + 10), `${setting}: refusal and success in the same ms`).toBe(false);
+      expect(plan.keyConfirmed(NOW_MS + 11), `${setting}: accepted again after the refusal`).toBe(true);
+    }
+  });
+
   it('COINGECKO_API_PLAN: auto (default) | pro | demo; anything else is auto', () => {
     const plan = (v: string | undefined) => settings({ COINGECKO_API_PLAN: v } as never, 'live').coingeckoPlan;
     expect(plan(undefined)).toBe('auto');
@@ -56,7 +73,7 @@ describe('CoinGeckoPlan (effective plan and source)', () => {
     for (const v of ['Demo', 'PRO', 'analyst', 'paid', ' demo', '', 'auto']) expect(plan(v), v).toBe('auto');
   });
 
-  it('keyConfirmed: a fixed plan always; auto only after a CoinGecko REST success in this instance', () => {
+  it('keyConfirmed: only after a CoinGecko REST success in this instance (a pinned plan too, round-3 review)', () => {
     const db = memoryDb();
     const clock = { t: NOW_MS };
     const auto = new CoinGeckoPlan(db, 'auto', () => clock.t);
@@ -70,8 +87,11 @@ describe('CoinGeckoPlan (effective plan and source)', () => {
     const restarted = new CoinGeckoPlan(db, 'auto', () => clock.t);
     expect(restarted.keyConfirmed(NOW_MS)).toBe(false);
     expect(restarted.keyConfirmed(clock.t + 5)).toBe(true);
-    expect(new CoinGeckoPlan(db, 'pro', () => clock.t).keyConfirmed(null)).toBe(true);
-    expect(new CoinGeckoPlan(db, 'demo', () => clock.t).keyConfirmed(null)).toBe(true); // Demo: the plan itself keeps the stream off
+    // a pinned plan is not a confirmation either: COINGECKO_API_PLAN=pro may sit next to a Demo key
+    expect(new CoinGeckoPlan(db, 'pro', () => clock.t).keyConfirmed(null)).toBe(false);
+    expect(new CoinGeckoPlan(db, 'pro', () => clock.t).keyConfirmed(clock.t - 1)).toBe(false);
+    expect(new CoinGeckoPlan(db, 'pro', () => clock.t).keyConfirmed(clock.t)).toBe(true);
+    expect(new CoinGeckoPlan(db, 'demo', () => clock.t).keyConfirmed(null)).toBe(false); // Demo: the plan itself keeps the stream off anyway
   });
 
   it('a key refusal is stored as a coarse reason and the numeric code only', () => {

@@ -268,3 +268,74 @@ describe('a key refusal reason clears after the next successful CoinGecko call (
     });
   }
 });
+
+describe('WebSocket never uses a key that CoinGecko REST refused (round-3 review)', () => {
+  const connectSpy = (stub: DurableObjectStub, connects: string[][], sockets: FakeSocket[]) => runInDurableObject(stub, (raw) => {
+    const i = inst(raw);
+    i.cfg.wsEnabled = true;
+    i.stream!.deps.connect = async (_url, headers) => {
+      connects.push(Object.keys(headers).filter((k) => k.startsWith('x-cg-')));
+      const s = new FakeSocket();
+      sockets.push(s);
+      return s as unknown as WebSocket;
+    };
+  });
+  const stopAll = (stub: DurableObjectStub) => runInDurableObject(stub, (raw) => {
+    inst(raw).db.run("UPDATE watches SET lifecycle = 'STOPPED', next_check_at = NULL WHERE lifecycle = 'ACTIVE'");
+    inst(raw).stream!.close('test end');
+  });
+
+  it('COINGECKO_API_PLAN=pro with a Demo key: REST WRONG_KEY_TYPE and no stream connection; a paid key then connects', async () => {
+    await scenario({ scenario: 'healthy', keyPlan: 'demo' });
+    const { stub, api } = fresh('ws-pinned-demo-key');
+    const { p } = await principal(api, '198.18.140.23');
+    await runInDurableObject(stub, (raw) => { const i = inst(raw); i.cfg.coingeckoPlan = 'pro'; i.cgPlan = new CoinGeckoPlan(i.db, 'pro', () => Date.now()); });
+    const connects: string[][] = [];
+    await connectSpy(stub, connects, []);
+    await ok(api.startWatch('live', p, { intent: intent(), durationSec: 600 })); // its assessment: 401/10011 at pro-api
+    await runInDurableObject(stub, (raw) => inst(raw).alarm());
+    expect(connects).toEqual([]); // the Demo key is never sent to the stream as x-cg-pro-api-key
+    const h = await health(api);
+    expect(h.providers.coingeckoRest).toMatchObject({ state: 'DOWN', plan: 'pro', planSource: 'config', reason: 'WRONG_KEY_TYPE' });
+    expect(h.providers.coingeckoWs).toMatchObject({ state: 'DISCONNECTED', reason: null });
+    expect(new Set((await outbound()).auth)).toEqual(new Set([`${PRO} pro`]));
+
+    // the operator installs a paid key; after the auth circuit, the next recheck succeeds and the stream opens with it
+    await scenario({ scenario: 'healthy' });
+    await new Promise((r) => setTimeout(r, 5));
+    await runInDurableObject(stub, (raw) => {
+      const i = inst(raw);
+      i.db.run("UPDATE circuits SET open_until = 0 WHERE provider = 'COINGECKO_REST'");
+      i.db.run("UPDATE watches SET next_check_at = ? WHERE lifecycle = 'ACTIVE'", Date.now() - 1);
+      return i.alarm();
+    });
+    expect(connects).toEqual([['x-cg-pro-api-key']]);
+    expect((await health(api)).providers.coingeckoRest).toMatchObject({ state: 'OK', reason: null });
+    await stopAll(stub);
+  });
+
+  it('a paid key refused while the stream is open (10002): the socket closes at once and stays closed while refused', async () => {
+    const { stub, api } = fresh('ws-refused-open');
+    const { p } = await principal(api, '198.18.140.24');
+    const connects: string[][] = [];
+    const sockets: FakeSocket[] = [];
+    await connectSpy(stub, connects, sockets);
+    await ok(api.startWatch('live', p, { intent: intent(), durationSec: 600 })); // REST accepts the paid key
+    await runInDurableObject(stub, (raw) => inst(raw).alarm());
+    expect(connects).toEqual([['x-cg-pro-api-key']]);
+    expect(sockets[0]!.closed).toBe(false);
+
+    await scenario({ scenario: 'cg401' }); // e.g. the key was regenerated in the CoinGecko dashboard
+    await new Promise((r) => setTimeout(r, 5));
+    await assess(api, p); // the refusal itself closes the stream, before any scheduler pass
+    expect(sockets[0]!.closed).toBe(true);
+    const h = await health(api);
+    expect(h.providers.coingeckoRest.reason).toBe('KEY_REJECTED');
+    expect(h.providers.coingeckoWs).toMatchObject({ state: 'DISCONNECTED', reason: null });
+    // later passes do not reopen it while the refusal is the latest word on the key
+    await runInDurableObject(stub, (raw) => inst(raw).alarm());
+    expect(connects).toHaveLength(1);
+    expect((await health(api)).providers.coingeckoWs.state).toBe('DISCONNECTED');
+    await stopAll(stub);
+  });
+});

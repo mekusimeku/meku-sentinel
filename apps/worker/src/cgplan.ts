@@ -53,15 +53,18 @@ export class CoinGeckoPlan implements CgPlanPort {
   }
 
   /**
-   * Whether the key's type is known well enough to use it outside REST (the WebSocket, paid plans only; the plan itself is
-   * checked separately). A fixed plan: yes, by configuration. Under 'auto': only once CoinGecko REST has accepted the key in this
-   * instance (`lastRestSuccessAt`, provider_health, at or after this object's start). Until then the type is unknown: a paid key
-   * never causes a detection, and a stored detection may predate a key change (changing a Worker secret deploys a new version,
-   * which starts new Durable Object instances). So a Demo key is never sent to the stream as a paid-plan key.
+   * Whether the key is known to be good for its plan, so it may be used outside REST (the WebSocket, paid plans only; the plan
+   * itself is checked separately). Yes only once CoinGecko REST has accepted the key in this instance (`lastRestSuccessAt`,
+   * provider_health, at or after this object's start) and no key refusal (KEY_REJECTED / WRONG_KEY_TYPE) is as new as that
+   * success; the same rule for every COINGECKO_API_PLAN setting. Before that the type is unknown: a paid key never causes a
+   * detection, a stored detection may predate a key change (changing a Worker secret deploys a new version, which starts new
+   * Durable Object instances), and a pinned plan may not match the installed key (round-3 review: COINGECKO_API_PLAN=pro with a
+   * Demo key). So a Demo key, or a key CoinGecko has refused, is never sent to the stream as a paid-plan key.
    */
   keyConfirmed(lastRestSuccessAt: number | null): boolean {
-    if (this.setting !== 'auto') return true;
-    return lastRestSuccessAt !== null && lastRestSuccessAt >= this.startedAt;
+    if (lastRestSuccessAt === null || lastRestSuccessAt < this.startedAt) return false;
+    const refusal = this.lastAuthFailure();
+    return refusal === null || refusal.at < lastRestSuccessAt; // a refusal wins a tie, as in health's restReason
   }
 
   /** Persists a plan detected under 'auto' (a fixed plan never changes). */

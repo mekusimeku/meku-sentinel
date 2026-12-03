@@ -160,9 +160,10 @@ export class SentinelCore extends DurableObject<Env> {
         url: cfg.coingeckoWsUrl,
         apiKey: () => this.env.COINGECKO_API_KEY ?? null,
         plan: () => this.cgPlan!.current().plan,
-        // Under COINGECKO_API_PLAN=auto the stream waits until CoinGecko REST has accepted the key in this instance: before that
-        // a Demo key (no detection stored yet, or a stale one) could be sent as the paid-plan key. tickInner runs the due watch
-        // rechecks before stream.sync(), so the first recheck after a restart normally confirms it in the same pass.
+        // The stream waits until CoinGecko REST has accepted the key in this instance, and stops while REST has refused it since
+        // (KEY_REJECTED / WRONG_KEY_TYPE): otherwise a Demo key (no detection stored yet, a stale one, or COINGECKO_API_PLAN pinned
+        // to 'pro') could be sent as the paid-plan key. tickInner runs the due watch rechecks before stream.sync(), so the first
+        // recheck after a restart normally confirms it in the same pass.
         keyConfirmed: () => this.cgPlan!.keyConfirmed(this.cgRestLastSuccessAt()),
         // The day's WebSocket message budget is part of "allowed": once it is spent the stream stays closed until the UTC day
         // rolls over, instead of reconnecting (and receiving uncounted, billed messages) every backoff period.
@@ -199,7 +200,8 @@ export class SentinelCore extends DurableObject<Env> {
 
   /**
    * The plan port handed to evidence collection: records a detected plan or a refused key in this object's meta, and closes the
-   * WebSocket as soon as the plan turns out to be Demo (no WebSocket access on Demo).
+   * WebSocket as soon as the plan turns out to be Demo (no WebSocket access on Demo) or CoinGecko REST refuses the key (the stream
+   * stays closed until REST accepts the key again: keyConfirmed).
    */
   private cgPlanPort(): CgPlanPort {
     const plan = this.cgPlan!;
@@ -209,7 +211,10 @@ export class SentinelCore extends DurableObject<Env> {
         plan.detected(p);
         if (plan.current().plan === 'demo') this.stream?.close('CoinGecko plan without WebSocket');
       },
-      authFailed: (f: CgAuthFailure) => plan.authFailed(f),
+      authFailed: (f: CgAuthFailure) => {
+        plan.authFailed(f);
+        this.stream?.suspend('CoinGecko REST refused the key');
+      },
     };
   }
 

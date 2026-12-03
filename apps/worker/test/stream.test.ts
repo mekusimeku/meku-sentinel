@@ -81,6 +81,40 @@ describe('StreamSupervisor (fixture)', () => {
     expect(Object.keys(t.headers()).filter((k) => k.startsWith('x-cg-'))).toEqual(['x-cg-pro-api-key']);
   });
 
+  it('key refused by CoinGecko REST while connected (keyConfirmed turns false): socket closed, DISCONNECTED, no reconnect until confirmed again', async () => {
+    let confirmed = true;
+    const t = setup({ plan: () => 'pro', keyConfirmed: () => confirmed });
+    await t.sup.sync([MINT]);
+    t.sock.emit({ type: 'confirm_subscription', identifier: '{"channel":"OnchainSimpleTokenPrice"}' });
+    expect(t.connects()).toBe(1);
+    confirmed = false; // e.g. REST answered KEY_REJECTED / WRONG_KEY_TYPE after the stream had opened
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    // the closed socket's own late 'close' event (a real WebSocket sends one) is not a drop: no DEGRADED, no reconnect timer
+    t.sock.dispatchEvent(Object.assign(new Event('close'), { code: 1000 }));
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    expect(t.states).not.toContain('DEGRADED');
+    expect(t.sup.diagnostics().nextReconnectAt).toBeNull();
+    t.advance(120_000);
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(1); // the key is not sent again while refused
+    confirmed = true;
+    t.sock.closed = false;
+    await t.sup.sync([MINT]);
+    expect(t.connects()).toBe(2);
+    expect(t.sup.status()).toBe('CONNECTING');
+  });
+
+  it('suspend() (CoinGecko REST refused the key) closes at once and reports DISCONNECTED', async () => {
+    const t = setup({ plan: () => 'pro' });
+    await t.sup.sync([MINT]);
+    expect(t.sup.status()).toBe('CONNECTING');
+    t.sup.suspend('CoinGecko REST refused the key');
+    expect(t.sock.closed).toBe(true);
+    expect(t.sup.status()).toBe('DISCONNECTED');
+  });
+
   it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {
     const t = setup({ plan: () => 'pro' });
     await t.sup.sync([MINT]);

@@ -11,9 +11,9 @@ export interface StreamDeps {
    */
   plan?: () => CgPlan;
   /**
-   * Whether the key's plan type is confirmed (cgplan.ts keyConfirmed: under COINGECKO_API_PLAN=auto, CoinGecko REST has accepted
-   * the key in this instance); default true. While false the stream does not open a connection (its state is left as is) and
-   * sync() asks for no extra tick: the next scheduler pass, after its REST rechecks, tries again.
+   * Whether the key is confirmed for its plan (cgplan.ts keyConfirmed: CoinGecko REST has accepted the key in this instance and
+   * has not refused it since); default true. While false sync() closes any open socket, reports DISCONNECTED, opens no connection
+   * and asks for no extra tick: the next scheduler pass, after its REST rechecks, tries again.
    */
   keyConfirmed?: () => boolean;
   allowed: () => boolean; // live enabled, key present, kill switch off, access not ended, WS budget available
@@ -88,9 +88,13 @@ export class StreamSupervisor {
       this.setState(this.desired.size === 0 ? 'DISCONNECTED' : 'DISABLED', 'sync');
       return null;
     }
+    if (!(this.deps.keyConfirmed?.() ?? true)) {
+      // key not confirmed yet, or refused by CoinGecko REST since: never send it as a paid-plan key, nor keep a socket opened with it
+      this.suspend('key not confirmed by CoinGecko REST');
+      return null;
+    }
     if (!this.ws) {
       if (this.nextReconnectAt && now < this.nextReconnectAt) return this.nextReconnectAt;
-      if (!(this.deps.keyConfirmed?.() ?? true)) return null; // key type not confirmed yet: never send it as a paid-plan key
       await this.open();
       return this.ws ? now + 30_000 : this.nextReconnectAt;
     }
@@ -138,8 +142,10 @@ export class StreamSupervisor {
       this.subscribed.clear();
       this.handshake = { connectionEstablished: false, welcome: false, subscriptionConfirmed: false, tokensAcknowledged: 0 };
       ws.addEventListener('message', (ev: MessageEvent) => this.onMessage(ev));
-      ws.addEventListener('close', (ev: CloseEvent) => this.fail(`closed (${ev.code})`));
-      ws.addEventListener('error', () => this.fail('socket error'));
+      // Only the current socket's end counts: one this supervisor closed itself (close(), suspend(), fail()) has already been let go,
+      // and its later 'close' event must not turn a deliberate stop into DEGRADED with a reconnect.
+      ws.addEventListener('close', (ev: CloseEvent) => { if (this.ws === ws) this.fail(`closed (${ev.code})`); });
+      ws.addEventListener('error', () => { if (this.ws === ws) this.fail('socket error'); });
       this.send({ command: 'subscribe', identifier: CHANNEL });
     } catch (e) {
       this.fail(e instanceof Error ? e.message.replace(/[^\w .()-]/g, '').slice(0, 80) : 'connect failed');
@@ -234,6 +240,15 @@ export class StreamSupervisor {
     this.confirmed = false;
     this.lastError = this.lastError ?? null;
     void reason;
+  }
+
+  /**
+   * Closes the socket (if any) and reports DISCONNECTED: the key may not be used now (keyConfirmed() is false, e.g. CoinGecko REST
+   * refused it). sync() opens no new connection until keyConfirmed() is true again.
+   */
+  suspend(reason: string): void {
+    this.close(reason);
+    this.setState('DISCONNECTED', reason);
   }
 
   private setState(s: StreamStatus, reason: string): void {
