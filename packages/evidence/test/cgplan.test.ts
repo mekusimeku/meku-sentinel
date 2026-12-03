@@ -222,7 +222,9 @@ describe('other refusals', () => {
   });
 
   it('an error body is read only for its numeric code, bounded: an oversized or non-JSON body gives no code', async () => {
-    for (const body of ['x'.repeat(10_000), '<html>401</html>', '{"status":{"error_code":"10002x"}}', '{"status":{"error_code":-1}}']) {
+    // The first body is valid JSON with a switch code, padded past the 4 KiB cap: it must be ignored (no code, no switch).
+    const padded = `{"status":{"error_code":10011,"error_message":"${'x'.repeat(5000)}"}}`;
+    for (const body of [padded, 'x'.repeat(10_000), '<html>401</html>', '{"status":{"error_code":"10002x"}}', '{"status":{"error_code":-1}}']) {
       const f = fakeEnv(baseWorld());
       const fetch: FetchLike = async (url, init) => (new URL(url).hostname === PRO ? new Response(body, { status: 401 }) : f.fetch(url, init));
       const refused: CgAuthFailure[] = [];
