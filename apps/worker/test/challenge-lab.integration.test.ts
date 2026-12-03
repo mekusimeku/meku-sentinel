@@ -4,11 +4,13 @@
 import { describe, expect, it } from 'vitest';
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import type { WatchEvent } from '@sentinel/contracts';
-import type { RpcResult, SentinelCore } from '../src/core';
+import { REPLAY_INJECTIONS_PER_HOUR, type RpcResult, type SentinelCore } from '../src/core';
+import { HOUR, windowStart } from '../src/counters';
 import type { Db } from '../src/db';
+import { REPLAY_RETENTION_MS, RETENTION_MS } from '../src/retention';
 import type { Principal } from '../src/service';
 
-type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'replayStart' | 'replayInject' | 'getWatch' | 'stopWatch' | 'receiptStatus'>;
+type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'replayStart' | 'replayInject' | 'getWatch' | 'stopWatch' | 'receiptStatus' | 'startWatch' | 'health'>;
 interface Inst { db: Db; alarm(): Promise<void> }
 
 let seq = 0;
@@ -109,6 +111,169 @@ describe('every Challenge Lab watch has its own subject (release review DELTA-1)
     } finally {
       await quiesce(stub);
       await quiesce(live.stub);
+    }
+  });
+});
+
+// ---------- injection quotas (release review SECURITY-2) ----------
+const KINDS = ['ses', 'cli', 'net'] as const;
+type Kind = (typeof KINDS)[number];
+const keyOf = (p: Principal, k: Kind) => `rl:inject:${k}:${k === 'ses' ? p.sessionId : k === 'cli' ? p.bucket : p.network}`;
+/** This hour's injection counters of a principal (session, client, network). */
+const used = (stub: DurableObjectStub, p: Principal) => runInDurableObject(stub, (raw) => {
+  const db = (raw as unknown as Inst).db;
+  const ws = windowStart(Date.now(), HOUR);
+  return Object.fromEntries(KINDS.map((k) => {
+    const r = db.first<{ window_start: number; count: number }>('SELECT window_start, count FROM counters WHERE key = ?', keyOf(p, k));
+    return [k, r && r.window_start === ws ? r.count : 0];
+  })) as Record<Kind, number>;
+});
+/** Sets one of this hour's injection counters of a principal (as if that many injections had already been made). */
+const setUsed = (stub: DurableObjectStub, p: Principal, k: Kind, n: number) => runInDurableObject(stub, (raw) => {
+  (raw as unknown as Inst).db.run('INSERT INTO counters (key, window_start, count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count', keyOf(p, k), windowStart(Date.now(), HOUR), n);
+});
+const assessments = (stub: DurableObjectStub) => runInDurableObject(stub, (raw) => (raw as unknown as Inst).db.first<{ n: number }>('SELECT COUNT(*) AS n FROM assessments')!.n);
+
+describe('Challenge Lab injections are rate limited per session, client and network (release review SECURITY-2)', () => {
+  it('per session: the 60th injection of the hour is signed, the 61st is refused with QUOTA_EXCEEDED and changes nothing', async () => {
+    const live = fresh('inj-ses-sessions');
+    const { stub, api } = fresh('inj-ses');
+    try {
+      expect(REPLAY_INJECTIONS_PER_HOUR).toEqual({ session: 60, client: 120, network: 240 });
+      const p = await principal(live.api, '198.18.96.1');
+      const w = (await ok(api.replayStart('replay', p, { scenario: 'baseline-pass' }))).watch.watchId;
+      expect(await used(stub, p)).toEqual({ ses: 0, cli: 0, net: 0 }); // starting a watch is not an injection
+      expect((await ok(api.replayInject('replay', p, w, { change: 'LOWER_RESERVE' }))).assessment.decision).toBe('BLOCK');
+      expect(await used(stub, p)).toEqual({ ses: 1, cli: 1, net: 1 });
+      await setUsed(stub, p, 'ses', REPLAY_INJECTIONS_PER_HOUR.session - 1);
+      expect((await ok(api.replayInject('replay', p, w, { change: 'RESTORE' }))).assessment.decision).toBe('ALLOW');
+      const before = { watch: (await ok(api.getWatch('replay', p, w))).watch, rows: await assessments(stub), used: await used(stub, p) };
+      expect(before.used).toEqual({ ses: 60, cli: 2, net: 2 });
+      const r = await api.replayInject('replay', p, w, { change: 'LOWER_RESERVE' });
+      expect(r).toEqual({ ok: false, error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('this session'), retryAfterSec: 600 } });
+      // nothing was consumed, assessed, stored or changed by the refused injection
+      expect(await used(stub, p)).toEqual(before.used);
+      expect(await assessments(stub)).toBe(before.rows);
+      const after = (await ok(api.getWatch('replay', p, w))).watch;
+      expect(after).toMatchObject({ currentDecision: 'ALLOW', revision: before.watch.revision, checks: before.watch.checks, currentReceiptId: before.watch.currentReceiptId });
+      const state = await runInDurableObject(stub, (raw) => (raw as unknown as Inst).db.first<{ replay_state: string }>('SELECT replay_state FROM watches WHERE id = ?', w)!.replay_state);
+      expect(JSON.parse(state).reserveUsd).not.toBe('40000');
+      // reading, re-checking and stopping still work
+      await recheckOnly(stub, w);
+      expect((await ok(api.getWatch('replay', p, w))).watch.checks).toBe(before.watch.checks + 1);
+      await ok(api.stopWatch('replay', p, w));
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
+    }
+  });
+
+  it('per client: new sessions from the same address share 120 injections an hour; a session from another address is not affected', async () => {
+    const live = fresh('inj-cli-sessions');
+    const { stub, api } = fresh('inj-cli');
+    try {
+      const p1 = await principal(live.api, '198.18.97.1');
+      const p2 = await principal(live.api, '198.18.97.1');
+      const other = await principal(live.api, '198.18.98.1');
+      expect(p2.bucket).toBe(p1.bucket);
+      expect(other.bucket).not.toBe(p1.bucket);
+      const w1 = (await ok(api.replayStart('replay', p1, { scenario: 'baseline-pass' }))).watch.watchId;
+      const w2 = (await ok(api.replayStart('replay', p2, { scenario: 'baseline-pass' }))).watch.watchId;
+      const w3 = (await ok(api.replayStart('replay', other, { scenario: 'baseline-pass' }))).watch.watchId;
+      await setUsed(stub, p1, 'cli', REPLAY_INJECTIONS_PER_HOUR.client - 1);
+      await ok(api.replayInject('replay', p1, w1, { change: 'STALE_PRICE' }));
+      const r = await api.replayInject('replay', p2, w2, { change: 'STALE_PRICE' });
+      expect(r).toMatchObject({ ok: false, error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('client address'), retryAfterSec: 600 } });
+      expect(await used(stub, p2)).toEqual({ ses: 0, cli: 120, net: 1 }); // all-or-nothing: p2's own session counter is untouched
+      expect((await ok(api.replayInject('replay', other, w3, { change: 'STALE_PRICE' }))).assessment.decision).toBe('REVIEW');
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
+    }
+  });
+
+  it('per network: clients of one IPv4 /24 share 240 injections an hour', async () => {
+    const live = fresh('inj-net-sessions');
+    const { stub, api } = fresh('inj-net');
+    try {
+      const a = await principal(live.api, '198.18.99.1');
+      const b = await principal(live.api, '198.18.99.2');
+      const elsewhere = await principal(live.api, '198.19.99.2');
+      expect(b.bucket).not.toBe(a.bucket);
+      expect(b.network).toBe(a.network);
+      expect(elsewhere.network).not.toBe(a.network);
+      const wb = (await ok(api.replayStart('replay', b, { scenario: 'baseline-pass' }))).watch.watchId;
+      const we = (await ok(api.replayStart('replay', elsewhere, { scenario: 'baseline-pass' }))).watch.watchId;
+      await setUsed(stub, a, 'net', REPLAY_INJECTIONS_PER_HOUR.network);
+      const r = await api.replayInject('replay', b, wb, { change: 'REMOVE_PRICE' });
+      expect(r).toMatchObject({ ok: false, error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('network'), retryAfterSec: 600 } });
+      expect(await used(stub, b)).toEqual({ ses: 0, cli: 0, net: 240 });
+      await ok(api.replayInject('replay', elsewhere, we, { change: 'REMOVE_PRICE' }));
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
+    }
+  });
+});
+
+// ---------- retention (release review SECURITY-2) ----------
+/** Moves every stored time of an instance `ms` into the past (as if all of it had been written that long ago). */
+const age = (stub: DurableObjectStub, ms: number) => runInDurableObject(stub, async (raw, state) => {
+  const db = (raw as unknown as Inst).db;
+  db.run('UPDATE assessments SET created_at = created_at - ?', ms);
+  db.run('UPDATE receipts SET issued_at = issued_at - ?, expires_at = expires_at - ?', ms, ms);
+  db.run('UPDATE watches SET created_at = created_at - ?, expires_at = expires_at - ?, stopped_at = stopped_at - ?', ms, ms, ms);
+  db.run('UPDATE events SET at = at - ?', ms);
+  db.run('UPDATE idempotency SET created_at = created_at - ?', ms);
+  db.run("INSERT INTO meta (key, value) VALUES ('next_purge_at', '1') ON CONFLICT(key) DO UPDATE SET value = '1'");
+  await (raw as unknown as Inst).alarm();
+  await state.storage.deleteAlarm();
+});
+const counts = (stub: DurableObjectStub) => runInDurableObject(stub, (raw) => {
+  const db = (raw as unknown as Inst).db;
+  const n = (t: string) => db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`)!.n;
+  return { assessments: n('assessments'), receipts: n('receipts'), watches: n('watches'), events: n('events') };
+});
+
+describe('the Challenge Lab keeps its synthetic data one day; live data keeps seven (release review SECURITY-2)', () => {
+  it('replay: a finished Lab watch, its assessments, receipts and events are purged once they are a day old; health reports 1 day', async () => {
+    const live = fresh('ret-sessions');
+    const { stub, api } = fresh('ret-replay');
+    try {
+      expect(REPLAY_RETENTION_MS).toBe(24 * HOUR);
+      const p = await principal(live.api, '198.18.100.1');
+      const w = (await ok(api.replayStart('replay', p, { scenario: 'baseline-pass' }))).watch.watchId;
+      await ok(api.replayInject('replay', p, w, { change: 'LOWER_RESERVE' }));
+      await ok(api.stopWatch('replay', p, w));
+      const stored = await counts(stub);
+      expect(stored.assessments).toBe(2);
+      await age(stub, REPLAY_RETENTION_MS - 10 * 60_000); // not a day old yet: kept
+      expect(await counts(stub)).toEqual(stored);
+      await age(stub, 20 * 60_000); // now more than a day old: gone
+      expect(await counts(stub)).toEqual({ assessments: 0, receipts: 0, watches: 0, events: 0 });
+      expect(((await ok(api.health('replay'))) as { retention: { retentionDays: number; state: string } }).retention).toMatchObject({ retentionDays: 1, state: 'OK' });
+    } finally {
+      await quiesce(stub);
+      await quiesce(live.stub);
+    }
+  });
+
+  it('live (control): the same day-old data is kept until it is seven days old', async () => {
+    const { stub, api } = fresh('ret-live');
+    try {
+      const p = await principal(api, '198.18.101.1');
+      const intent = { chain: 'solana', mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1', requestId: `req_ret_${Date.now()}` };
+      const w = (await ok(api.startWatch('live', p, { intent, durationSec: 60 }))).watch.watchId;
+      await ok(api.stopWatch('live', p, w));
+      const stored = await counts(stub);
+      expect(stored.assessments).toBeGreaterThanOrEqual(1);
+      await age(stub, REPLAY_RETENTION_MS + HOUR);
+      expect(await counts(stub)).toEqual(stored);
+      await age(stub, RETENTION_MS - REPLAY_RETENTION_MS);
+      expect(await counts(stub)).toEqual({ assessments: 0, receipts: 0, watches: 0, events: 0 });
+      expect(((await ok(api.health('live'))) as { retention: { retentionDays: number } }).retention.retentionDays).toBe(7);
+    } finally {
+      await quiesce(stub);
     }
   });
 });

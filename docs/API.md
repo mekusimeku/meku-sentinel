@@ -150,6 +150,10 @@ total, 8 per network, 4 per client, 2 per session, 900 s each, 60 starts per ses
 count). Replay spends no provider or AI budget.
 `POST /api/v1/replay/watches/:id/inject` (auth, owner) body `{ change: 'LOWER_RESERVE' | 'REMOVE_PRICE' | 'STALE_PRICE' | 'DIVERGE_PRICE' | 'RESTORE' }`
 -> 200 `{ watch, assessment, previousReceiptStatus }` (old receipt is superseded/revoked; new revision issued).
+Each injection signs and stores one assessment, so injections are limited per hour, all-or-nothing (a refused injection counts
+nowhere and changes nothing): 60 per session, 120 per client (keyed IPv6 /64 or IPv4 address, across all of its sessions) and 240 per
+network (keyed IPv6 /48 or IPv4 /24); above any of them -> 429 `QUOTA_EXCEEDED` with `Retry-After: 600` (release review SECURITY-2).
+Reading, stopping and the watch's own re-checks are not limited by it.
 `GET /api/v1/replay/watches/:id`, `DELETE /api/v1/replay/watches/:id`, `GET /api/v1/replay/receipts/:id/status` mirror the live routes.
 Replay receipts have `environment: "replay"`, issuer `<origin>/replay`, kid prefix `replay-`; live verifiers must refuse them.
 
@@ -168,7 +172,8 @@ content-addressed chunks of `dist/worker.js` for the hash-verified deploy path (
 Stored only in the Durable Objects' private SQLite storage, and deleted automatically by the Durable Object alarm (purge at most
 hourly, so deletion happens within 1 h of the limit):
 - assessments (including their CoinGecko- and RPC-derived evidence facts), receipts and their status, idempotency records, finished
-  watches and their events: 7 days after creation / expiry / end;
+  watches and their events: 7 days after creation / expiry / end; in the Challenge Lab (replay Durable Object, synthetic data
+  only) 1 day;
 - CoinGecko WebSocket last-price rows (diagnostics only): 1 day;
 - guest sessions and their keyed client and network hashes: 24 h after the session expired;
 - a watch's owner record (its copy of those keyed hashes, used only for the active-watch limits and the owner's budget shares):

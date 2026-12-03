@@ -13,10 +13,10 @@ import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
 import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
-import { HOUR, MINUTE, consumeInTx, tryConsume, DAY } from './counters';
+import { HOUR, MINUTE, consumeAllInTx, consumeInTx, tryConsume, DAY } from './counters';
 import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
 import { errorResponse } from './http';
-import { hasRetainedData, purgeExpired, LAST_PURGE_META, NEXT_PURGE_META, PURGE_FAILURES_META, PURGE_INTERVAL_MS, RETENTION_DAYS } from './retention';
+import { hasRetainedData, purgeExpired, retentionMsFor, LAST_PURGE_META, NEXT_PURGE_META, PURGE_FAILURES_META, PURGE_INTERVAL_MS } from './retention';
 import type { Principal } from './service';
 
 export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: ApiErrorCode; message: string; retryAfterSec: number | null } };
@@ -43,6 +43,11 @@ export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live:
 export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live: 4, replay: 8 };
 /** Challenge Lab watch starts per session per hour. */
 export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
+/**
+ * Challenge Lab injections per hour (release review SECURITY-2), all-or-nothing: per session, per client (its IPv6 /64 or IPv4
+ * address, across all of its sessions) and per network (IPv6 /48 or IPv4 /24). Each injection signs and stores one assessment.
+ */
+export const REPLAY_INJECTIONS_PER_HOUR = { session: 60, client: 120, network: 240 } as const;
 /** The demo catalog's live long-tail sample is cached this long (GET /api/v1/demo/mints). */
 export const DEMO_CACHE_MS = 15 * MINUTE;
 /**
@@ -466,6 +471,12 @@ export class SentinelCore extends DurableObject<Env> {
       if (w.lifecycle !== 'ACTIVE' || Date.now() >= w.expires_at) throw new ApiError('CONFLICT', 'watch is not active');
       if (!isPlainObject(body) || exactKeys(body, ['change']).length || !REPLAY_CHANGES.includes(body.change as ReplayChange)) throw new ApiError('INVALID_REQUEST', `change must be one of ${REPLAY_CHANGES.join(', ')}`);
       const change = body.change as ReplayChange;
+      const refused = this.db.tx(() => consumeAllInTx(this.db, [
+        { key: `rl:inject:ses:${p.sessionId}`, cap: REPLAY_INJECTIONS_PER_HOUR.session, message: 'Challenge Lab injection quota of this session reached' },
+        { key: `rl:inject:cli:${bucketOf(p)}`, cap: REPLAY_INJECTIONS_PER_HOUR.client, message: 'Challenge Lab injection quota for this client address (IPv6 /64 or IPv4 address) reached' },
+        { key: `rl:inject:net:${networkOf(p)}`, cap: REPLAY_INJECTIONS_PER_HOUR.network, message: 'Challenge Lab injection quota for this network (IPv6 /48 or IPv4 /24) reached' },
+      ], 1, Date.now(), HOUR));
+      if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
       const cur: SyntheticParams = w.replay_state ? JSON.parse(w.replay_state) : REPLAY_BASELINE;
       const next: SyntheticParams =
         change === 'RESTORE' ? { ...REPLAY_BASELINE }
@@ -531,7 +542,7 @@ export class SentinelCore extends DurableObject<Env> {
       const purgeFailures = Number(this.db.getMeta(PURGE_FAILURES_META) ?? '0') || 0;
       const lastPurge = Number(this.db.getMeta(LAST_PURGE_META) ?? '0') || null;
       const nextPurge = Number(this.db.getMeta(NEXT_PURGE_META) ?? '0') || null;
-      const retention = { state: purgeFailures > 0 ? 'FAILING' : lastPurge ? 'OK' : 'PENDING', retentionDays: RETENTION_DAYS, consecutiveFailures: purgeFailures, lastPurgeAt: coarse(lastPurge), nextPurgeAt: coarse(nextPurge) };
+      const retention = { state: purgeFailures > 0 ? 'FAILING' : lastPurge ? 'OK' : 'PENDING', retentionDays: retentionMsFor(this.environment!) / DAY, consecutiveFailures: purgeFailures, lastPurgeAt: coarse(lastPurge), nextPurgeAt: coarse(nextPurge) };
       return {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
@@ -747,7 +758,7 @@ export class SentinelCore extends DurableObject<Env> {
     const now = Date.now();
     if (now < Number(this.db.getMeta(NEXT_PURGE_META) ?? '0')) return;
     try {
-      purgeExpired(this.db, now);
+      purgeExpired(this.db, now, retentionMsFor(this.environment!));
       this.db.setMeta(NEXT_PURGE_META, String(now + PURGE_INTERVAL_MS));
       this.db.setMeta(PURGE_FAILURES_META, '0');
       this.db.setMeta(LAST_PURGE_META, String(now));
