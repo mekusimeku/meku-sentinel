@@ -14,7 +14,7 @@
  * so its reports are STALE too unless `--allow-dirty` is given (for local iteration only; a release total never uses it). A report that fails this is STALE and none of its cases count, so reports from an earlier run, a partial
  * run, another commit or an uncommitted tree never total 1000/1000: re-run `pnpm test:matrix` (or `pnpm test:all`).
  *   node scripts/matrix-total.mjs                # exit 1 unless every case passed in one clean run at the current HEAD
- *   node scripts/matrix-total.mjs --allow-dirty  # also accept a run started with uncommitted changes (local use only)
+ *   node scripts/matrix-total.mjs --allow-dirty  # also accept a run started with uncommitted changes or untracked, non-ignored files (local use only)
  *   node scripts/matrix-total.mjs --json         # machine-readable summary on stdout
  */
 import { execFileSync } from 'node:child_process';
@@ -74,7 +74,7 @@ function staleReason(rep) {
   if (run && rep.run.id !== run.id) return `report is from an earlier run (${rep.run.id}, started ${rep.run.startedAt}), not run ${run.id}`;
   if (head !== null && rep.run.head !== head) return `report was written at ${rep.run.head ?? 'an unknown commit'}, but HEAD is ${head}`;
   if (head === null && !(Date.now() - Date.parse(rep.run.startedAt) <= FRESH_MS)) return `no git here and the report's run started ${rep.run.startedAt} (older than 24 h)`;
-  if (rep.run.dirty === true && !allowDirty) return `run ${rep.run.id} started with uncommitted changes, so it did not test ${rep.run.head ?? 'a commit'}; commit and re-run, or pass --allow-dirty for a local total`;
+  if (rep.run.dirty === true && !allowDirty) return `run ${rep.run.id} started with uncommitted changes or untracked, non-ignored files, so it did not test ${rep.run.head ?? 'a commit'}; commit and re-run, or pass --allow-dirty for a local total`;
   return null;
 }
 
@@ -118,7 +118,7 @@ if (asJson) {
     process.stdout.write(`${f.family.padEnd(w)}  ${String(f.passed).padStart(4)}/${String(f.expected).padEnd(4)} ${status.padEnd(10)} ${f.report ?? '-'}${f.writtenAt ? ` (${f.writtenAt})` : ''}\n`);
   }
   for (const p of problems) process.stdout.write(`  ! ${p}\n`);
-  if (run) process.stdout.write(`run ${run.id} started ${run.startedAt} at ${run.head ?? 'unknown commit (no git)'}${run.dirty ? ` (working tree had uncommitted changes${allowDirty ? '; accepted by --allow-dirty' : ''})` : ''}${head !== null && run.head !== head ? ` -- HEAD is now ${head}` : ''}\n`);
+  if (run) process.stdout.write(`run ${run.id} started ${run.startedAt} at ${run.head ?? 'unknown commit (no git)'}${run.dirty ? ` (working tree had uncommitted changes or untracked, non-ignored files${allowDirty ? '; accepted by --allow-dirty' : ''})` : ''}${head !== null && run.head !== head ? ` -- HEAD is now ${head}` : ''}\n`);
   process.stdout.write(`matrix: ${passed}/${total} cases passed (${reported}/${families.length} families reported)${complete ? '' : ' -- INCOMPLETE'}\n`);
 }
 process.exit(complete ? 0 : 1);
