@@ -9,7 +9,8 @@
 5. Add a second secret: Host `stream.coingecko.com`, same header and key → **Save**.
 6. Optional cleanup: switch the menu to **Default** → **Edit** → Network secrets → delete the `pro-api.coingecko.com` entry, so the
    sponsor key lives only in `meku-sentinel`.
-7. Tell the agent "done". It may apply within minutes or only to a new session; a background check reports when it works.
+7. Tell the agent "done". A **new** session picks up network secrets (the running session may not see the key). The hosted app
+   does not need this step: it needs step B. This step only enables live CoinGecko runs from the build container (G03/G04/G06).
 Never paste the key into chat, code, screenshots or commit messages.
 
 ## B. CoinGecko key as a Cloudflare Worker secret (hosted app; the Worker now exists)
@@ -24,8 +25,9 @@ Never paste the key into chat, code, screenshots or commit messages.
 ## B2. Keyed Solana mainnet RPC as a Cloudflare Worker secret (strongly recommended)
 Why: from Cloudflare's shared egress, keyless public RPCs refuse SENTINEL's chain reads. Hosted run at 2026-12-02 14:32 UTC:
 PublicNode answered `getGenesisHash` but returned 429/403 for `getAccountInfo`, `getTokenSupply` and `getTokenLargestAccounts`;
-OnFinality and Omnia returned 429 and the Solana Foundation endpoint returned 403. SENTINEL then correctly fails closed (REVIEW),
-but most chain evidence is missing. A free keyed endpoint fixes this.
+OnFinality and Omnia returned 429 and the Solana Foundation endpoint returned 403. On 2026-12-03 04:01 UTC every keyless endpoint
+refused, genesis included (coverage 0/7; ledger HC-a909f00). SENTINEL correctly fails closed (REVIEW), but the hosted demo then has
+almost no chain evidence. A free keyed endpoint fixes this; it matters as much as the CoinGecko key for the demo.
 1. Create a free Solana mainnet RPC key with a provider of your choice (for example Helius: dashboard.helius.dev → sign up →
    copy the mainnet RPC URL, which looks like `https://mainnet.helius-rpc.com/?api-key=…`).
 2. Cloudflare → **meku-sentinel** → **Settings** → **Variables and Secrets** → **+ Add** → Type **Secret** ·
