@@ -85,6 +85,11 @@ Turning it off does not restore revoked receipts.
 Cloudflare keeps previous Worker versions: dashboard → meku-sentinel → Deployments → roll back to the prior version (or `wrangler rollback`).
 On rollback: receipts already issued expire within ≤30 s by construction; active watches resume on the next alarm and re-check before any
 favorable result. Durable Object storage is preserved across versions (schema migrations are additive only).
+Receipt status and `payloadHash`: a version from before the status-to-payload binding serves statuses without `payloadHash`, which
+current consumers accept without the binding (compatibility), so a rollback across that change gives up the stolen-key protection
+until the newer version is back. In the other direction, a separately built `@sentinel/client` (library or CLI) from before the change
+refuses every status that carries `payloadHash` (STATUS_UNAVAILABLE): rebuild such consumers from the current sources when deploying
+it (docs/API.md "Receipts", breaking change of the status contract).
 
 ## Access end
 CoinGecko Analyst access ends 2026-12-31T23:59:59Z (`SENTINEL_ACCESS_ENDS_AT`). After that, CoinGecko calls stop and every assessment

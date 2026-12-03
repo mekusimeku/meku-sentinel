@@ -54,4 +54,18 @@ describe('receipt status binds the signed payload (payloadHash)', () => {
       expect(res.refusals).toContain('STATUS_UNAVAILABLE');
     }
   });
+
+  // Ops-verifier follow-up (payloadHash compatibility): the status contract is closed. This is why adding payloadHash was a
+  // breaking change for pre-change builds (docs/API.md "Receipts", packages/client/README.md), and why any future field is too.
+  it('documented breaking change: a status carrying a field this build does not know is STATUS_UNAVAILABLE (closed contract)', async () => {
+    const w = await makeWorld();
+    const r = await w.issue();
+    const payloadHash = await sha256Hex(canonicalize(r.payload));
+    w.register(r, { payloadHash });
+    expect(await verifyForAction(r, INTENT, w.cfg())).toMatchObject({ proceed: true, refusals: [] });
+    w.register(r, { payloadHash, futureField: 'x' } as never);
+    const res = await verifyForAction(r, INTENT, w.cfg());
+    expect(res.proceed).toBe(false);
+    expect(res.refusals).toContain('STATUS_UNAVAILABLE');
+  });
 });

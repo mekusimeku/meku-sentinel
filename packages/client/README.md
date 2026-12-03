@@ -43,8 +43,8 @@ is reported, in this fixed order:
 | `POLICY_MISMATCH` | the pinned `expectedPolicyHash` differs, or the status reports another policy hash |
 | `POLICY_NO_LONGER_CURRENT` | the status says `policyCurrent: false` |
 | `NOT_YET_VALID` / `EXPIRED` / `TTL_TOO_LONG` | `issuedAt` is later than now + 5 s; `expiresAt <= now`; the lifetime exceeds `maxTtlSec` |
-| `STATUS_UNAVAILABLE` | the status could not be fetched fresh (network error, timeout, non-200, redirect, wrong content type, more than 8 KiB, invalid JSON, another receipt's or a replay status, a `checkedAt` more than 5 s before the request began or more than 5 s after it ended, or an unsafe receipt id) |
-| `STATUS_NOT_CURRENT` | `state` is not `CURRENT`, or the decision or timestamps differ from the receipt |
+| `STATUS_UNAVAILABLE` | the status could not be fetched fresh (network error, timeout, non-200, redirect, wrong content type, more than 8 KiB, invalid JSON, another receipt's or a replay status, a `checkedAt` more than 5 s before the request began or more than 5 s after it ended, or an unsafe receipt id), or it is malformed: an unknown field, or a `payloadHash` that is present but not 64 lowercase hex (`null` included) |
+| `STATUS_NOT_CURRENT` | `state` is not `CURRENT`, the decision or timestamps differ from the receipt, or the status `payloadHash` is not SHA-256 of JCS(payload) of the receipt being checked |
 | `REVISION_MISMATCH` | `status.revision`, `status.currentRevision` and `payload.revision` are not all equal |
 | `NOT_ALLOW` | `decision` is not `ALLOW` |
 | `KEYSET_UNAVAILABLE` | the keyset could not be fetched, or it is not the live keyset of `cfg.issuer` |
@@ -52,6 +52,20 @@ is reported, in this fixed order:
 On every call, the verifier fetches both documents with `cache: 'no-store'`, `redirect: 'manual'`, an abort signal and a
 hard deadline. The deadline holds even if the injected `fetch` ignores the signal. Nothing is cached. An optional
 fourth argument `{ timeoutMs }` sets the per-request deadline (default 5000 ms).
+
+### Status-to-payload binding and the breaking status-contract change
+
+Every status from a current SENTINEL Worker carries `payloadHash` = lowercase hex SHA-256 of the UTF-8 RFC 8785 JCS of the signed
+payload stored for that receipt id. The verifier recomputes it from the receipt it holds and refuses a mismatch
+(`STATUS_NOT_CURRENT`), so a receipt re-signed with a stolen key under a genuine, CURRENT receipt id never verifies. A status without
+`payloadHash` (an older issuer, for example after a rollback) is still accepted, without that binding.
+
+**Breaking change.** The status parse is strict: any field outside the known set makes the status `STATUS_UNAVAILABLE`. A build of
+this package (library or CLI) from before `payloadHash` was introduced therefore refuses every receipt of a Worker that sends it,
+with `STATUS_UNAVAILABLE` (fail closed: it never proceeds, but nothing verifies). Rebuild consumers from the current sources together
+with such a Worker. The package has not been published, and the in-repository consumers (the Worker's own MCP verifier, the hosted
+pages, the stdio bridge, which delegates to the hosted verifier) are updated with it. Further fields added to `ReceiptStatus` are
+breaking changes in the same way. See docs/API.md "Receipts".
 
 ### TOCTOU limitation
 
