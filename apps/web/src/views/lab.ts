@@ -2,7 +2,7 @@
 import type { Assessment, NormalizedIntent, ReceiptStatus } from '@sentinel/contracts';
 import type { ReplayChange } from '../api';
 import type { AppCtx } from '../context';
-import type { El } from '../dom';
+import type { El, InputEl } from '../dom';
 // Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
 import { ApiFailure, bindAssessment, button, errorBox, fromTemplate, h, normalize, notice, runConsumer, sameIntent, sectionHead, setBusy, tag } from '../shared';
 import type { Scope } from '../ui';
@@ -25,11 +25,21 @@ export function labView(ctx: AppCtx, scope: Scope): El {
   // The Lab is the replay screen. It submits no intent of its own, so it pins the baseline's intent
   // (after checking the baseline binds it) and holds every later receipt to that same intent.
   let pinned: NormalizedIntent | null = null;
+  // While this page holds an active Lab watch, Start stays disabled: a second watch would only take another of the session's
+  // two Lab slots (release review DELTA-1). It is enabled again once the watch ended (End, expiry, or the server says so).
+  let active = false;
   const say = (s: string): void => {
     status.textContent = s;
   };
+  const release = (msg: string | null): void => {
+    active = false;
+    watchId = null;
+    (start as InputEl).disabled = false;
+    if (msg) controls.replaceChildren(h('p.muted', msg));
+  };
 
   const start = button('Start controlled replay', 'btn-primary btn-lg', () => {
+    if (active) return;
     setBusy(start, true, 'Starting replay…');
     say('Request sent — building the synthetic baseline…');
     ctx.api.replayStart().then(async (r) => {
@@ -37,16 +47,27 @@ export function labView(ctx: AppCtx, scope: Scope): El {
       if (r.watch.environment !== 'replay' || !sameIntent(r.watch.intent, intent)) throw new ApiFailure(0, 'INVALID_RESPONSE', 'The replay watch does not match the replay Lab or its baseline intent. No decision is shown.');
       const a = await bindAssessment(r.assessment, { intent, env: 'replay' });
       if (scope.disposed) return;
-      watchId = r.watch.watchId;
+      const id = r.watch.watchId;
+      watchId = id;
+      active = true;
       current = a;
       pinned = intent;
       say(`Replay baseline issued: ${a.receipt.payload.decision} (revision ${a.receipt.payload.revision}).`);
       renderControls();
       out.replaceChildren(renderAssessment(ctx, scope, a, { heading: 'Replay baseline assessment', expect: { intent, env: 'replay' } }));
+      const left = Date.parse(r.watch.expiresAt) - ctx.clock.now();
+      scope.later(Number.isFinite(left) ? Math.max(0, left) : 0, () => {
+        if (watchId !== id) return;
+        say('Replay watch expired; its current receipt is no longer valid.');
+        release('Replay expired. Start again for a fresh baseline.');
+      });
     }).catch((e) => {
       say('Replay could not start.');
       if (!scope.disposed) out.replaceChildren(errorBox(e));
-    }).finally(() => setBusy(start, false));
+    }).finally(() => {
+      setBusy(start, false);
+      (start as InputEl).disabled = active;
+    });
   });
 
   const renderControls = (): void => {
@@ -54,7 +75,7 @@ export function labView(ctx: AppCtx, scope: Scope): El {
       setBusy(end, true, 'Ending…');
       ctx.api.stopWatch(watchId!, 'replay').then(() => {
         say('Replay ended; its current receipt is revoked.');
-        controls.replaceChildren(h('p.muted', 'Replay ended. Start again for a fresh baseline.'));
+        release('Replay ended. Start again for a fresh baseline.');
       }, (e) => controls.append(errorBox(e))).finally(() => setBusy(end, false));
     });
     controls.replaceChildren(h('h2.small-head', 'Inject one controlled change'),
@@ -92,6 +113,8 @@ export function labView(ctx: AppCtx, scope: Scope): El {
     } catch (e) {
       say(`${change} failed.`);
       if (!scope.disposed) out.prepend(errorBox(e));
+      // The watch is gone (ended elsewhere, expired, or unknown to the server): allow a fresh start.
+      if (e instanceof ApiFailure && (e.code === 'CONFLICT' || e.code === 'NOT_FOUND')) release('Replay watch is no longer active. Start again for a fresh baseline.');
     } finally {
       setBusy(b, false);
     }

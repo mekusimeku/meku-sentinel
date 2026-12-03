@@ -2,10 +2,14 @@
  * Data-retention policy (ops review fix SECURITY-10 / CLAIMS-10 / SECURITY-9), run from the Durable Object alarm.
  *
  * - Assessments (incl. their CoinGecko-derived evidence facts), receipts, idempotency records, finished watches and their
- *   events, and subjects whose receipts are gone: deleted RETENTION_DAYS after they were created / expired / ended.
+ *   events, and subjects whose receipts are gone: deleted RETENTION_DAYS after they were created / expired / ended; in the
+ *   Challenge Lab (replay, synthetic data only) REPLAY_RETENTION_MS (1 day) after.
  * - CoinGecko WebSocket last-price rows (stream_obs, written for diagnostics only): deleted after STREAM_OBS_RETENTION_MS.
- * - Guest sessions (and the keyed client-bucket hash they hold): deleted 24 h after the session expired.
- * - Rate-limit and per-client share counters (keyed client-bucket hashes): deleted once their window has ended.
+ * - Guest sessions (and the keyed client and network hashes they hold): deleted 24 h after the session expired.
+ * - Watch owner records (a watch's copy of those keyed hashes): deleted when the watch ends (SentinelCore.finishWatch); the
+ *   purge also removes any record whose watch is no longer active.
+ * - Rate-limit and per-client / per-network share counters (keyed by those hashes or by the session): deleted once their
+ *   window (an hour, a minute or a UTC day) has ended.
  * Global budget counters, circuits, provider health, signing keys and meta hold no personal or provider data and are kept.
  */
 import type { Db } from './db';
@@ -14,6 +18,14 @@ import { SESSION_ROW_RETENTION_MS } from './sessions';
 
 export const RETENTION_DAYS = 7;
 export const RETENTION_MS = RETENTION_DAYS * DAY;
+/**
+ * Challenge Lab (replay Durable Object): its assessments, receipts, watches and events are synthetic, so they are kept only one
+ * day (release review SECURITY-2); live data keeps RETENTION_DAYS.
+ */
+export const REPLAY_RETENTION_MS = DAY;
+export function retentionMsFor(environment: 'live' | 'replay'): number {
+  return environment === 'replay' ? REPLAY_RETENTION_MS : RETENTION_MS;
+}
 export const STREAM_OBS_RETENTION_MS = DAY;
 /** The purge runs at most this often (alarm-driven); so data is gone at most RETENTION_MS + PURGE_INTERVAL_MS after its time. */
 export const PURGE_INTERVAL_MS = HOUR;
@@ -29,9 +41,12 @@ function count(db: Db, q: string, ...b: SqlStorageValue[]): number {
   return db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM (${q})`, ...b)?.n ?? 0;
 }
 
-/** Deletes everything past its retention period. Atomic; returns how many rows of each kind were deleted. */
-export function purgeExpired(db: Db, now: number): PurgeCounts {
-  const cutoff = now - RETENTION_MS;
+/**
+ * Deletes everything past its retention period (`retentionMs`: RETENTION_MS for live, REPLAY_RETENTION_MS for the Challenge Lab).
+ * Atomic; returns how many rows of each kind were deleted.
+ */
+export function purgeExpired(db: Db, now: number, retentionMs: number = RETENTION_MS): PurgeCounts {
+  const cutoff = now - retentionMs;
   return db.tx((): PurgeCounts => {
     const oldWatch = 'SELECT id FROM watches WHERE expires_at < ? OR (stopped_at IS NOT NULL AND stopped_at < ?)';
     const oldEvents = `SELECT seq FROM events WHERE at < ? OR watch_id IN (${oldWatch})`;
@@ -47,7 +62,9 @@ export function purgeExpired(db: Db, now: number): PurgeCounts {
       counters: 0,
     };
     db.run(oldEvents.replace('SELECT seq FROM', 'DELETE FROM'), cutoff, cutoff, cutoff);
-    db.run(`DELETE FROM watch_owners WHERE watch_id IN (${oldWatch})`, cutoff, cutoff);
+    // Owner records (keyed client and network hashes) are needed only while their watch is ACTIVE; finishing a watch deletes
+    // its record at once. This also removes any record whose watch ended without it (e.g. rows from before that change).
+    db.run("DELETE FROM watch_owners WHERE watch_id NOT IN (SELECT id FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at > ?)", now);
     db.run(oldWatch.replace('SELECT id FROM', 'DELETE FROM'), cutoff, cutoff);
     db.run('DELETE FROM assessments WHERE created_at < ?', cutoff);
     db.run('DELETE FROM receipts WHERE expires_at < ?', cutoff);

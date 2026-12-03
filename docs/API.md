@@ -13,7 +13,8 @@ any REST path answers `204` with `Allow` and no CORS headers: the API is same-or
 `POST /api/v1/sessions` with no body or body exactly `{}` (any field -> 400; a non-JSON body -> 415; chunked bodies are read too)
 -> 201 `{ sessionToken, expiresAt, limits: { assessmentsPerHour, maxActiveWatches, maxWatchSec, sessionTtlSec,
 maxActiveWatchesPerClient, aiDailyUnitsPerClient, coingeckoDailyCallsPerClient, maxActiveWatchesPerNetwork, aiDailyUnitsPerNetwork,
-coingeckoDailyCallsPerNetwork } }` (the `...PerNetwork` fields are additive).
+coingeckoDailyCallsPerNetwork, assessmentsPerHourPerClient, assessmentsPerHourPerNetwork } }` (the `...PerNetwork` fields and
+`assessmentsPerHourPerClient` are additive).
 Opaque random token, stored only as SHA-256; TTL 60 min. No signup and no account data.
 Creation limits per hour (fixed windows, all-or-nothing, 429 with `Retry-After` = seconds to the next window): 12 per client
 (one IPv6 /64, or one IPv4 address), 60 per client network (one IPv6 /48, or one IPv4 /24), 600 in total.
@@ -21,7 +22,8 @@ Client addresses: the Worker passes `cf-connecting-ip` to the Durable Object, wh
 and of its network (HMAC-SHA-256 under a random pepper that is replaced every UTC day). SENTINEL never stores the raw address and
 its code never logs it; note that Cloudflare Workers Logs (`observability` in wrangler.jsonc) may record request metadata, including
 headers, for that service's own retention period. The hashes are kept with the session for at most 24 h after the session
-expires, with a watch's owner record until the watch is purged, and in rate-limit counters only until their window has ended.
+expires, with a watch's owner record only while the watch is active (deleted in the transaction that stops or expires it), and in
+rate-limit and share counters only until their window (an hour, a minute or a UTC day) has ended.
 A "client" in the limits below is that bucket (one IPv6 /64, or one IPv4 address), across all of its sessions; a "network" is
 every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocation count as one network.
 
@@ -29,9 +31,14 @@ every client of one IPv6 /48 or IPv4 /24 together, so many /64s of one allocatio
 `GET /api/v1/health` -> `{ service, status: 'ok'|'degraded', buildSha, environment: 'live', time, liveEnabled, killSwitch, accessEndsAt,
   policy: { id, version, hash }, ai: { state, provider, model, lastSuccessAt }, providers: { coingeckoRest, coingeckoWs, solanaRpc } each { state: 'UNKNOWN'|'OK'|'DEGRADED'|'DOWN'|'DISABLED', lastSuccessAt },
   budget: { restMinuteUsed, restMinuteCap, restDailyUsed, restDailyCap, aiDailyUnitsUsed, aiDailyUnitsCap, wsDailyMessages, wsDailyMessagesCap }, watches: { active, max },
-  retention: { state: 'PENDING'|'OK'|'FAILING', retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt } }`
+  retention: { state: 'PENDING'|'OK'|'FAILING', retentionDays, consecutiveFailures, lastPurgeAt, nextPurgeAt },
+  storage: { state: 'OK'|'HIGH'|'FULL', usedPercent } }`
 Coarse timestamps only; no keys, internal paths or raw provider errors. `retention` (additive) reports the automatic data-retention
 purge of this environment: `FAILING` while its latest attempts failed (they retry with backoff; docs/RUNBOOK.md "Data retention").
+`storage` (additive) reports this environment's storage guard: `FULL` while its Durable Object storage is at or above the guard
+(4 GB live by default), so new assessments, watch starts and Challenge Lab starts and injections get 503 `BUDGET_EXHAUSTED` until the
+retention purge frees space; `HIGH` from 80 %; `usedPercent` is the share of the guard in 10 % steps (no byte counts, so it says
+nothing about any one session's activity). `status` is `degraded` while it is `FULL`.
 `providers.coingeckoWs` also carries `reason` (additive): why the WebSocket may not run, or `null` while it may (its `state` is then
 `CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it). Values: `KILL_SWITCH`,
 `LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `WS_DISABLED` (operator switch
@@ -50,6 +57,8 @@ same value as health `providers.coingeckoWs.reason`.
 ## Policy and demo catalog
 `GET /api/v1/policies/demo-conservative-v1` -> `{ config: PolicyConfig, hash }`
 `GET /api/v1/demo/mints` -> `{ mints: [{ mint, label, selection }] }` curated exact addresses (selection = how it was chosen from live data).
+No auth. The live long-tail sample is cached for 15 min and refreshed single-flight: at most one CoinGecko call per refresh, however many
+requests arrive; while it runs, every other request gets the previous (stale) list, or only the liquid reference when nothing is cached.
 
 ## Assessments
 `POST /api/v1/assessments` (auth) body = `Intent` (contracts/intent schema). `requestId` is the idempotency key, scoped to the session:
@@ -58,11 +67,17 @@ This also holds while the first request is still running: a concurrent duplicate
 gets the same assessment with 200, so one requestId never yields two assessments, receipts or quota units.
 -> 201 `{ assessment: Assessment }`. Data gaps are returned as REVIEW assessments (not errors). 503 only when no safe envelope can be produced
 (e.g. kill switch, budget exhausted before any evidence).
+Limits per hour (fixed windows, all-or-nothing, a watch start counts as one): 30 per session, 60 per client (all of its sessions) and
+120 per network (all clients of one IPv6 /48 or IPv4 /24); above any of them -> 429 `QUOTA_EXCEEDED` with `Retry-After: 600`. A
+refused request consumes nothing; an idempotent replay of an earlier `requestId` is not a new assessment and is always answered.
+Storage guard: while this environment's Durable Object storage is at its guard (`storage.state: FULL` in health) -> 503
+`BUDGET_EXHAUSTED` with `Retry-After: 3600` (release review SECURITY-MISSED; docs/RUNBOOK.md "Abuse limits").
 `GET /api/v1/assessments/:assessmentId` (auth, owner only; others get 404) -> `{ assessment }`.
 `assessment.providerCalls[].outcome` names the real cause of a call that was not made: `DISABLED` (provider switched off or not
 configured: no CoinGecko key, live calls disabled, kill switch, access ended), `CIRCUIT_OPEN`, or `BUDGET_DENIED` (minute/daily
 cap exhausted). The jsonParsed supply cross-check is recorded as `RPC getAccountInfo(jsonParsed) [host]`.
-Subject ordering: the session's assessments and watches of one intent share a subject (`subject.revision`). Its current decision is
+Subject ordering: the session's live assessments and watches of one intent share a subject (`subject.revision`); every Challenge Lab
+watch has a subject of its own (see Replay below). Its current decision is
 ordered by evidence time, not commit time: an assessment whose evidence is older than the current decision's (e.g. it awaited the
 model while a watch re-check committed) collects the mandatory evidence again before signing (the AI trace note says so) instead of
 superseding newer evidence; a second such race in one request gives `409 CONFLICT` (retryable).
@@ -75,8 +90,9 @@ review CORRECTNESS-1). Receipts revoked by it stay revoked when it is turned off
 ## Watches (autonomous monitoring)
 `POST /api/v1/watches` (auth) body `{ intent: Intent, durationSec?: 60..3600 (default 900) }` -> 201 `{ watch: WatchState, assessment: Assessment }`.
 Limits (429 `QUOTA_EXCEEDED`): per session 2 active, per client 3 active (all of its sessions), per network 4 active (all clients of
-one /48 or /24), global 10 active. A start uses one unit of the session's hourly assessment quota, and only when it is accepted:
-capacity is checked first, in the same transaction, so a start refused for capacity spends nothing. Rechecks: every 30 s
+one /48 or /24), global 10 active. A start uses one unit of the hourly assessment limits (session, client and network; see
+Assessments), and only when it is accepted: capacity is checked first, in the same transaction, so a start refused for capacity
+spends nothing. At the storage guard a start gets 503 `BUDGET_EXHAUSTED`; watches already running keep their re-checks. Rechecks: every 30 s
 (dedup per mint), CoinGecko WebSocket price updates trigger an earlier recheck (debounced per mint), and expiry is enforced logically at read time.
 Budget shares: provider and AI calls made for a client (its assessments, watch starts and its watches' rechecks) may use at most 20 % of
 the daily Workers AI cap and of the daily CoinGecko REST cap, and at most half of the CoinGecko REST per-minute cap; all clients of one
@@ -92,7 +108,8 @@ by the kill switch, an adverse re-check or a stop, or one that expired (e.g. whi
 Any commit on the subject (this watch's re-check, an interactive assessment of the same intent, another watch of it) becomes the watch's
 current receipt and is announced on every ACTIVE watch of the subject: `ASSESSMENT_ISSUED`, then `DECISION_CHANGED` or `NO_CHANGE`,
 then `RECEIPT_REVOKED` / `RECEIPT_SUPERSEDED` for the previous receipt; the first two carry `origin: THIS_WATCH | OTHER_WATCH | INTERACTIVE`
-(only `THIS_WATCH` advances `checks`). Stopping a watch revokes the subject's current receipt; the subject's other active watches get
+(only `THIS_WATCH` advances `checks`). Challenge Lab (replay) watches never share a subject, so they only ever announce their own
+commits (`THIS_WATCH`; see Replay below). Stopping a watch revokes the subject's current receipt; the subject's other active watches get
 `RECEIPT_REVOKED` with `byWatchId`. The same holds for a receipt that a re-check of the watch committed after the stop (the re-check was
 already in flight): it is revoked at once (`WATCH_STOPPED`), the stopped watch gets `RECEIPT_REVOKED` with reason
 `STOPPED_DURING_RECHECK`, and the other active watches get `RECEIPT_REVOKED` with `byWatchId`.
@@ -108,6 +125,10 @@ Resume with the `Last-Event-ID` header or `?after=<seq>` (events with a greater 
 Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
 retained window the server sends `event: reset` and the client must re-fetch `GET /watches/:id`. Disconnecting does not stop the watch.
 Unknown, foreign or malformed watch ids -> 404 with the REST error envelope and `cache-control: no-store`. No `HEAD`.
+Open streams are limited per environment (live and Challenge Lab count separately), over all of a session's watches: 2 per session
+and 4 per client (keyed IPv6 /64 or IPv4 address, across all of its sessions); one more -> 429 `QUOTA_EXCEEDED` with
+`Retry-After: 30` and the REST error envelope. A stream's slot is freed as soon as it ends (TTL, server restart), its client
+disconnects or a write to it fails (release review SECURITY-3).
 Browsers use `fetch()` streaming (so the Authorization header is sent), not `EventSource`.
 
 ## Receipts
@@ -137,11 +158,20 @@ configuration consumers pin (`maxTtlSec` 60 is the verifier's TTL ceiling; SENTI
 
 ## Replay / Challenge Lab (environment = replay; separate Durable Object, storage, signing key, issuer path, UI banner)
 `POST /api/v1/replay/watches` (auth) body `{ scenario: 'baseline-pass' }` -> 201 `{ watch, assessment }` built from synthetic fixtures (REPLAY_FIXTURE facts).
+Every Lab watch is its own subject (revision chain starting at 1, its own receipts), although all Lab watches assess the same fixed
+replay intent: each has its own synthetic world, so a re-check, injection or stop of one Lab watch never supersedes, revokes or is
+announced on another Lab watch of the same session (release review DELTA-1).
 Capacity: the Challenge Lab has its own watch capacity (separate Durable Object), which live watches can never consume: 40 active in
-total, 8 per network, 4 per client, 2 per session, 900 s each, 60 starts per session per hour (a start refused for capacity does not
-count). Replay spends no provider or AI budget.
+total, 8 per network, 4 per client, 2 per session, 900 s each; starts per hour: 60 per session, 120 per client, 240 per network
+(all-or-nothing; a start refused for capacity does not count). Replay spends no provider or AI budget. The Lab has its own storage
+guard (1 GB by default): at it, Lab starts and injections get 503 `BUDGET_EXHAUSTED`. A Lab watch's background re-check that does
+not change its decision stores only a compact record of its assessment (Lab assessment bodies are not served by any route).
 `POST /api/v1/replay/watches/:id/inject` (auth, owner) body `{ change: 'LOWER_RESERVE' | 'REMOVE_PRICE' | 'STALE_PRICE' | 'DIVERGE_PRICE' | 'RESTORE' }`
 -> 200 `{ watch, assessment, previousReceiptStatus }` (old receipt is superseded/revoked; new revision issued).
+Each injection signs and stores one assessment, so injections are limited per hour, all-or-nothing (a refused injection counts
+nowhere and changes nothing): 60 per session, 120 per client (keyed IPv6 /64 or IPv4 address, across all of its sessions) and 240 per
+network (keyed IPv6 /48 or IPv4 /24); above any of them -> 429 `QUOTA_EXCEEDED` with `Retry-After: 600` (release review SECURITY-2).
+Reading, stopping and the watch's own re-checks are not limited by it.
 `GET /api/v1/replay/watches/:id`, `DELETE /api/v1/replay/watches/:id`, `GET /api/v1/replay/receipts/:id/status` mirror the live routes.
 Replay receipts have `environment: "replay"`, issuer `<origin>/replay`, kid prefix `replay-`; live verifiers must refuse them.
 
@@ -152,17 +182,23 @@ both sides are compared as SHA-256 digests in constant time. A secret outside th
 Kill switch forces REVIEW (`KILL_SWITCH_ACTIVE`), stops provider calls and revokes current watch receipts.
 
 ## Deploy staging relay (operator tooling, not an application API)
-`PUT /__stage/<sha256 hex>` (body: one chunk of the build) -> 204 only when the hash is on an unexpired list that an authenticated
-Cloudflare API call wrote beforehand and the body hashes to the path; otherwise 404 (400 when the body does not match, 413 above 64 KiB). It stores
+`PUT /__stage/<sha256 hex>` (body: one chunk of the build; header `x-stage-token`: the per-deploy token) -> 204 only when the token
+matches the unexpired record `{ hashes, until, token }` that an authenticated Cloudflare API call wrote beforehand, the hash is on
+its list and the body hashes to the path; otherwise 404 (no or malformed token, checked before any storage read; no current record,
+or one without a token; unlisted hash), 403 (wrong token), 400 (body does not match) or 413 (above 64 KiB). The record, or its
+absence, is cached per isolate for 30 s, and a chunk already stored is not written again (release review SECURITY-6). It stores
 content-addressed chunks of `dist/worker.js` for the hash-verified deploy path (docs/RUNBOOK.md). It cannot change the running Worker.
 
 ## Data retention
 Stored only in the Durable Objects' private SQLite storage, and deleted automatically by the Durable Object alarm (purge at most
 hourly, so deletion happens within 1 h of the limit):
 - assessments (including their CoinGecko- and RPC-derived evidence facts), receipts and their status, idempotency records, finished
-  watches and their events: 7 days after creation / expiry / end;
+  watches and their events: 7 days after creation / expiry / end; in the Challenge Lab (replay Durable Object, synthetic data
+  only) 1 day;
 - CoinGecko WebSocket last-price rows (diagnostics only): 1 day;
 - guest sessions and their keyed client and network hashes: 24 h after the session expired;
+- a watch's owner record (its copy of those keyed hashes, used only for the active-watch limits and the owner's budget shares):
+  when the watch stops or expires, in the same transaction;
 - rate-limit and per-client / per-network share counters: when their window has ended.
 A purge that fails (e.g. a storage error) is retried with backoff (5 min, doubling, at most hourly); it never delays watch expiry or
 re-checks, which run first in every scheduler pass.

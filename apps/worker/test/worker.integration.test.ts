@@ -239,19 +239,25 @@ describe('admin kill switch', () => {
 
 describe('deploy staging relay (content-addressed, manifest-authorized)', () => {
   const hex = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  it('accepts only listed hashes whose body matches, before the list expires', async () => {
+  it('accepts only listed hashes whose body matches, with the stage token of the deploy', async () => {
     const kv = (env as unknown as { DEPLOY_STAGING: KVNamespace }).DEPLOY_STAGING;
     const body = 'export default {}; // chunk';
     const h = await hex(body);
-    const put = (hash: string, b: string) => call(`/__stage/${hash}`, { method: 'PUT', body: b, headers: { 'content-type': 'text/plain' } });
-    expect((await put(h, body)).status).toBe(404); // no expected list
-    await kv.put('expected', JSON.stringify({ hashes: [h], until: Date.now() + 60_000 }));
+    const token = 'stage-token-not-real-0123456789abcdef';
+    const put = (hash: string, b: string, t: string | null = token) => call(`/__stage/${hash}`, { method: 'PUT', body: b, headers: { 'content-type': 'text/plain', ...(t ? { 'x-stage-token': t } : {}) } });
+    // The record is written before the first PUT of this isolate (it caches the record, or its absence, for 30 s; expiry and the
+    // cache are covered in tests/unit/staging-relay.test.ts).
+    await kv.put('expected', JSON.stringify({ hashes: [h], until: Date.now() + 60_000, token }));
+    expect((await put(h, body, null)).status).toBe(404); // no stage token
+    expect((await put(h, body, 'stage-token-not-real-wrong-000000000000')).status).toBe(403); // another deploy's token
     expect((await put(h, `${body} tampered`)).status).toBe(400); // body does not hash to the path
     expect((await put('a'.repeat(64), 'x')).status).toBe(404); // not on the list
     expect((await put(h, body)).status).toBe(204);
     expect(await kv.get(`chunk-${h}`)).toBe(body);
-    await kv.put('expected', JSON.stringify({ hashes: [h], until: Date.now() - 1 }));
-    expect((await put(h, body)).status).toBe(404); // list expired
+    expect((await put(h, body)).status).toBe(204); // already stored: accepted, not written again
+    const r = await put('b'.repeat(64), 'x', null);
+    expect(r.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(((await r.json()) as { error: { code: string } }).error.code).toBe('NOT_FOUND');
     expect((await call(`/__stage/${h}`, { method: 'GET' })).status).toBe(405);
   });
 });

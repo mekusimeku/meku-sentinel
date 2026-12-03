@@ -18,6 +18,8 @@ export interface Env {
   SOLANA_RPC_FALLBACK_URLS?: string; // comma-separated, tried in order after SOLANA_RPC_URL
   SOLANA_RPC_RPM_CAP?: string;
   SENTINEL_MAX_WATCHES?: string;
+  SENTINEL_STORAGE_GUARD_MB?: string; // live Durable Object storage guard (MB); default 4096
+  SENTINEL_REPLAY_STORAGE_GUARD_MB?: string; // Challenge Lab Durable Object storage guard (MB); default 1024
   AI_PROVIDER_MODEL?: string;
   AI_DAILY_CALL_CAP?: string;
   // secrets (never logged, never returned)
@@ -40,6 +42,12 @@ export interface Settings {
   aiDailyCap: number;
   maxWatches: number;
   maxWatchesPerSession: number;
+  /**
+   * Storage guard (release review SECURITY-MISSED, medium): above this many bytes of this environment's Durable Object storage,
+   * new interactive assessments, watch starts and Lab injections are refused (503 BUDGET_EXHAUSTED) until the retention purge
+   * frees space. Far below Cloudflare's 10 GB per-object limit, so sessions, keys, receipt status and re-checks keep working.
+   */
+  storageGuardBytes: number;
   coingeckoBase: string;
   coingeckoWsUrl: string;
   solanaRpcUrl: string;
@@ -77,6 +85,7 @@ export function settings(env: Env, environment: Environment): Settings {
     aiDailyCap: int(env.AI_DAILY_CALL_CAP, 50, 0, 53), // 53 x ~157 Neurons (pessimistic worst case, 800-token cap) = ~8,300 < 10,000/day free allocation
     maxWatches: int(env.SENTINEL_MAX_WATCHES, 10, 0, 25),
     maxWatchesPerSession: 2,
+    storageGuardBytes: (environment === 'live' ? int(env.SENTINEL_STORAGE_GUARD_MB, 4096, 64, 8192) : int(env.SENTINEL_REPLAY_STORAGE_GUARD_MB, 1024, 64, 8192)) * 1024 * 1024,
     coingeckoBase: 'https://pro-api.coingecko.com/api/v3',
     coingeckoWsUrl: env.COINGECKO_WS_URL && /^https:\/\/stream\.coingecko\.com\/[A-Za-z0-9/_-]*$/.test(env.COINGECKO_WS_URL) ? env.COINGECKO_WS_URL : 'https://stream.coingecko.com/v1',
     // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe

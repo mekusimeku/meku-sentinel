@@ -32,9 +32,14 @@ namespace of the deploy relay, and the plain-text vars including `BUILD_SHA` and
    config is for local development and tests; it bundles the sources with a placeholder UI and no Workers AI binding.
 2. **Hash-verified chunk upload** (used from the build session, which has no Cloudflare token but has the owner-authorized Cloudflare
    MCP connection): every 20,000-character chunk of `dist/worker.js` is written to the KV namespace `meku-sentinel-deploy-staging` only
-   after its SHA-256 matches the manifest; a final call reassembles the chunks, verifies `bundleSha256`, and uploads the module with the
-   manifest's bindings. The workers.dev route is then enabled for `meku-sentinel` only. No other Worker, route, zone or DNS record is
-   touched.
+   after its SHA-256 matches the manifest. The authenticated call first writes the record `expected = { hashes, until, token }` (the
+   chunk hashes, an end time at most 1 h ahead, and a fresh random token for this deploy, e.g. `openssl rand -hex 32`); the build
+   machine sends that token as `x-stage-token` (`STAGE_TOKEN=… node scripts/deploy/stage.mjs`, which never prints it). The relay
+   refuses requests without a well-formed token before any KV call, a wrong token with 403, and a record without a token; it reads
+   the record at most every 30 s per isolate and never rewrites a stored chunk (scripts/deploy/README.md). The relay of the Worker
+   deployed at a909f00 ignores `token`, so the same record also works for it. A final call reassembles the chunks, verifies
+   `bundleSha256`, and uploads the module with the manifest's bindings. The workers.dev route is then enabled for `meku-sentinel`
+   only. No other Worker, route, zone or DNS record is touched.
 
 Either path keeps secrets (path 2 sends `keep_bindings: ["secret_text"]`; Wrangler does not touch secrets) but **resets every
 plain-text var to the build's values**, including `SENTINEL_LIVE_ENABLED=true`. See "Kill switch / disable".
@@ -80,6 +85,17 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
 - Live watches: 2 per session, 3 per client, 4 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
   2 per session, 4 per client, 8 per network, 40 in total, in their own Durable Object, so live watches can never take the Lab's
   capacity. A start refused for capacity does not use the session's hourly quota.
+- Stored work per hour (fixed windows, all-or-nothing, 429 `QUOTA_EXCEEDED`): live assessments (a watch start counts as one) 30 per
+  session, 60 per client, 120 per network; Challenge Lab starts 60 / 120 / 240 and injections 60 / 120 / 240 (session / client /
+  network). Open event streams: 2 per session and 4 per client per environment (429, `Retry-After: 30`).
+- Storage guard: new assessments, watch starts and Lab starts and injections are refused with 503 `BUDGET_EXHAUSTED` while an
+  environment's Durable Object storage is at its guard: `SENTINEL_STORAGE_GUARD_MB` (live, default 4096) and
+  `SENTINEL_REPLAY_STORAGE_GUARD_MB` (Challenge Lab, default 1024), each 64..8192 MB, far below Cloudflare's 10 GB per-object limit.
+  Sessions, reads, receipt status, keysets, the kill switch, stops and the re-checks of running watches keep working, so the
+  storage never grows past the guard by more than those re-checks (at most about 30 MB live: 10 watches for at most 1 h). Check
+  `GET /api/v1/health` `storage` (`OK`, `HIGH` from 80 %, `FULL`; `usedPercent` in 10 % steps). If it reads `HIGH` or `FULL`
+  under normal use, the purge is probably failing (see "Data retention"); otherwise wait for the hourly purge to free space, or
+  lower `SENTINEL_MAX_WATCHES` (live re-checks are the largest steady writer). Do not raise a guard above 8 GB.
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
   per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
   last 20 % of each daily cap is kept for clients that have used almost none that day.
@@ -102,8 +118,9 @@ checks and record their results in docs/EVIDENCE_LEDGER.md:
 ## Data retention (automatic)
 The Durable Object alarm runs a purge at most hourly (`apps/worker/src/retention.ts`): assessments (with their CoinGecko- and
 RPC-derived evidence), receipts, idempotency records, finished watches and their events are deleted 7 days after creation / expiry
-/ end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client hash 24 h after expiry; rate-limit
-and share counters when their window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
+/ end (1 day in the Challenge Lab's replay Durable Object, which holds synthetic data only); CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client and network hashes 24 h after expiry;
+a watch's owner record (its copy of those hashes) as soon as the watch stops or expires; rate-limit and share counters when their
+window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
 there is no manual purge route. The purge runs after the watch work of each scheduler pass; if it fails (e.g. a storage error on a
 large backlog) it is retried after 5 min, doubling up to hourly (meta `purge_failures` counts consecutive failures), and watch expiry,
 re-checks and the stream continue meanwhile.

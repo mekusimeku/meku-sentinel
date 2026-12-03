@@ -415,8 +415,9 @@ describe('scheduler pass re-checks use the fresh watch row (follow-ups)', () => 
           const inj = (await (raw as unknown as Api).replayInject('replay', p2, w2, { change: 'LOWER_RESERVE' })) as RpcResult<{ assessment: Assessment }>;
           hold.open();
           await pass;
-          const last = inst.db.first('SELECT body FROM assessments WHERE watch_id = ? ORDER BY revision DESC LIMIT 1', w2) as { body: string };
-          return { inj, last: JSON.parse(last.body) as Assessment };
+          // (columns, not the body: a Challenge Lab re-check that changed nothing stores only a compact record)
+          const last = inst.db.first('SELECT id, revision, decision FROM assessments WHERE watch_id = ? ORDER BY revision DESC LIMIT 1', w2) as { id: string; revision: number; decision: string };
+          return { inj, last };
         } finally {
           inst.engine = original;
         }
@@ -425,8 +426,8 @@ describe('scheduler pass re-checks use the fresh watch row (follow-ups)', () => 
       const injected = out.inj.ok ? out.inj.value.assessment : null;
       expect(injected?.decision).toBe('BLOCK');
       // w2's re-check in the same pass ran AFTER the injection and used the injected parameters
-      expect(out.last.assessmentId).not.toBe(injected?.assessmentId);
-      expect(out.last.subject.revision).toBe(injected!.subject.revision + 1);
+      expect(out.last.id).not.toBe(injected?.assessmentId);
+      expect(out.last.revision).toBe(injected!.subject.revision + 1);
       expect(out.last.decision, 'the re-check keeps the injected world').toBe('BLOCK');
       const st = await ok(api.getWatch('replay', p2, w2));
       expect(st.watch.currentDecision).toBe('BLOCK');
