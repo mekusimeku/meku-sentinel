@@ -82,6 +82,39 @@ describe('C2: CoinGecko holders as alternative concentration source', () => {
     // Every re-evaluation inside an issued window gives the same decision (receipt never outlives its evidence).
     for (let t = NOW; t < Date.parse(r.expiresAt); t += 1_000) expect(evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, t).decision).toBe('ALLOW');
   });
+  // Decision-lane follow-up: the holder deadline applies only when holder data stands in for the chain top accounts. With
+  // fresh, consistent chain top accounts the chain data backs the concentration check (bounded by the RPC deadline), and
+  // ageing holder data must not shrink or close the receipt window.
+  it('fresh chain top accounts: holder data near or at its maximum age does not bound the receipt window (boundary)', () => {
+    const base = buildValidEvidence(NOW);
+    const baseline = codes(base);
+    expect(baseline.decision).toBe('ALLOW');
+    for (const ageSec of [86_390, 86_399, 86_400]) {
+      const e = { ...base, holderConcentration: holders('40', ageSec) };
+      const r = codes(e);
+      expect(r.decision, `holder age ${ageSec} s`).toBe('ALLOW');
+      expect(r.expiresAt, `holder age ${ageSec} s`).toBe(baseline.expiresAt);
+      expect(r.reasons.map((x) => x.code)).not.toContain('RECEIPT_WINDOW_CLOSED');
+      expect(r.reasons.map((x) => x.code)).not.toContain('CONCENTRATION_FROM_HOLDERS');
+      // The window stays sound: the holder data ages out inside it, the chain data still holds, the decision is unchanged.
+      for (let t = NOW; t < Date.parse(r.expiresAt); t += 1_000) expect(evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, t).decision).toBe('ALLOW');
+    }
+    // Holder data still feeds the stricter share check while chain data is used.
+    expect(codes({ ...base, holderConcentration: holders('80', 86_400) }).decision).toBe('REVIEW');
+  });
+  it('chain top accounts present but stale: holder data stands in, so its maximum age still bounds the window (boundary)', () => {
+    const base = buildValidEvidence(NOW);
+    const staleTop = { ...base, topAccounts: { ...base.topAccounts, fetchedAt: iso(NOW - (DEMO_CONSERVATIVE_V1.rpcMaxAgeSec + 1) * 1000) } };
+    const e = { ...staleTop, holderConcentration: holders('40', 86_390) };
+    const r = codes(e);
+    expect(r.decision).toBe('ALLOW');
+    expect(r.expiresAt).toBe(iso(NOW + 10_000)); // bounded by the holder data, not the 30 s TTL
+    const atDeadline = evaluatePolicy(buildIntent('250'), e, DEMO_CONSERVATIVE_V1, NOW + 10_000);
+    expect(atDeadline.decision).toBe('REVIEW');
+    expect(atDeadline.reasons.map((x) => x.code)).toContain('RECEIPT_WINDOW_CLOSED');
+    // Without holder data the stale chain top accounts are required evidence => REVIEW (abstain), as before.
+    expect(codes(staleTop).decision).toBe('REVIEW');
+  });
 });
 
 describe('eligible counterpart assets', () => {

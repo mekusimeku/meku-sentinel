@@ -21,6 +21,9 @@ every attempt including retries.
 ## Applied at lead integration (2026-12-02 ~13:07 UTC)
 - C2 implemented: `holderConcentrationMaxAgeSec: 86400`; holder data satisfies the concentration slot only when valid, fresh,
   not future-dated and 0–100 %; INFO reason `CONCENTRATION_FROM_HOLDERS` when used; both sources present → larger share decides.
+  Receipt window (release review CORRECTNESS-5 and its follow-up; code only, policy hash unchanged): when holder data stands in
+  for the chain top accounts (unavailable, inconsistent, or present but older than `rpcMaxAgeSec`), an ALLOW expires no later than
+  `lastUpdated + holderConcentrationMaxAgeSec`; with fresh chain top accounts the RPC deadline bounds it and the holder data's age does not.
 - C4 (new): `eligibleCounterpartMints` = WSOL, USDC, USDT. Live sample (evidence lane, 12:31–12:33 UTC): CoinGecko's top USDC pools
   by reported reserve were RIVER/USDC ($7.69B), MONERO/USDC ($8.08B), GRAM/USDC ($9.96B) — USD reserve of a pool against an
   obscure counterpart can be inflated through that counterpart's own price. Evidence ignores such pools; policy treats one that
