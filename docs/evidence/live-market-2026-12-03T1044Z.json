@@ -1,0 +1,394 @@
+{
+  "tool": "scripts/live-market-sample.mjs",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "startedAt": "2026-12-03T10:44:57.063Z",
+  "finishedAt": "2026-12-03T10:45:04.035Z",
+  "buildSha": "bb1329f6733bd4baca710c3fad6a827be64ead24",
+  "policyHash": "3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3",
+  "coingeckoRest": {
+    "state": "OK",
+    "lastSuccessAt": "2026-12-03T10:44:20.000Z",
+    "plan": "pro",
+    "planSource": "default",
+    "reason": null
+  },
+  "usdNotional": "250",
+  "note": "Hypothetical intents only. SENTINEL never trades, holds keys, signs transactions or moves funds. Session token not kept.",
+  "runs": [
+    {
+      "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "label": "JUP (liquid reference)",
+      "selection": "Well-known liquid Solana token; used as the liquid reference. Outcome not predetermined.",
+      "at": "2026-12-03T10:44:57.575Z",
+      "httpStatus": 201,
+      "wallMs": 5677,
+      "decision": "REVIEW",
+      "reasons": [
+        "REVIEW:PRICE_STALE",
+        "REVIEW:PRICE_TIMESTAMPS_UNALIGNED",
+        "INFO:SINGLE_PROVIDER_FAMILY"
+      ],
+      "coverage": {
+        "valid": 6,
+        "required": 7
+      },
+      "network": {
+        "type": "text",
+        "value": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+      },
+      "market": [
+        {
+          "id": "ev:market.holders_top20_pct",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}/info",
+          "pool": null,
+          "value": {
+            "type": "decimal",
+            "value": "71.0718"
+          },
+          "unit": "NONE",
+          "observedAt": "2026-12-03T10:42:17.000Z",
+          "fetchedAt": "2026-12-03T10:44:57.969Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/tokens/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+        },
+        {
+          "id": "ev:market.pool_candidates",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "integer",
+            "value": 3
+          },
+          "unit": "COUNT",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.pool_counterpart",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "address",
+            "value": "So11111111111111111111111111111111111111112"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.pool_orientation",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "enum",
+            "value": "BASE"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.pool_reserve_usd",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "decimal",
+            "value": "1481728.1085"
+          },
+          "unit": "USD",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.pool_selected",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "address",
+            "value": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.price_primary",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/pools/{pool}/trades",
+          "pool": "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg",
+          "value": {
+            "type": "decimal",
+            "value": "0.215053466878856210647032161852825941882261719424037775476918028"
+          },
+          "unit": "USD_PER_TOKEN",
+          "observedAt": "2026-12-03T10:43:01.000Z",
+          "fetchedAt": "2026-12-03T10:44:58.150Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+        },
+        {
+          "id": "ev:market.price_secondary",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/pools/{pool}/trades",
+          "pool": "C1MgLojNLWBKADvu9BHdtgzz1oZX4dZ5zGdGcgvvW8Wz",
+          "value": {
+            "type": "decimal",
+            "value": "0.214101403356784061327550812539135710857793288"
+          },
+          "unit": "USD_PER_TOKEN",
+          "observedAt": "2026-12-03T10:44:45.000Z",
+          "fetchedAt": "2026-12-03T10:44:58.202Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/C1MgLojNLWBKADvu9BHdtgzz1oZX4dZ5zGdGcgvvW8Wz"
+        },
+        {
+          "id": "ev:market.token_symbol",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": null,
+          "value": {
+            "type": "text",
+            "value": "JUP"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:44:57.947Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/tokens/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+        }
+      ],
+      "receipt": {
+        "id": null,
+        "kid": null
+      },
+      "providerCalls": [
+        "SOLANA_RPC RPC getGenesisHash [mainnet.helius-rpc.com] -> OK 200 30ms",
+        "SOLANA_RPC RPC getAccountInfo [mainnet.helius-rpc.com] -> OK 200 29ms",
+        "SOLANA_RPC RPC getTokenSupply [mainnet.helius-rpc.com] -> OK 200 29ms",
+        "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint} [pro-api.coingecko.com] -> OK 200 221ms",
+        "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint}/info [pro-api.coingecko.com] -> OK 200 22ms",
+        "COINGECKO_REST GET /onchain/networks/solana/pools/{pool}/ohlcv/minute [pro-api.coingecko.com] -> OK 200 166ms",
+        "COINGECKO_REST GET /onchain/networks/solana/pools/{pool}/trades [pro-api.coingecko.com] -> OK 200 203ms",
+        "COINGECKO_REST GET /onchain/networks/solana/pools/{pool}/trades [pro-api.coingecko.com] -> OK 200 255ms",
+        "SOLANA_RPC RPC getTokenLargestAccounts [mainnet.helius-rpc.com] -> OK 200 5409ms",
+        "WORKERS_AI AI.run @cf/openai/gpt-oss-20b -> BUDGET_DENIED 0ms"
+      ],
+      "ai": {
+        "status": "BUDGET_EXHAUSTED",
+        "model": "@cf/openai/gpt-oss-20b",
+        "modelCalls": [
+          "PLAN:fail(BUDGET_DENIED):0ms",
+          "EXPLAIN:fail(BUDGET_DENIED):0ms"
+        ],
+        "toolCalls": []
+      },
+      "timings": {
+        "totalMs": 5439,
+        "collectMs": 5439,
+        "aiMs": 0
+      },
+      "error": null
+    },
+    {
+      "mint": "F48FcVZSX7yj17mN8ig4GQKY6gM4QK3gzRgxTrTegam4",
+      "label": "Long-tail sample (selected live)",
+      "selection": "First pool in CoinGecko /onchain/networks/solana/trending_pools (page 1, fetched 2026-12-03T10:44:27.400Z) whose base token is not SOL/USDC/USDT/JUP and whose reported reserve is below $1,000,000. Outcome not predetermined; the token name is not shown here because it is untrusted text.",
+      "at": "2026-12-03T10:45:03.254Z",
+      "httpStatus": 201,
+      "wallMs": 780,
+      "decision": "BLOCK",
+      "reasons": [
+        "BLOCK:RESERVE_BELOW_MINIMUM",
+        "REVIEW:PRICE_CROSS_CHECK_UNAVAILABLE"
+      ],
+      "coverage": {
+        "valid": 6,
+        "required": 7
+      },
+      "network": {
+        "type": "text",
+        "value": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+      },
+      "market": [
+        {
+          "id": "ev:market.holders_top20_pct",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}/info",
+          "pool": null,
+          "value": {
+            "type": "decimal",
+            "value": "35.1825"
+          },
+          "unit": "NONE",
+          "observedAt": "2026-12-03T10:44:58.000Z",
+          "fetchedAt": "2026-12-03T10:45:03.899Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/tokens/F48FcVZSX7yj17mN8ig4GQKY6gM4QK3gzRgxTrTegam4"
+        },
+        {
+          "id": "ev:market.pool_candidates",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "integer",
+            "value": 1
+          },
+          "unit": "COUNT",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.pool_counterpart",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "address",
+            "value": "So11111111111111111111111111111111111111112"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.pool_orientation",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "enum",
+            "value": "BASE"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.pool_reserve_usd",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "decimal",
+            "value": "25612.7672"
+          },
+          "unit": "USD",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.pool_selected",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "address",
+            "value": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.price_primary",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/pools/{pool}/trades",
+          "pool": "HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7",
+          "value": {
+            "type": "decimal",
+            "value": "0.0135948767870630167448281614712499503678043145212096847757893744"
+          },
+          "unit": "USD_PER_TOKEN",
+          "observedAt": "2026-12-03T10:44:45.000Z",
+          "fetchedAt": "2026-12-03T10:45:03.941Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/pools/HkPnLFyrPhFWyC1XTuaEEPMY7n4gDtu4zKDNsZc3Gjv7"
+        },
+        {
+          "id": "ev:market.price_secondary",
+          "status": "MISSING",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/pools/{pool}/trades",
+          "pool": null,
+          "value": null,
+          "unit": "USD_PER_TOKEN",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.941Z",
+          "provenanceUrl": null
+        },
+        {
+          "id": "ev:market.token_symbol",
+          "status": "OK",
+          "source": "CG_REST",
+          "route": "GET /onchain/networks/solana/tokens/{mint}",
+          "pool": null,
+          "value": {
+            "type": "text",
+            "value": "Warren"
+          },
+          "unit": "NONE",
+          "observedAt": null,
+          "fetchedAt": "2026-12-03T10:45:03.718Z",
+          "provenanceUrl": "https://www.geckoterminal.com/solana/tokens/F48FcVZSX7yj17mN8ig4GQKY6gM4QK3gzRgxTrTegam4"
+        }
+      ],
+      "receipt": {
+        "id": null,
+        "kid": null
+      },
+      "providerCalls": [
+        "SOLANA_RPC RPC getGenesisHash [mainnet.helius-rpc.com] -> OK 200 21ms",
+        "SOLANA_RPC RPC getTokenSupply [mainnet.helius-rpc.com] -> OK 200 28ms",
+        "SOLANA_RPC RPC getAccountInfo [mainnet.helius-rpc.com] -> OK 200 30ms",
+        "SOLANA_RPC RPC getTokenLargestAccounts [mainnet.helius-rpc.com] -> OK 200 75ms",
+        "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint} [pro-api.coingecko.com] -> OK 200 224ms",
+        "COINGECKO_REST GET /onchain/networks/solana/tokens/{mint}/info [pro-api.coingecko.com] -> OK 200 181ms",
+        "COINGECKO_REST GET /onchain/networks/solana/pools/{pool}/ohlcv/minute [pro-api.coingecko.com] -> OK 200 216ms",
+        "COINGECKO_REST GET /onchain/networks/solana/pools/{pool}/trades [pro-api.coingecko.com] -> OK 200 223ms",
+        "WORKERS_AI AI.run @cf/openai/gpt-oss-20b -> BUDGET_DENIED 0ms"
+      ],
+      "ai": {
+        "status": "BUDGET_EXHAUSTED",
+        "model": "@cf/openai/gpt-oss-20b",
+        "modelCalls": [
+          "PLAN:fail(BUDGET_DENIED):0ms",
+          "EXPLAIN:fail(BUDGET_DENIED):0ms"
+        ],
+        "toolCalls": []
+      },
+      "timings": {
+        "totalMs": 447,
+        "collectMs": 447,
+        "aiMs": 0
+      },
+      "error": null
+    }
+  ]
+}
