@@ -95,10 +95,13 @@ export async function rpcError<T>(p: Promise<RpcResult<T>>): Promise<{ code: str
 }
 
 let ipSeq = 0;
-/** A distinct client address per call (benchmarking range 198.19.0.0/16), so sessions never share a rate-limit bucket. */
+/**
+ * A distinct client address per call (benchmarking range 198.18.0.0/15), each in its own /24, so sessions never share a
+ * per-client or per-network (/24) rate-limit bucket: 512 networks before the sequence repeats an address.
+ */
 export function nextClientIp(): string {
   const n = ipSeq++;
-  return `198.19.${(n >> 8) & 255}.${n & 255}`;
+  return `198.${18 + ((n >> 8) & 1)}.${n & 255}.${((n >> 9) % 254) + 1}`;
 }
 
 /** Guest session through the real session code (rate limits, hashed token); returns the bearer token and its principal. */

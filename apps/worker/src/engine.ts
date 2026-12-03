@@ -1,6 +1,6 @@
 import {
-  ApiError, evidenceDigest, finalizeFact, intentHash as computeIntentHash, policyHash as computePolicyHash, randomId, toRfc3339,
-  type Assessment, type AgentTrace, type Clock, type Decision, type Environment, type FetchLike, type NormalizedFact,
+  ApiError, canonicalize, evidenceDigest, finalizeFact, intentHash as computeIntentHash, policyHash as computePolicyHash, randomId, sha256Hex, toRfc3339,
+  type AgentSentence, type Assessment, type AgentTrace, type Clock, type Decision, type Environment, type FetchLike, type NormalizedFact,
   type NormalizedIntent, type PolicyEvidence, type PolicyResult, type ProviderCallRecord,
 } from '@sentinel/contracts';
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
@@ -155,6 +155,25 @@ function evaluateWithFindings(intent: NormalizedIntent, evidence: PolicyEvidence
   return RANK[result.decision] < RANK[provisional.decision] ? provisional : result;
 }
 
+/** Status and value hash of a fact: what a model sentence citing it may depend on (times and provenance excluded). */
+async function factSubstance(f: NormalizedFact): Promise<string> {
+  return `${f.status}:${await sha256Hex(canonicalize({ value: f.value, unit: f.unit }))}`;
+}
+
+/**
+ * Model sentences that survive an evidence re-collection: only those whose every cited fact exists in both collections with
+ * the same status and value hash (the model checked its prose against the old facts only). Anything else is discarded.
+ */
+export async function modelSentencesStillBacked(sentences: readonly AgentSentence[], oldFacts: readonly NormalizedFact[], newFacts: readonly NormalizedFact[]): Promise<AgentSentence[]> {
+  const index = async (fs: readonly NormalizedFact[]) => {
+    const m = new Map<string, string>();
+    for (const f of fs) m.set(f.id, await factSubstance(f));
+    return m;
+  };
+  const [before, after] = await Promise.all([index(oldFacts), index(newFacts)]);
+  return sentences.filter((x) => x.origin === 'MODEL' && x.evidenceIds.length > 0 && x.evidenceIds.every((id) => before.has(id) && before.get(id) === after.get(id)));
+}
+
 /** Signing attempts: revision conflicts, one evidence re-collection and kill-switch refusals each use one. */
 const SIGN_ATTEMPTS = 6;
 
@@ -207,22 +226,27 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
     // Evidence order (release review CORRECTNESS-3): when the subject's current decision was built from evidence newer
     // than ours (e.g. a watch re-check committed while this assessment awaited the model), collect the mandatory evidence
     // again (once) instead of superseding it with older data. Model findings stay (they can only make it stricter); model
-    // sentences stay only if the decision is unchanged.
+    // sentences stay only if the decision is unchanged AND every fact they cite has the same status and value hash in the new
+    // collection (the model validated its prose against the old facts only).
     const head = ctx.store.subjectHead(subjectKey);
     if (head.evidenceAt !== null && col.evidenceAt < head.evidenceAt) {
       if (recollected) break;
       recollected = true;
+      const oldFacts = facts;
       col = await collect(ctx, intent, opts, false);
       collectMs += col.ms;
       facts = [...col.bundle.facts, ...planned.facts];
       calls = [...calls, ...col.bundle.calls];
       evidence = { ...col.bundle.evidence, findings: [...col.bundle.evidence.findings, ...planned.findings] };
       const fresh = evaluateWithFindings(intent, evidence, col.bundle.evidence, ctx.clock.now());
-      const model = fresh.decision === result.decision ? trace.explanation.filter((x) => x.origin === 'MODEL') : [];
+      const hadModel = trace.explanation.filter((x) => x.origin === 'MODEL');
+      const model = fresh.decision === result.decision ? await modelSentencesStillBacked(hadModel, oldFacts, facts) : [];
+      const dropped = hadModel.length - model.length;
+      const why = dropped === 0 ? '' : fresh.decision !== result.decision ? '; model sentences discarded (decision changed)' : `; ${dropped} model sentence(s) discarded (a cited fact changed in status or value)`;
       trace = {
         ...trace,
         explanation: [...serverSentences(fresh, facts), ...model],
-        note: `${trace.note} A decision built from newer evidence was committed for this intent while this assessment was in flight, so the mandatory evidence was collected again before signing${model.length === 0 && trace.explanation.some((x) => x.origin === 'MODEL') ? '; model sentences discarded (decision changed)' : ''}.`,
+        note: `${trace.note} A decision built from newer evidence was committed for this intent while this assessment was in flight, so the mandatory evidence was collected again before signing${why}.`,
       };
       result = fresh;
       digest = await evidenceDigest(facts);

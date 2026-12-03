@@ -4,9 +4,10 @@
  * Tests run inside workerd, which has no access to the host filesystem, so each suite POSTs its per-case rows to
  * https://matrix-report.test/<family> at the end of the file. Miniflare routes that request to this handler (it runs
  * in the vitest Node process as part of the project's outboundService) and the handler writes
- * test-results/matrix-<family>.json in the same shape as packages/client/test/matrix-support.ts writeReport().
+ * test-results/matrix-<family>.json in the same shape as packages/client/test/matrix-support.ts writeReport(), including
+ * the run stamp (`run`: run id, git HEAD; tests/matrix/run-stamp.ts) that scripts/matrix-total.mjs requires.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +27,20 @@ function isReport(b: unknown): b is ReportBody {
   return typeof r.environment === 'string' && Array.isArray(r.cases) && r.cases.every((c) => typeof c === 'object' && c !== null && typeof (c as { id?: unknown }).id === 'string' && typeof (c as { pass?: unknown }).pass === 'boolean');
 }
 
+/**
+ * The `run` block of tests/matrix/run-stamp.ts reportRun(), read from the same test-results/run-stamp.json (inlined: this
+ * module is loaded by the Vite config loader, which should not have to resolve extensionless TypeScript imports).
+ */
+function reportRun(): { id: string; head: string | null; dirty: boolean | null; startedAt: string } | null {
+  try {
+    const v = JSON.parse(readFileSync(resolve(ROOT, 'test-results', 'run-stamp.json'), 'utf8')) as Record<string, unknown>;
+    if (typeof v.id !== 'string' || typeof v.startedAt !== 'string') return null;
+    return { id: v.id, head: typeof v.head === 'string' ? v.head : null, dirty: typeof v.dirty === 'boolean' ? v.dirty : null, startedAt: v.startedAt };
+  } catch {
+    return null;
+  }
+}
+
 export async function handleReport(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const family = url.pathname.slice(1);
@@ -42,6 +57,7 @@ export async function handleReport(req: Request): Promise<Response> {
     environment: body.environment,
     generatedAt: new Date().toISOString(),
     node: process.version,
+    run: reportRun(),
     total: sorted.length,
     passed,
     failed: sorted.length - passed,

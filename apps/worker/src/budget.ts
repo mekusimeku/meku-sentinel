@@ -25,6 +25,15 @@ export const BUCKET_SHARE: Readonly<Partial<Record<Provider, { day: number; minu
   COINGECKO_REST: { day: 0.2, minute: 0.5 },
 };
 /**
+ * Per-network share (follow-up to SECURITY-3): all client buckets of one network (keyed IPv6 /48 or IPv4 /24, sessions.ts)
+ * together may use at most this fraction of each daily cap (and of the CoinGecko REST minute cap), so several /64s of one
+ * allocation cannot act as several clients. Applies on top of the per-bucket share.
+ */
+export const NETWORK_SHARE: Readonly<Partial<Record<Provider, { day: number; minute?: number }>>> = {
+  WORKERS_AI: { day: 0.35 },
+  COINGECKO_REST: { day: 0.35, minute: 0.75 },
+};
+/**
  * The last NEWCOMER_RESERVE of each shared daily cap is kept for buckets that have used less than NEWCOMER_UNITS today
  * (about one AI-assisted assessment, or three assessments' worth of CoinGecko calls), so heavy users cannot take it all.
  */
@@ -42,11 +51,15 @@ export class SqlBudget implements BudgetGate {
     private readonly now: () => number,
     private readonly gate: (provider: Provider) => BudgetDenial | null, // kill switch, access ended, live disabled
     private readonly bucket: string | null = null,
+    private readonly network: string | null = null,
   ) {}
 
-  /** Same shared counters and gate, plus the per-bucket share for `bucket` (see BUCKET_SHARE / NEWCOMER_RESERVE). */
-  forBucket(bucket: string): SqlBudget {
-    return new SqlBudget(this.db, this.caps, this.now, this.gate, bucket);
+  /**
+   * Same shared counters and gate, plus the per-bucket share for `bucket` (see BUCKET_SHARE / NEWCOMER_RESERVE) and, when
+   * `network` is given, the per-network share of all buckets of that network (NETWORK_SHARE).
+   */
+  forBucket(bucket: string, network: string | null = null): SqlBudget {
+    return new SqlBudget(this.db, this.caps, this.now, this.gate, bucket, network);
   }
 
   private limits(provider: Provider): Array<{ key: string; cap: number; window: number }> {
@@ -84,6 +97,15 @@ export class SqlBudget implements BudgetGate {
           const key = `share:${provider}:${l.window === DAY ? 'day' : 'minute'}:${this.bucket}`;
           if (l.window === DAY) newcomer = peek(this.db, key, now, DAY) < (NEWCOMER_UNITS[provider] ?? 0);
           checks.push({ key, cap: Math.max(1, Math.floor(l.cap * frac)), window: l.window });
+        }
+      }
+      const netShare = this.bucket === null || this.network === null ? undefined : NETWORK_SHARE[provider];
+      if (netShare && this.network !== null) {
+        for (const l of lims) {
+          const frac = l.window === DAY ? netShare.day : netShare.minute;
+          if (frac === undefined) continue;
+          // `share:<provider>:<window>:net:<hash>`: also matched by the retention purge of ended share counters.
+          checks.push({ key: `share:${provider}:${l.window === DAY ? 'day' : 'minute'}:net:${this.network}`, cap: Math.max(1, Math.floor(l.cap * frac)), window: l.window });
         }
       }
       for (const l of lims) {

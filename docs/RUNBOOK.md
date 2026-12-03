@@ -11,7 +11,12 @@ pnpm scan:secrets     # tree + full git history + dist/ ; must report 0 findings
 
 Verification matrix: each of the 9 families of `tests/verification_matrix.json` writes `test-results/matrix-<family>.json` (one row per
 case). `node scripts/matrix-total.mjs` checks those files against the matrix and exits 1 when any case is missing, duplicated or
-failed (`--json` for a machine-readable summary). Each report's write time is printed: a family that was not re-run shows an old time.
+failed (`--json` for a machine-readable summary). Every report is stamped with its run (`run`: a random run id and the git HEAD,
+written by the vitest globalSetup `tests/matrix/global-setup.ts` to `test-results/run-stamp.json`); the total also exits 1 unless all 9
+reports carry the same run id and that run's HEAD is the current HEAD (without git: the run started within 24 h); a report that fails
+this is listed as STALE and none of its cases count towards the total. A run that includes
+both matrix projects (`pnpm test:matrix`, `pnpm test:all`, `npx vitest run`) first deletes the old reports. So at a release SHA, run
+`pnpm test:matrix` (or `pnpm test:all`), never `matrix-total.mjs` alone on reports from another run.
 
 ## Deploy
 Two equivalent paths; both deploy exactly `dist/worker.js` built from a clean commit (`manifest.dirty === false`).
@@ -57,21 +62,30 @@ screen self-check; record results in docs/EVIDENCE_LEDGER.md.
 
 ## Abuse limits (hosted guest demo)
 - Sessions per hour: 12 per client (IPv6 /64 or IPv4 address), 60 per client network (IPv6 /48 or IPv4 /24), 600 in total.
-- Live watches: 2 per session, 3 per client, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches: 2 per session,
-  4 per client, 40 in total, in their own Durable Object, so live watches can never take the Lab's capacity.
+- Live watches: 2 per session, 3 per client, 4 per network, 10 in total (`SENTINEL_MAX_WATCHES`). Challenge Lab (replay) watches:
+  2 per session, 4 per client, 8 per network, 40 in total, in their own Durable Object, so live watches can never take the Lab's
+  capacity. A start refused for capacity does not use the session's hourly quota.
 - Budget shares: one client may use at most 20 % of the daily Workers AI and CoinGecko REST caps and half of the CoinGecko REST
-  per-minute cap; the last 20 % of each daily cap is kept for clients that have used almost none that day.
-- Residual: an attacker with many networks (more than ten /48s or /24s) can still use up the hourly session cap or the daily caps.
-  If that happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
-- Client addresses are never stored: only a keyed hash of the /64 or /32 bucket (HMAC under a random pepper in Durable Object storage,
-  replaced every UTC day).
+  per-minute cap; one network (all of its clients together) at most 35 % of those daily caps and 75 % of the REST minute cap; the
+  last 20 % of each daily cap is kept for clients that have used almost none that day.
+- Residual: these totals are per network, so the attacker needs several separate networks, not just many /64s of one allocation:
+  about three /48s or /24s (each with a few client addresses) to fill the live watch capacity or spend a daily AI or CoinGecko
+  cap, five to fill the Challenge Lab, ten to use up the hourly session cap. Everything fails closed (429, or REVIEW for the rest of
+  the UTC day). If it happens, add a Cloudflare rate-limiting rule for `POST /api/v1/sessions` in front of the Worker, or lower the caps.
+- Client addresses are never stored by SENTINEL: only keyed hashes of the /64 or /32 bucket and of the /48 or /24 network (HMAC under a
+  random pepper in Durable Object storage, replaced every UTC day). Cloudflare Workers Logs, when enabled, may record request headers.
+- WebSocket: `GET /api/v1/health` `providers.coingeckoWs` gives `reason` whenever the stream is `DISABLED`; `DAILY_MESSAGE_BUDGET_SPENT`
+  means the day's 20,000 WebSocket messages are used (`budget.wsDailyMessages` = `wsDailyMessagesCap`). Nothing to do: re-checks
+  continue over REST and the stream reopens after 00:00 UTC.
 
 ## Data retention (automatic)
 The Durable Object alarm runs a purge at most hourly (`apps/worker/src/retention.ts`): assessments (with their CoinGecko- and
 RPC-derived evidence), receipts, idempotency records, finished watches and their events are deleted 7 days after creation / expiry
 / end; CoinGecko WebSocket last-price rows after 1 day; guest sessions and their keyed client hash 24 h after expiry; rate-limit
 and share counters when their window ends. An alarm stays scheduled while any such data exists. Nothing to do for the operator;
-there is no manual purge route.
+there is no manual purge route. The purge runs after the watch work of each scheduler pass; if it fails (e.g. a storage error on a
+large backlog) it is retried after 5 min, doubling up to hourly (meta `purge_failures` counts consecutive failures), and watch expiry,
+re-checks and the stream continue meanwhile.
 
 ## Kill switch / disable
 - Fastest: set var `SENTINEL_LIVE_ENABLED=false` (dashboard) — all provider calls stop; assessments return REVIEW; the stream closes.

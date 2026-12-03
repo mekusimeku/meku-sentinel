@@ -12,11 +12,11 @@ import { KeyRing } from './keys';
 import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
-import { authenticateToken, bucketOf, createSession, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
-import { HOUR, tryConsume, DAY } from './counters';
-import { BUCKET_SHARE } from './budget';
+import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
+import { HOUR, MINUTE, consumeInTx, tryConsume, DAY } from './counters';
+import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
 import { errorResponse } from './http';
-import { hasRetainedData, purgeExpired, NEXT_PURGE_META, PURGE_INTERVAL_MS } from './retention';
+import { hasRetainedData, purgeExpired, NEXT_PURGE_META, PURGE_FAILURES_META, PURGE_INTERVAL_MS } from './retention';
 import type { Principal } from './service';
 
 export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: ApiErrorCode; message: string; retryAfterSec: number | null } };
@@ -34,10 +34,22 @@ export const REPLAY_CHANGES = ['LOWER_RESERVE', 'REMOVE_PRICE', 'STALE_PRICE', '
 /**
  * Watch capacity (ops review fix SECURITY-2). Live and replay watches live in separate Durable Objects, so the Challenge
  * Lab has its own capacity that live watches can never consume. Replay spends no provider or AI budget, so its global cap
- * is higher. One client bucket (IPv6 /64 or IPv4 address, across all of its sessions) may hold at most WATCHES_PER_CLIENT.
+ * is higher. One client bucket (IPv6 /64 or IPv4 address, across all of its sessions) may hold at most WATCHES_PER_CLIENT,
+ * and all client buckets of one network (IPv6 /48 or IPv4 /24) together at most WATCHES_PER_NETWORK, so one allocation
+ * with many /64s (a residential /56, a tunnel-broker /48) cannot take a whole capacity.
  */
 export const REPLAY_MAX_WATCHES = 40;
 export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live: 3, replay: 4 };
+export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live: 4, replay: 8 };
+/** Challenge Lab watch starts per session per hour. */
+export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
+/** First retry delay after a failed retention purge (doubles per consecutive failure, up to PURGE_INTERVAL_MS). */
+export const PURGE_RETRY_MS = 5 * MINUTE;
+/**
+ * Why the CoinGecko WebSocket may not run (health `providers.coingeckoWs.reason`, stream status `reason`); null while it may.
+ * DAILY_MESSAGE_BUDGET_SPENT: the day's WS_DAILY_MESSAGES are used; it reopens after the UTC day rolls over.
+ */
+export type StreamReason = 'NOT_LIVE' | 'KILL_SWITCH' | 'LIVE_DISABLED' | 'NO_API_KEY' | 'ACCESS_ENDED' | 'WS_DISABLED' | 'DAILY_MESSAGE_BUDGET_SPENT';
 export type ReplayChange = (typeof REPLAY_CHANGES)[number];
 
 let REPLAY_MINT: string | null = null;
@@ -136,11 +148,14 @@ export class SentinelCore extends DurableObject<Env> {
     return c;
   }
 
-  /** `bucket`: the client bucket whose budget share provider and AI calls spend (see BUCKET_SHARE); none for system reads. */
-  private engine(bucket?: string): EngineContext {
+  /**
+   * `bucket` / `network`: the client bucket and network whose budget shares provider and AI calls spend (see BUCKET_SHARE,
+   * NETWORK_SHARE); none for system reads.
+   */
+  private engine(bucket?: string, network?: string): EngineContext {
     return {
       environment: this.environment!, settings: this.cfg!, env: this.env, store: this.store!, keys: this.keys!,
-      budget: bucket === undefined ? this.budget! : this.budget!.forBucket(bucket),
+      budget: bucket === undefined ? this.budget! : this.budget!.forBucket(bucket, network ?? null),
       clock: systemClock, fetch: (i, init) => fetch(i, init), conditions: () => this.conditions(),
       streamObservation: (mint) => {
         const o = this.obs.get(mint);
@@ -174,6 +189,9 @@ export class SentinelCore extends DurableObject<Env> {
           maxActiveWatchesPerClient: WATCHES_PER_CLIENT.live,
           aiDailyUnitsPerClient: Math.max(1, Math.floor(cfg.aiDailyCap * BUCKET_SHARE.WORKERS_AI!.day)),
           coingeckoDailyCallsPerClient: Math.max(1, Math.floor(cfg.restDailyCap * BUCKET_SHARE.COINGECKO_REST!.day)),
+          maxActiveWatchesPerNetwork: WATCHES_PER_NETWORK.live,
+          aiDailyUnitsPerNetwork: Math.max(1, Math.floor(cfg.aiDailyCap * NETWORK_SHARE.WORKERS_AI!.day)),
+          coingeckoDailyCallsPerNetwork: Math.max(1, Math.floor(cfg.restDailyCap * NETWORK_SHARE.COINGECKO_REST!.day)),
         },
       };
     });
@@ -208,7 +226,7 @@ export class SentinelCore extends DurableObject<Env> {
       if (this.killSwitch()) throw new ApiError('KILL_SWITCH', 'SENTINEL is paused by its operator (kill switch)');
       if (!tryConsume(this.db, `rl:assess:${p.sessionId}`, 1, ASSESSMENTS_PER_SESSION_PER_HOUR, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'session assessment quota reached', 600);
       // Concurrent duplicates of one requestId join the running assessment (idempotency; matrix watch_race 'duplicate').
-      const done = runAssessment(this.engine(bucketOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null })
+      const done = runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: null, priority: 'interactive', nextCheckAt: null })
         .then((a) => { this.store!.recordIdempotency(p.sessionId, v.value.requestId, ih, a.assessmentId, Date.now()); return a; });
       this.inflight.set(key, { intentHash: ih, done });
       try {
@@ -246,9 +264,25 @@ export class SentinelCore extends DurableObject<Env> {
     return toWatchState(w, this.environment!, this.store!, this.db, this.streamState(), Date.now());
   }
 
-  /** One stream state for health, watches and /api/v1/stream/status: DISABLED whenever the WebSocket provider gate is closed. */
+  /**
+   * One stream state for health, watches and /api/v1/stream/status: DISABLED whenever the stream may not run (the WebSocket
+   * provider gate is closed or the day's message budget is spent); streamReason() says why.
+   */
   private streamState(): StreamStatus {
-    return this.providerGate('COINGECKO_WS') !== null ? 'DISABLED' : this.stream?.status() ?? 'DISABLED';
+    return this.streamReason() !== null ? 'DISABLED' : this.stream?.status() ?? 'DISABLED';
+  }
+
+  /** Why the WebSocket may not run (same conditions as the supervisor's allowed()); null while it may. */
+  private streamReason(): StreamReason | null {
+    const cfg = this.cfg!;
+    if (this.environment !== 'live') return 'NOT_LIVE';
+    if (this.killSwitch()) return 'KILL_SWITCH';
+    if (!cfg.liveEnabled) return 'LIVE_DISABLED';
+    if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
+    if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+    if (!cfg.wsEnabled) return 'WS_DISABLED';
+    if (this.budget!.usage().wsDailyMessages >= WS_DAILY_MESSAGES) return 'DAILY_MESSAGE_BUDGET_SPENT';
+    return null;
   }
 
   private parseWatchBody(body: unknown): { intentInput: unknown; durationSec: number } {
@@ -274,20 +308,33 @@ export class SentinelCore extends DurableObject<Env> {
       bucket, Date.now())?.n ?? 0;
   }
 
+  private activeCountForNetwork(network: string): number {
+    return this.db.first<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM watches w JOIN watch_owners o ON o.watch_id = w.id WHERE o.network = ? AND w.lifecycle = 'ACTIVE' AND w.expires_at > ?",
+      network, Date.now())?.n ?? 0;
+  }
+
   /** Global watch capacity of this environment (replay: its own, larger capacity; see REPLAY_MAX_WATCHES). */
   private maxWatches(): number {
     return this.environment === 'replay' ? REPLAY_MAX_WATCHES : this.cfg!.maxWatches;
   }
 
-  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null): string {
+  /**
+   * Capacity checks, the start quota and the watch row in ONE transaction: a start refused for capacity spends no quota
+   * unit, and a start refused for quota creates nothing (all-or-nothing).
+   */
+  private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: { key: string; cap: number; message: string }): string {
     const now = Date.now();
     const id = randomId('wch_', 16);
     const bucket = bucketOf(p);
+    const network = networkOf(p);
     this.db.tx(() => {
       if (this.activeCount() >= this.maxWatches()) throw new ApiError('QUOTA_EXCEEDED', 'global watch capacity reached; try later', 120);
       if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
-      if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network reached; stop a watch or try later', 120);
-      this.db.run('INSERT OR REPLACE INTO watch_owners (watch_id, bucket) VALUES (?, ?)', id, bucket);
+      if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this client address (IPv6 /64 or IPv4 address) reached; stop a watch or try later', 120);
+      if (this.activeCountForNetwork(network) >= WATCHES_PER_NETWORK[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network (IPv6 /48 or IPv4 /24) reached; stop a watch or try later', 120);
+      if (!consumeInTx(this.db, quota.key, 1, quota.cap, now, HOUR)) throw new ApiError('QUOTA_EXCEEDED', quota.message, 600);
+      this.db.run('INSERT OR REPLACE INTO watch_owners (watch_id, bucket, network) VALUES (?, ?, ?)', id, bucket, network);
       this.db.run(
         `INSERT INTO watches (id, principal, subject_key, intent, intent_hash, mint, lifecycle, created_at, expires_at, next_check_at, replay_state)
          VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)`,
@@ -306,11 +353,11 @@ export class SentinelCore extends DurableObject<Env> {
       const { intentInput, durationSec } = this.parseWatchBody(body);
       const v = validateIntent(intentInput);
       if (!v.ok) throw new ApiError('INVALID_REQUEST', v.errors.join('; ').slice(0, 500));
-      if (!tryConsume(this.db, `rl:assess:${p.sessionId}`, 1, ASSESSMENTS_PER_SESSION_PER_HOUR, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'session assessment quota reached', 600);
       const intent = normalizeIntent(v.value);
       const ih = await computeIntentHash(intent);
-      const id = this.createWatchRow(p, intent, ih, durationSec, null);
-      const assessment = await runAssessment(this.engine(bucketOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
+      // The start uses one unit of the session's hourly assessment quota, consumed only once capacity is confirmed.
+      const id = this.createWatchRow(p, intent, ih, durationSec, null, { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' });
+      const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -383,10 +430,9 @@ export class SentinelCore extends DurableObject<Env> {
     return this.call(environment, async () => {
       if (environment !== 'replay') throw new ApiError('FORBIDDEN', 'replay only');
       if (!isPlainObject(body) || exactKeys(body, ['scenario']).length || body.scenario !== 'baseline-pass') throw new ApiError('INVALID_REQUEST', "body must be {\"scenario\":\"baseline-pass\"}");
-      if (!tryConsume(this.db, `rl:replay:${p.sessionId}`, 1, 60, Date.now(), HOUR)) throw new ApiError('QUOTA_EXCEEDED', 'replay quota reached', 600);
       const intent: NormalizedIntent = { chain: 'solana', mint: await replayMint(), side: 'ACQUIRE', usdNotional: '250', policyId: 'demo-conservative-v1' };
       const ih = await computeIntentHash(intent);
-      const id = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE);
+      const id = this.createWatchRow(p, intent, ih, 900, REPLAY_BASELINE, { key: `rl:replay:${p.sessionId}`, cap: REPLAY_STARTS_PER_SESSION_PER_HOUR, message: 'replay quota reached' });
       const assessment = await runAssessment(this.engine(), intent, { principal: p.sessionId, requestId: `replay_${id}`, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, replay: REPLAY_BASELINE });
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
@@ -455,7 +501,7 @@ export class SentinelCore extends DurableObject<Env> {
       const u = this.budget!.usage();
       const providers = {
         coingeckoRest: { state: pstate('COINGECKO_REST'), lastSuccessAt: coarse(ph('COINGECKO_REST')?.last_success_at) },
-        coingeckoWs: { state: this.streamState(), lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null) },
+        coingeckoWs: { state: this.streamState(), lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null), reason: this.streamReason() },
         solanaRpc: { state: pstate('SOLANA_RPC'), lastSuccessAt: coarse(ph('SOLANA_RPC')?.last_success_at) },
       };
       const ai = { state: pstate('WORKERS_AI'), provider: 'cloudflare-workers-ai', model: cfg.aiModel, lastSuccessAt: coarse(ph('WORKERS_AI')?.last_success_at) };
@@ -464,7 +510,7 @@ export class SentinelCore extends DurableObject<Env> {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
         liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
         policy: { id: 'demo-conservative-v1', version: 1, hash: await currentPolicyHash() }, ai, providers,
-        budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: cfg.restRpmCap, restDailyUsed: u.restDailyUsed, restDailyCap: cfg.restDailyCap, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages },
+        budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: cfg.restRpmCap, restDailyUsed: u.restDailyUsed, restDailyCap: cfg.restDailyCap, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
         watches: { active: this.activeCount(), max: cfg.maxWatches },
       };
     });
@@ -516,10 +562,10 @@ export class SentinelCore extends DurableObject<Env> {
     });
   }
 
-  async streamStatus(environment: Environment): Promise<RpcResult<StreamDiagnostics | null>> {
+  async streamStatus(environment: Environment): Promise<RpcResult<(StreamDiagnostics & { reason: StreamReason | null }) | null>> {
     return this.call(environment, () => {
       const d = this.stream?.diagnostics() ?? null;
-      return d ? { ...d, state: this.streamState() } : null;
+      return d ? { ...d, state: this.streamState(), reason: this.streamReason() } : null;
     });
   }
 
@@ -605,39 +651,44 @@ export class SentinelCore extends DurableObject<Env> {
 
   private async tickInner(): Promise<void> {
     const now = Date.now();
-    if (now >= Number(this.db.getMeta(NEXT_PURGE_META) ?? '0')) {
-      purgeExpired(this.db, now);
-      this.db.setMeta(NEXT_PURGE_META, String(now + PURGE_INTERVAL_MS));
-    }
     const expired = this.db.all<WatchRow & Record<string, SqlStorageValue>>("SELECT * FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at <= ?", now) as unknown as WatchRow[];
     for (const w of expired) this.finishWatch(w, 'EXPIRED', 'WATCH_EXPIRED');
     const due = this.db.all<WatchRow & Record<string, SqlStorageValue>>("SELECT * FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at > ? AND next_check_at IS NOT NULL AND next_check_at <= ? ORDER BY next_check_at ASC LIMIT 10", now, now) as unknown as WatchRow[];
     const cache = new Map<string, { at: number; bundle: EvidenceBundle }>();
     for (const w of due) {
+      // Re-read the row: a stop, or a Challenge Lab injection, may have landed while an earlier re-check of this pass awaited.
       const fresh = this.watchRow(w.id);
       if (!fresh || fresh.lifecycle !== 'ACTIVE') continue; // stop raced the recheck: never resurrect
       const before = Date.now();
-      const owner = this.db.first<{ bucket: string }>('SELECT bucket FROM watch_owners WHERE watch_id = ?', w.id);
+      const owner = this.db.first<{ bucket: string; network: string | null }>('SELECT bucket, network FROM watch_owners WHERE watch_id = ?', w.id);
+      const bucket = owner?.bucket ?? `ses:${w.principal}`;
       try {
-        // A recheck spends its owner's client share (live only; replay uses no provider or AI budget).
-        await runAssessment(this.engine(owner?.bucket ?? `ses:${w.principal}`), JSON.parse(w.intent) as NormalizedIntent, {
-          principal: w.principal, requestId: `watch_${w.id}`, watchId: w.id, priority: 'background', nextCheckAt: before + RECHECK_INTERVAL_MS, bundleCache: cache,
-          replay: w.replay_state ? (JSON.parse(w.replay_state) as SyntheticParams) : undefined,
+        // A recheck spends its owner's client and network shares (live only; replay uses no provider or AI budget). Replay
+        // parameters come from the fresh row, so an injection that committed during this pass is never re-checked away.
+        await runAssessment(this.engine(bucket, owner?.network ?? `own:${bucket}`), JSON.parse(fresh.intent) as NormalizedIntent, {
+          principal: fresh.principal, requestId: `watch_${w.id}`, watchId: w.id, priority: 'background', nextCheckAt: before + RECHECK_INTERVAL_MS, bundleCache: cache,
+          replay: fresh.replay_state ? (JSON.parse(fresh.replay_state) as SyntheticParams) : undefined,
         });
         const after = this.watchRow(w.id);
         if (after && after.lifecycle !== 'ACTIVE') {
-          // stopped while the recheck ran: the new receipt must not stay current
-          const rid = this.store!.revokeCurrent(after.subject_key, 'WATCH_STOPPED', Date.now());
-          if (rid) this.store!.appendEvent(w.id, 'RECEIPT_REVOKED', this.store!.subjectRevision(after.subject_key), { receiptId: rid, reason: 'STOPPED_DURING_RECHECK' }, Date.now());
+          // Stopped while the recheck ran: the new receipt must not stay current. Same revocation as finishWatch, so every
+          // other ACTIVE watch of the subject is told (RECEIPT_REVOKED with byWatchId); this watch gets its own event.
+          const at = Date.now();
+          this.db.tx(() => {
+            const rev = this.store!.subjectRevision(after.subject_key);
+            const rid = this.store!.revokeSubjectInTx(after.subject_key, 'WATCH_STOPPED', at, w.id, w.id);
+            if (rid) this.store!.appendEventInTx(w.id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason: 'STOPPED_DURING_RECHECK' }, at);
+          });
         }
-        const usedBudgetDenied = false;
-        void usedBudgetDenied;
       } catch (err) {
         const code = err instanceof ApiError ? err.code : 'INTERNAL';
         this.db.run("UPDATE watches SET next_check_at = ?, degraded = 1, degraded_reasons = '[\"RECHECK_FAILED\"]' WHERE id = ? AND lifecycle = 'ACTIVE'", Date.now() + 2 * RECHECK_INTERVAL_MS, w.id);
         this.store!.appendEvent(w.id, 'BUDGET_DEGRADED', this.store!.subjectRevision(w.subject_key), { reason: code }, Date.now());
       }
     }
+    // Retention runs after the watch work and can never stall it: a failed purge (e.g. a storage limit on a large backlog)
+    // is retried with backoff, while expiry, re-checks, the stream and the next alarm proceed as usual.
+    this.runPurgeIfDue();
     let next: number | null = null;
     if (this.stream) {
       const mints = this.db.all<{ mint: string }>("SELECT DISTINCT mint FROM watches WHERE lifecycle = 'ACTIVE' AND expires_at > ?", Date.now()).map((r) => r.mint);
@@ -648,6 +699,23 @@ export class SentinelCore extends DurableObject<Env> {
     const cands = [r?.n ?? null, r?.x ?? null, next, purgeAt].filter((v): v is number => typeof v === 'number');
     if (cands.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, Math.min(...cands)));
     else await this.ctx.storage.deleteAlarm();
+  }
+
+  /** Runs the retention purge when due. Never throws: a failure moves next_purge_at forward with exponential backoff. */
+  private runPurgeIfDue(): void {
+    const now = Date.now();
+    if (now < Number(this.db.getMeta(NEXT_PURGE_META) ?? '0')) return;
+    try {
+      purgeExpired(this.db, now);
+      this.db.setMeta(NEXT_PURGE_META, String(now + PURGE_INTERVAL_MS));
+      this.db.setMeta(PURGE_FAILURES_META, '0');
+    } catch {
+      try {
+        const failures = Math.min(20, (Number(this.db.getMeta(PURGE_FAILURES_META) ?? '0') || 0) + 1);
+        this.db.setMeta(PURGE_FAILURES_META, String(failures));
+        this.db.setMeta(NEXT_PURGE_META, String(now + Math.min(PURGE_INTERVAL_MS, PURGE_RETRY_MS * 2 ** (failures - 1))));
+      } catch { /* storage unavailable: the next pass tries again */ }
+    }
   }
 
   // ---------- SSE (fetch) ----------

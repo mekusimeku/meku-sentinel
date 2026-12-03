@@ -31,6 +31,7 @@ import { checkProse, explain, runPlanner, NO_OPTIONAL_CHECK_NOTE, PLAN_SYSTEM_PR
 import { DEMO_CONSERVATIVE_V1, evaluatePolicy } from '@sentinel/policy';
 import { applyReplayChange, buildSyntheticBundle, SYNTHETIC_BASELINE, SYNTHETIC_POOL_PRIMARY, SYNTHETIC_POOL_SECONDARY, type SyntheticParams } from '@sentinel/evidence';
 import { DECISION_RANK, INTENT, MINT, SPECS, T0, fact } from '../../packages/agent/test/fixtures';
+import { reportRun } from './run-stamp';
 
 interface MatrixCase {
   id: string;
@@ -414,6 +415,7 @@ afterAll(() => {
     JSON.stringify(
       {
         family: 'agent_fault',
+        run: reportRun(),
         environment:
           'unit/fixture: real @sentinel/agent runPlanner + explain; scripted fake ModelProvider; fake AgentToolPort; synthetic replay bundles (@sentinel/evidence buildSyntheticBundle); real deterministic policy (@sentinel/policy evaluatePolicy, demo-conservative-v1). Not a live model run.',
         invariant: 'never upgrade deterministic decision',

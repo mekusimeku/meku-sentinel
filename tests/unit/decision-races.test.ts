@@ -9,11 +9,11 @@
  * Interleavings are driven by deferred promises inside the fake AI binding, not by timing.
  */
 import { describe, expect, it } from 'vitest';
-import { intentHash, type Assessment } from '@sentinel/contracts';
-import { currentPolicyHash, runAssessment, subjectKeyFor } from '../../apps/worker/src/engine';
+import { finalizeFact, intentHash, type AgentSentence, type Assessment, type NormalizedFact } from '@sentinel/contracts';
+import { currentPolicyHash, modelSentencesStillBacked, runAssessment, subjectKeyFor } from '../../apps/worker/src/engine';
 import { toWatchState, type WatchRow } from '../../apps/worker/src/store';
 import { fakeEnv, type FakeEnv } from '../../packages/evidence/test/fixtures/world';
-import { collapsedWorld, engineCtx, insertWatch, INTENT, shared, usdcWorld, verify, type Shared } from './worker-harness';
+import { collapsedWorld, engineCtx, insertWatch, INTENT, MINT, POOL_A, POOL_B, shared, usdcWorld, USDC, verify, type Shared } from './worker-harness';
 
 const opts = (requestId: string, over: Partial<Parameters<typeof runAssessment>[2]> = {}) =>
   ({ principal: 'p1', requestId, watchId: null, priority: 'interactive' as const, nextCheckAt: null, ...over });
@@ -190,6 +190,89 @@ describe('commit ordering follows evidence time, not commit time (CORRECTNESS-3)
     }, sh.clock.now());
     expect(legacy.ok).toBe(true);
     expect(sh.store.subjectHead(sk)).toEqual({ revision: 2, evidenceAt: head.evidenceAt });
+  });
+});
+
+describe('model sentences after an evidence re-collection (decision follow-up)', () => {
+  const RESERVE_SENTENCE = 'The selected pool reports its reserve in dollars from the provider snapshot.';
+  const DECIMALS_SENTENCE = 'The mint decimals were read from the chain account of the token.';
+  const PLAN = JSON.stringify({ questions: [], tool_calls: [], uncertainties: [], claim_evidence_ids: [] });
+  const EXPLAIN = JSON.stringify({ sentences: [
+    { text: RESERVE_SENTENCE, evidence_ids: ['ev:market.pool_reserve_usd'] },
+    { text: DECIMALS_SENTENCE, evidence_ids: ['ev:chain.mint_decimals'] },
+  ] });
+
+  /**
+   * A (interactive, with a scripted Workers AI binding) collects `first` and is held while the model explains; B (a watch
+   * re-check of the same intent) collects `second` 5 s later and commits; A then collects again (from `second`) before signing.
+   */
+  async function raceWithModel(second: ReturnType<typeof usdcWorld>) {
+    const explainCalled = deferred();
+    const release = deferred();
+    const sh: Shared = shared({
+      AI: {
+        async run(_model: string, input: { messages: Array<{ content: string }> }) {
+          if (!input.messages[0]!.content.startsWith('You write the explanation')) return { response: PLAN };
+          explainCalled.resolve();
+          await release.promise;
+          return { response: EXPLAIN };
+        },
+      },
+    });
+    const market = switchable(fakeEnv(usdcWorld()));
+    const pA = runAssessment(engineCtx(sh, market.fetch, fakeEnv(usdcWorld()).budget), INTENT, opts('mA'));
+    await explainCalled.promise;
+    sh.clock.advance(5_000);
+    const later = fakeEnv(second);
+    const b = await runAssessment(engineCtx(sh, later.fetch, later.budget), INTENT, opts('mB', { priority: 'background' }));
+    market.use(fakeEnv(second));
+    sh.clock.advance(1_000);
+    release.resolve();
+    const a = await pA;
+    return { a, b, model: a.agent.explanation.filter((x) => x.origin === 'MODEL').map((x) => x.text) };
+  }
+
+  it('control: when no cited fact changed, the model sentences are kept after collecting again', async () => {
+    const { a, b, model } = await raceWithModel(usdcWorld());
+    expect(b.decision).toBe('ALLOW');
+    expect(a.decision).toBe('ALLOW');
+    expect(a.agent.note).toMatch(/collected again before signing\./);
+    expect(model).toEqual([RESERVE_SENTENCE, DECIMALS_SENTENCE]);
+  });
+
+  it('same decision, but a cited fact changed value: that sentence is discarded, sentences on unchanged facts stay', async () => {
+    const moved = usdcWorld({}, [
+      { address: POOL_A, base: MINT, quote: USDC, reserve: '450000', h1: { buys: 12, sells: 9 } },
+      { address: POOL_B, base: MINT, quote: USDC, reserve: '200000', h1: { buys: 10, sells: 7 } },
+    ]);
+    const { a, model } = await raceWithModel(moved);
+    expect(a.decision).toBe('ALLOW'); // unchanged decision: the old gate alone would have kept both sentences
+    expect(model).toEqual([DECIMALS_SENTENCE]);
+    expect(a.agent.note).toMatch(/collected again before signing; 1 model sentence\(s\) discarded \(a cited fact changed in status or value\)\./);
+    // the surviving sentence cites a fact whose value is the same in the signed evidence
+    const reserve = a.evidence.facts.find((f) => f.id === 'ev:market.pool_reserve_usd')!;
+    expect(JSON.stringify(reserve.value)).toContain('450000');
+  });
+
+  it('a changed decision discards every model sentence', async () => {
+    const { a, model } = await raceWithModel(collapsedWorld());
+    expect(a.decision).toBe('BLOCK');
+    expect(model).toEqual([]);
+    expect(a.agent.note).toMatch(/model sentences discarded \(decision changed\)/);
+  });
+
+  it('modelSentencesStillBacked: same status and value hash keeps a sentence; a status or value change, a missing fact or no citation drops it', async () => {
+    const fact = (id: string, value: string, status: NormalizedFact['status'], fetchedAt: string) => finalizeFact({
+      id, source: 'CG_REST', route: 'GET /x', chain: 'solana', mint: MINT, pool: null, metric: 'm', value: { type: 'decimal', value }, unit: 'USD',
+      fetchedAt, observedAt: null, slot: null, provenanceUrl: null, status, limitations: [],
+    });
+    const old = [await fact('ev:a', '1', 'OK', '2026-12-03T00:00:00Z'), await fact('ev:b', '2', 'OK', '2026-12-03T00:00:00Z'), await fact('ev:c', '3', 'OK', '2026-12-03T00:00:00Z'), await fact('ev:d', '4', 'OK', '2026-12-03T00:00:00Z')];
+    const now = [await fact('ev:a', '1', 'OK', '2026-12-03T00:00:09Z'), await fact('ev:b', '2', 'ERROR', '2026-12-03T00:00:09Z'), await fact('ev:c', '3.5', 'OK', '2026-12-03T00:00:09Z')];
+    const s = (text: string, evidenceIds: string[], origin: AgentSentence['origin'] = 'MODEL'): AgentSentence => ({ text, evidenceIds, origin });
+    const kept = await modelSentencesStillBacked([
+      s('same', ['ev:a']), s('status', ['ev:a', 'ev:b']), s('value', ['ev:c']), s('gone', ['ev:d']), s('none', []), s('server', ['ev:a'], 'SERVER'),
+    ], old, now);
+    expect(kept.map((x) => x.text)).toEqual(['same']);
   });
 });
 

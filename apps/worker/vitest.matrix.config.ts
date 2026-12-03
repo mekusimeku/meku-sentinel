@@ -32,5 +32,9 @@ export default defineConfig({
       },
     }),
   ],
-  test: { name: 'matrix-worker', include: ['test/matrix/**/*.matrix.test.ts'], testTimeout: 90_000, hookTimeout: 60_000 },
+  test: {
+    name: 'matrix-worker', include: ['test/matrix/**/*.matrix.test.ts'], testTimeout: 90_000, hookTimeout: 60_000,
+    // Same run stamp as the root config (reused when the root already stamped this invocation); see tests/matrix/run-stamp.ts.
+    globalSetup: [fileURLToPath(new URL('../../tests/matrix/global-setup.ts', import.meta.url))],
+  },
 });
