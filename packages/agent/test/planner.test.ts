@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AgentTrace } from '@sentinel/contracts';
-import { PLAN_SYSTEM_PROMPT, runPlanner, AGENT_NOTE, NO_OPTIONAL_CHECK_NOTE, NO_USABLE_TOOL_NOTE, type AgentInput, type ToolSpec } from '@sentinel/agent';
+import { PLAN_SYSTEM_PROMPT, runPlanner, AGENT_NOTE, AGENT_LIMITS, NO_OPTIONAL_CHECK_NOTE, NO_USABLE_TOOL_NOTE, promptDecimal, type AgentInput, type ToolSpec } from '@sentinel/agent';
 import {
   EMPTY_PLAN, INTENT, MINT, POOL_A, POOL_B, POOL_C, SPECS, T0, fakeProvider, fakeTools, fact, makeBundle, makeResult, okToolResult, traceKinds, validPlan,
 } from './fixtures';
@@ -572,5 +572,37 @@ describe('runPlanner output never carries decision-changing fields', () => {
     const out = await runPlanner(fakeProvider([validPlan(), EMPTY_PLAN]), fakeTools(), await input());
     const keys: (keyof AgentTrace)[] = ['status', 'provider', 'model', 'rounds', 'modelCalls', 'questions', 'uncertainties', 'toolCalls', 'rejected', 'explanation', 'note'];
     expect(Object.keys(out.trace).sort()).toEqual([...keys].sort());
+  });
+});
+
+describe('PLAN output length (hosted latency, 2026-12-03)', () => {
+  it('the prompt states the brevity contract with the server numbers, and the PLAN output cap stays below the old 450', () => {
+    expect(PLAN_SYSTEM_PROMPT).toContain(
+      `7. Be brief. At most ${AGENT_LIMITS.planAskQuestions} questions and at most ${AGENT_LIMITS.planAskUncertainties} uncertainties`,
+    );
+    expect(PLAN_SYSTEM_PROMPT).toContain(`At most ${AGENT_LIMITS.planAskClaimIds} claim_evidence_ids`);
+    // What is asked for never exceeds what the trace keeps, so a compliant answer is never truncated.
+    expect(AGENT_LIMITS.planAskQuestions).toBeLessThanOrEqual(AGENT_LIMITS.maxQuestions);
+    expect(AGENT_LIMITS.planAskUncertainties).toBeLessThanOrEqual(AGENT_LIMITS.maxUncertainties);
+    expect(AGENT_LIMITS.planAskClaimIds).toBeLessThanOrEqual(AGENT_LIMITS.maxClaimIds);
+    expect(AGENT_LIMITS.planMaxTokens).toBeLessThan(450);
+  });
+  it('a provider decimal with a very long fraction is shown cut to 18 digits, not as null', () => {
+    expect(promptDecimal('0.220560728870923504075532190697759990020039976927629424627038324')).toBe('0.220560728870923504');
+    expect(promptDecimal('-12.5000000000000000000000000000000000000000000001')).toBe('-12.5');
+    expect(promptDecimal('3.000000000000000000000000000000000000000000000000')).toBe('3');
+    expect(promptDecimal('0.2241608026597210366775450277276')).toBe('0.2241608026597210366775450277276');
+    expect(promptDecimal('1e5')).toBeNull();
+    expect(promptDecimal(`0.${'1'.repeat(300)}`)).toBeNull();
+    expect(promptDecimal(`${'9'.repeat(41)}.5`)).toBeNull();
+  });
+  it('the PLAN user JSON carries the cut primary price', async () => {
+    const provider = fakeProvider([EMPTY_PLAN]);
+    const inp = await input();
+    const long = '0.220560728870923504075532190697759990020039976927629424627038324';
+    inp.bundle = { ...inp.bundle, facts: inp.bundle.facts.map((f) => (f.id === 'ev:market.price_primary' ? { ...f, value: { type: 'decimal', value: long } } : f)) } as typeof inp.bundle;
+    await runPlanner(provider, fakeTools(), inp);
+    const user = JSON.parse(provider.requests[0]!.user);
+    expect(user.evidence.find((e: { id: string }) => e.id === 'ev:market.price_primary')?.value).toBe('0.220560728870923504');
   });
 });

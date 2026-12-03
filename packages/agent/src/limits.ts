@@ -6,6 +6,14 @@ export const AGENT_LIMITS = Object.freeze({
   maxQuestions: 4,
   maxUncertainties: 6,
   maxClaimIds: 16,
+  /**
+   * What the PLAN prompt asks for (rule 7). Smaller than the trace caps above, which stay the hard bound on what is kept
+   * when a model ignores the request. Output length is the main PLAN latency driver (docs/AI_PROVIDER.md).
+   */
+  planAskQuestions: 2,
+  planAskUncertainties: 2,
+  planAskWords: 15,
+  planAskClaimIds: 6,
   maxSentences: 6,
   maxSentenceChars: 240,
   maxProseChars: 200,
@@ -38,10 +46,11 @@ export const AGENT_LIMITS = Object.freeze({
   minToolCallMs: 500,
   /**
    * Visible-output caps. Measured live (gpt-oss-20b): PLAN 209-359 and EXPLAIN 174-321 completion tokens in total,
-   * hidden reasoning included. A runaway-reasoning completion (observed: 1,900 tokens, 14.9 s, no content) must end
+   * hidden reasoning included; PLAN with a pool catalog and no brevity rule 410-648 (hosted JUP prompt, 2026-12-03), so
+   * PLAN asks for a short answer (planAsk*) and is capped at 320 + the reasoning allowance. A runaway-reasoning completion (observed: 1,900 tokens, 14.9 s, no content) must end
    * inside the per-call cap so the bounded repair attempt can still run.
    */
-  planMaxTokens: 450,
+  planMaxTokens: 320,
   explainMaxTokens: 450,
 });
 
