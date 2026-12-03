@@ -54,20 +54,20 @@ describe('scripts/matrix-total.mjs binds the total to one run', () => {
     expect(r).toMatchObject({ code: 0, json: { passed: 1000, complete: true } });
   });
 
-  it('reports from two runs, an unstamped report or a stale run never total 1000/1000', () => {
+  it('a report from an earlier run, an unstamped report or a stale run is STALE: none of its cases count', () => {
     const d = tree();
-    write(d, (f) => ({ id: f === 'budget' ? RUN_B : RUN_A, head: null, dirty: null, startedAt: now() }));
+    const earlier = new Date(Date.now() - 60_000).toISOString();
+    write(d, (f) => (f === 'budget' ? { id: RUN_B, head: null, dirty: null, startedAt: earlier } : { id: RUN_A, head: null, dirty: null, startedAt: now() }));
     const mixed = total(d);
-    expect(mixed.code).toBe(1);
-    expect(mixed.json.complete).toBe(false);
-    expect(mixed.json.problems.join('\n')).toMatch(/2 different runs/);
+    expect(mixed).toMatchObject({ code: 1, json: { passed: 950, complete: false } });
+    expect(mixed.json.problems.join('\n')).toMatch(/budget: STALE, report is from an earlier run/);
     write(d, (f) => (f === 'policy' ? undefined : { id: RUN_A, head: null, dirty: null, startedAt: now() }));
     const unstamped = total(d);
-    expect(unstamped.code).toBe(1);
-    expect(unstamped.json.problems.join('\n')).toMatch(/policy: report carries no run stamp/);
+    expect(unstamped).toMatchObject({ code: 1, json: { passed: 400, complete: false } });
+    expect(unstamped.json.problems.join('\n')).toMatch(/policy: STALE, report carries no run stamp/);
     write(d, () => ({ id: RUN_A, head: null, dirty: null, startedAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString() }));
     const stale = total(d);
-    expect(stale.code).toBe(1);
+    expect(stale).toMatchObject({ code: 1, json: { passed: 0, complete: false } });
     expect(stale.json.problems.join('\n')).toMatch(/older than 24 h/);
   });
 
@@ -82,7 +82,7 @@ describe('scripts/matrix-total.mjs binds the total to one run', () => {
     expect(total(d)).toMatchObject({ code: 0, json: { passed: 1000, complete: true } });
     git('commit', '-q', '--allow-empty', '-m', 'two');
     const moved = total(d);
-    expect(moved.code).toBe(1);
+    expect(moved).toMatchObject({ code: 1, json: { passed: 0, complete: false } });
     expect(moved.json.problems.join('\n')).toMatch(/but HEAD is/);
   });
 });

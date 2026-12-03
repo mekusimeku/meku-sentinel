@@ -13,7 +13,8 @@ Verification matrix: each of the 9 families of `tests/verification_matrix.json` 
 case). `node scripts/matrix-total.mjs` checks those files against the matrix and exits 1 when any case is missing, duplicated or
 failed (`--json` for a machine-readable summary). Every report is stamped with its run (`run`: a random run id and the git HEAD,
 written by the vitest globalSetup `tests/matrix/global-setup.ts` to `test-results/run-stamp.json`); the total also exits 1 unless all 9
-reports carry the same run id and that run's HEAD is the current HEAD (without git: the run started within 24 h). A run that includes
+reports carry the same run id and that run's HEAD is the current HEAD (without git: the run started within 24 h); a report that fails
+this is listed as STALE and none of its cases count towards the total. A run that includes
 both matrix projects (`pnpm test:matrix`, `pnpm test:all`, `npx vitest run`) first deletes the old reports. So at a release SHA, run
 `pnpm test:matrix` (or `pnpm test:all`), never `matrix-total.mjs` alone on reports from another run.
 
