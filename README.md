@@ -63,7 +63,7 @@ SENTINEL issues receipts valid for at most 30 s. `--max-ttl-sec` is the verifier
 to 300 s and the hosted verifier info advertises 60 s, so pin 30 if you want to accept only what SENTINEL actually issues.
 
 Expect exit 1 most of the time: a `REVIEW` or `BLOCK` receipt is refused with `NOT_ALLOW`, and one older than 30 s with `EXPIRED`.
-Exit 0 means a current live `ALLOW` (JUP sometimes gets one; HC-561271e).
+Exit 0 means a current live `ALLOW` (JUP sometimes gets one: HC-561271e, QUICKSTART-e5c2b02).
 
 ## What works today (actual, not planned)
 The Evidence column names the test suite and the hosted ledger rows, with the commit they were observed at. Rows marked `561271e` were

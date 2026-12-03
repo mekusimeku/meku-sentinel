@@ -1,0 +1,108 @@
+{
+  "check": "README 30-second quickstart, run verbatim from a clean clone root at e5c2b02 (output files in mktemp -d)",
+  "startedAt": "2026-12-03T12:25:33Z",
+  "origin": "https://meku-sentinel.mekusi-team.workers.dev",
+  "clientMeasuredMs": 5386,
+  "deployedBuildSha": "561271eba4c13e963c7864096e134fe441797fce",
+  "assessment": {
+    "decision": "ALLOW",
+    "coverage": {
+      "valid": 7,
+      "required": 7
+    },
+    "reasons": [
+      "SINGLE_PROVIDER_FAMILY"
+    ],
+    "aiStatus": "BUDGET_EXHAUSTED",
+    "receiptId": "rcpt_hN60qQfskEhnk_Kaf1rKMA",
+    "providerCalls": [
+      {
+        "provider": "SOLANA_RPC",
+        "route": "RPC getGenesisHash [mainnet.helius-rpc.com]",
+        "ms": 23,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "SOLANA_RPC",
+        "route": "RPC getTokenSupply [mainnet.helius-rpc.com]",
+        "ms": 31,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "SOLANA_RPC",
+        "route": "RPC getAccountInfo [mainnet.helius-rpc.com]",
+        "ms": 32,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "COINGECKO_REST",
+        "route": "GET /onchain/networks/solana/tokens/{mint} [pro-api.coingecko.com]",
+        "ms": 256,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "COINGECKO_REST",
+        "route": "GET /onchain/networks/solana/pools/{pool}/ohlcv/minute [pro-api.coingecko.com]",
+        "ms": 175,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "COINGECKO_REST",
+        "route": "GET /onchain/networks/solana/tokens/{mint}/info [pro-api.coingecko.com]",
+        "ms": 181,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "COINGECKO_REST",
+        "route": "GET /onchain/networks/solana/pools/{pool}/trades [pro-api.coingecko.com]",
+        "ms": 187,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "COINGECKO_REST",
+        "route": "GET /onchain/networks/solana/pools/{pool}/trades [pro-api.coingecko.com]",
+        "ms": 241,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "SOLANA_RPC",
+        "route": "RPC getTokenLargestAccounts [mainnet.helius-rpc.com]",
+        "ms": 4840,
+        "httpStatus": 200,
+        "outcome": "OK"
+      },
+      {
+        "provider": "WORKERS_AI",
+        "route": "AI.run @cf/openai/gpt-oss-20b",
+        "ms": 0,
+        "httpStatus": null,
+        "outcome": "BUDGET_DENIED"
+      }
+    ]
+  },
+  "cliVerify": {
+    "command": "node packages/client/src/cli.ts verify --receipt $Q/receipt.json --intent $Q/intent.json --origin $BASE --policy-hash $POLICY_HASH --max-ttl-sec 30",
+    "exitCode": 0,
+    "verdict": "WOULD PROCEED (no action taken)",
+    "refusals": [],
+    "policyHash": "3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3",
+    "kid": "live-20261202-O5c5_NNW"
+  },
+  "afterwards": {
+    "gitStatusPorcelainLines": 0,
+    "health": {
+      "status": "ok",
+      "buildSha": "561271e",
+      "solanaRpc": "OK",
+      "coingeckoRest": "OK"
+    }
+  }
+}
