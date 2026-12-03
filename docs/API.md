@@ -41,9 +41,18 @@ retention purge frees space; `HIGH` from 80 %; `usedPercent` is the share of the
 nothing about any one session's activity). `status` is `degraded` while it is `FULL`.
 `providers.coingeckoWs` also carries `reason` (additive): why the WebSocket may not run, or `null` while it may (its `state` is then
 `CONNECTED`, `CONNECTING`, `DEGRADED` while reconnecting, or `DISCONNECTED` when no watch needs it). Values: `KILL_SWITCH`,
-`LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `WS_DISABLED` (operator switch
+`LIVE_DISABLED` (`SENTINEL_LIVE_ENABLED` is not `true`), `NO_API_KEY`, `ACCESS_ENDED`, `PLAN_NOT_SUPPORTED` (the CoinGecko plan in
+use is Demo, which has no WebSocket access; additive 2026-12-03), `WS_DISABLED` (operator switch
 `COINGECKO_WS_ENABLED`), `DAILY_MESSAGE_BUDGET_SPENT` (the day's `wsDailyMessagesCap` messages are used; the stream reopens after the
 UTC day rolls over) and `NOT_LIVE`. A non-null `reason` always comes with `state: 'DISABLED'`.
+`providers.coingeckoRest` also carries (additive, 2026-12-03): `plan` (`'pro'` = any paid plan, root `pro-api.coingecko.com`;
+`'demo'` = Demo, root `api.coingecko.com`; `null` without a key), `planSource` (`'config'` = fixed by `COINGECKO_API_PLAN`,
+`'detected'` = learned from CoinGecko's wrong-root error code under `auto` and stored, `'default'` = `auto` before any detection;
+`null` without a key) and `reason`: `null` when nothing is known to be wrong, else `NOT_LIVE`, `KILL_SWITCH`, `LIVE_DISABLED`,
+`NO_API_KEY`, `ACCESS_ENDED`, `KEY_REJECTED` (CoinGecko refused the key, e.g. error 10002), `WRONG_KEY_TYPE` (the key belongs to the
+other plan while `COINGECKO_API_PLAN` fixes the plan: 10010 / 10011) or `CIRCUIT_OPEN` (paused after rate limiting or repeated
+failures). The two key reasons stay until the next successful CoinGecko call. `budget.restMinuteCap` and `budget.restDailyCap` are the
+caps in force for the plan in use (under Demo at most 30 and 300). The key and CoinGecko's error messages never appear.
 `GET /api/v1/ready` -> 200 `{ ready: true, status, reasons: [] }` when the live service accepts assessments and may call providers
 (`SENTINEL_LIVE_ENABLED=true` and the kill switch off); otherwise 503 `{ ready: false, status, reasons: ['KILL_SWITCH' | 'LIVE_DISABLED'] }`
 with `Retry-After`. Degraded or disabled providers do not make it unready (they yield REVIEW, a valid answer); `status` reports them.
@@ -51,7 +60,7 @@ with `Retry-After`. Degraded or disabled providers do not make it unready (they 
 subscriptions, reconnectAttempts, nextReconnectAt, lastError, handshake: { connectionEstablished, welcome, subscriptionConfirmed,
 tokensAcknowledged }, observedMessageKinds, reason } }` (CoinGecko WebSocket diagnostics; `lastError` is server-generated text). `state`
 is the same value as health `providers.coingeckoWs.state` and every live `WatchState.stream`: `DISABLED` whenever the stream may not
-run (no key, live disabled, kill switch, access ended, operator switch, or the day's message budget spent); `reason` (additive) is the
+run (no key, live disabled, kill switch, access ended, a Demo plan, operator switch, or the day's message budget spent); `reason` (additive) is the
 same value as health `providers.coingeckoWs.reason`.
 
 ## Policy and demo catalog

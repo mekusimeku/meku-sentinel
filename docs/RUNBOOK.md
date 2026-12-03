@@ -47,9 +47,32 @@ plain-text var to the build's values**, including `SENTINEL_LIVE_ENABLED=true`. 
 Secrets (set by the owner; never by the build agent, never in git):
 | Secret | Required | Notes |
 |---|---|---|
-| `COINGECKO_API_KEY` | for live market data | Cloudflare dashboard → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → Add → type Secret. Or `npx wrangler secret put COINGECKO_API_KEY`. |
+| `COINGECKO_API_KEY` | for live market data | A paid-plan key (Analyst or other paid plan) **or** a free Demo key; both work. Cloudflare dashboard → Compute (Workers) → Workers & Pages → meku-sentinel → Settings → Variables and Secrets → + Add → type Secret ([direct link](https://dash.cloudflare.com/?to=/:account/workers/services/view/meku-sentinel/production/settings)). Or `npx wrangler secret put COINGECKO_API_KEY`. The plan is chosen by the plain var `COINGECKO_API_PLAN` (`auto`, the default in `apps/worker/wrangler.jsonc`, detects the key type; `pro` or `demo` pins it). Pin it in `wrangler.jsonc`, not in the dashboard: deploys reset plain vars to the build's values. |
 | `SENTINEL_ADMIN_TOKEN` | optional | 24..512 printable ASCII characters, no spaces (0x21-0x7E); e.g. `openssl rand -base64 32` or `openssl rand -hex 32`. Enables `POST /api/v1/admin/kill-switch`. Any other value (shorter, spaces, non-ASCII) leaves admin disabled (403). |
 | `SENTINEL_SIGNING_KEY` | optional | private Ed25519 JWK (`{"kty":"OKP","crv":"Ed25519","d":…,"x":…}`) for the live issuer; see "Signing keys and rotation". If unset the Durable Object generates and stores its own key. |
+
+## CoinGecko authentication troubleshooting
+Look at `GET /api/v1/health` → `providers.coingeckoRest`: `plan` (`pro` = any paid plan, `demo`, null without a key), `planSource`
+(`config` = pinned by `COINGECKO_API_PLAN`, `detected` = learned from CoinGecko's wrong-root code and stored in the Durable Object,
+`default` = `auto` before any detection) and `reason`. The key itself never appears anywhere. A CoinGecko listing application has
+nothing to do with these: it does not create, change or approve an API key.
+
+| `reason` | Meaning | Fix |
+|---|---|---|
+| `NO_API_KEY` | secret `COINGECKO_API_KEY` is not set (or shorter than 8 characters) | add the secret (table above); setting it redeploys the Worker |
+| `KEY_REJECTED` | CoinGecko refused the key: error 10002 (missing or not accepted) or a 401/403 without a known code | copy the key again from the CoinGecko developer dashboard and replace the secret; check it was not revoked or regenerated |
+| `WRONG_KEY_TYPE` | `COINGECKO_API_PLAN` is pinned to the other plan: 10011 = Demo key while pinned to `pro`, 10010 = paid key while pinned to `demo` | set `COINGECKO_API_PLAN` back to `auto` in `wrangler.jsonc` and deploy, or install a key of the pinned type |
+| `CIRCUIT_OPEN` | calls paused after rate limiting (429) or repeated failures | none; calls resume when the circuit closes |
+| `ACCESS_ENDED` / `LIVE_DISABLED` / `KILL_SWITCH` | `SENTINEL_ACCESS_ENDS_AT` passed (applies to either plan), live calls off, or kill switch on | see "Access end" and "Kill switch / disable" |
+
+`KEY_REJECTED` and `WRONG_KEY_TYPE` open a 10-minute auth circuit and stay shown until the next successful CoinGecko call, so after
+replacing the secret wait up to 10 minutes and run one assessment, then check health again (do not poll). Under `auto` a Demo key costs
+one refused call (10011 at `pro-api.coingecko.com`) once; it then switches to `api.coingecko.com`, stores `plan: demo`, and opens no
+circuit. Replacing a Demo key with a paid key later is detected the same way (10010). Under Demo the WebSocket is off:
+`providers.coingeckoWs.reason` = `PLAN_NOT_SUPPORTED` is expected, watches re-check over REST, and the REST caps shown in `budget` are
+clamped to 30 per minute and 300 per day. Error 10005 (endpoint not included in the plan) opens no circuit and sets no reason: the
+affected evidence field is `ERROR` with the note "endpoint not included in this CoinGecko API plan", and the decision is never `ALLOW`
+on that basis.
 
 ## Signing keys and rotation
 - The live signing key lives in the live Durable Object's private storage. The rotation check runs on the first signing or keyset
