@@ -53,7 +53,7 @@ export const ACCOUNT_ONLY_EXTENSION_TYPES: ReadonlySet<number> = new Set([2, 5, 
 export const NON_EXTENSION_TYPES: ReadonlySet<number> = new Set([0]);
 
 const EXTENSION_RULES_V1: Record<string, ExtensionDisposition> = {
-  '1': 'REVIEW', // TransferFeeConfig: applies only when a nonzero fee is configured; zero fee => ALLOW
+  '1': 'REVIEW', // TransferFeeConfig: nonzero fee => REVIEW; zero fee with a fee config authority => REVIEW (latent); zero fee and no authority => ALLOW
   '3': 'ALLOW', // MintCloseAuthority
   '4': 'REVIEW', // ConfidentialTransferMint
   '6': 'BLOCK', // DefaultAccountState: applies only when the default state is Frozen; Initialized => ALLOW
@@ -81,10 +81,18 @@ const DESCRIPTION_V1 = [
   'Exposure is notional / provider-reported pool reserve in USD; concentration is the share of supply held by the',
   'largest token accounts (not owners). Both prices come from CoinGecko onchain pools, so the cross-check compares',
   'two observations from one provider family, not two independent providers.',
-  'Conditional extension rules (v1): TransferFeeConfig applies only with a nonzero fee; DefaultAccountState applies',
-  'only when Frozen; PermanentDelegate and TransferHook apply only when a delegate / hook program is set;',
-  'PausableConfig is REVIEW and escalates to BLOCK while paused. A BLOCK rule whose detail cannot be verified is',
-  'downgraded to REVIEW. Account-only extension types on a mint make the mint evidence INVALID.',
+  'Conditional extension rules (v1): TransferFeeConfig is REVIEW with a nonzero fee, and also with a zero fee while a',
+  'transfer fee config authority is set (latent: it can raise the fee after acquisition); it is ALLOW only with a zero fee',
+  'and no fee config authority. DefaultAccountState applies only when Frozen. PermanentDelegate applies when a delegate',
+  'is set. TransferHook applies when a hook program is set; with no program but a hook authority it is REVIEW (latent:',
+  'the authority can install a program at any time), and ALLOW only with neither. PausableConfig is REVIEW and',
+  'escalates to BLOCK while paused. A BLOCK rule whose detail cannot be verified is downgraded to REVIEW.',
+  'Account-only extension types on a mint make the mint evidence INVALID.',
+  'Provider listing context rule (administrativeCapabilityContext): an active permanent delegate or transfer hook is',
+  'BLOCK, or REVIEW (never ALLOW) when CoinGecko reports a coin id or GeckoTerminal-verified metadata for the token.',
+  'A listing is not vetting of the issuer and does not establish legitimacy: a human must verify the issuer',
+  'independently. A CoinGecko is_honeypot = yes flag is BLOCK (provider-reported, not a SENTINEL finding).',
+  'Administrative capabilities are reported as powers someone holds, not as an allegation of malicious behavior.',
   'SENTINEL never trades, holds keys, signs transactions or moves funds.',
 ].join(' ');
 
@@ -122,9 +130,9 @@ export const DEMO_CONSERVATIVE_V1: PolicyConfig = deepFreeze({
   unknownExtension: 'REVIEW',
   // Calibration C2 (docs/POLICY_CALIBRATION.md): CoinGecko top-20 holder distribution may satisfy the concentration requirement.
   holderConcentrationMaxAgeSec: 86_400,
-  // C5: provider-reported issuer context (CoinGecko listing / GeckoTerminal verification) picks REVIEW instead of BLOCK for an
-  // active permanent delegate or transfer hook. Context can never produce ALLOW.
-  administrativeCapabilityContext: 'ESTABLISHED_ISSUER_SELECTS_REVIEW',
+  // C5: a provider listing (CoinGecko coin id or GeckoTerminal-verified metadata) picks REVIEW instead of BLOCK for an active
+  // permanent delegate or transfer hook. A listing is not vetting of the issuer; it can never produce ALLOW.
+  administrativeCapabilityContext: 'PROVIDER_LISTED_SELECTS_REVIEW',
   // Pools must pair the mint with one of these assets: wrapped SOL, USDC, USDT (anti reserve-inflation).
   eligibleCounterpartMints: [
     'So11111111111111111111111111111111111111112',
@@ -178,7 +186,7 @@ export function validatePolicyConfig(p: unknown): string[] {
   if (c.freezeAuthority !== 'ALLOW' && c.freezeAuthority !== 'REVIEW') errs.push('freezeAuthority');
   if (c.unknownExtension !== 'REVIEW' && c.unknownExtension !== 'BLOCK') errs.push('unknownExtension');
   if (c.holderConcentrationMaxAgeSec !== undefined && !isIntIn(c.holderConcentrationMaxAgeSec, 0, 7 * 86_400)) errs.push('holderConcentrationMaxAgeSec');
-  if (c.administrativeCapabilityContext !== undefined && c.administrativeCapabilityContext !== 'ESTABLISHED_ISSUER_SELECTS_REVIEW') errs.push('administrativeCapabilityContext');
+  if (c.administrativeCapabilityContext !== undefined && c.administrativeCapabilityContext !== 'PROVIDER_LISTED_SELECTS_REVIEW') errs.push('administrativeCapabilityContext');
   if (c.eligibleCounterpartMints !== undefined) {
     const l = c.eligibleCounterpartMints;
     if (!Array.isArray(l) || l.length > 16 || !l.every((m) => isSolanaAddress(m)) || new Set(l).size !== l.length) errs.push('eligibleCounterpartMints');

@@ -12,8 +12,10 @@ import { NOW, has, withPolicy } from './helpers';
  * Golden hash of the published policy. Any change to DEMO_CONSERVATIVE_V1 changes every receipt's policyHash, so it
  * must come with a version bump, a new golden value and a retained baseline suite (see tests/verification_matrix.json).
  */
-// Re-pinned at lead integration: C2 + C4 (eligible counterparts) + C5 (capability context rule); docs/POLICY_CALIBRATION.md.
-const GOLDEN_POLICY_HASH = 'd2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e';
+// Re-pinned 2026-12-03 (final review TOKEN2022-2/-5): the description states the latent transfer-fee and transfer-hook REVIEW,
+// the provider-listing context rule and the provider honeypot BLOCK, and the context value is PROVIDER_LISTED_SELECTS_REVIEW.
+// Previous: d2eb236c0b807f25087147f74c73d0bb1fdcce2b15a31b301d7beb15cdc1815e. History: docs/POLICY_CALIBRATION.md.
+const GOLDEN_POLICY_HASH = '3fb6309ade1f7681409cbd4345e972a3c01e493744bb6822997c7d8fe4a7ebf3';
 
 describe('DEMO_CONSERVATIVE_V1', () => {
   it('publishes exactly the specified thresholds', () => {
@@ -116,6 +118,20 @@ describe('DEMO_CONSERVATIVE_V1', () => {
 
   it('passes its own validation', () => {
     expect(validatePolicyConfig(DEMO_CONSERVATIVE_V1)).toEqual([]);
+  });
+
+  // Final review TOKEN2022-5: the hash-bound description must state what the kernel does, not an older reading of it.
+  it('the published description states the latent fee / hook REVIEW, the provider-listing context rule and the honeypot BLOCK', () => {
+    const d = DEMO_CONSERVATIVE_V1.description;
+    expect(d).toMatch(/TransferFeeConfig is REVIEW with a nonzero fee, and also with a zero fee while a transfer fee config authority is set/);
+    expect(d).toMatch(/ALLOW only with a zero fee and no fee config authority/);
+    expect(d).toMatch(/with no program but a hook authority it is REVIEW \(latent/);
+    expect(d).toMatch(/REVIEW \(never ALLOW\) when CoinGecko reports a coin id or GeckoTerminal-verified metadata/);
+    expect(d).toMatch(/A listing is not vetting of the issuer and does not establish legitimacy/);
+    expect(d).toMatch(/is_honeypot = yes flag is BLOCK/);
+    expect(d).not.toMatch(/apply only when a delegate \/ hook program is set/);
+    expect(DEMO_CONSERVATIVE_V1.administrativeCapabilityContext).toBe('PROVIDER_LISTED_SELECTS_REVIEW');
+    expect(validatePolicyConfig({ ...DEMO_CONSERVATIVE_V1, administrativeCapabilityContext: 'ESTABLISHED_ISSUER_SELECTS_REVIEW' })).toEqual(['administrativeCapabilityContext']);
   });
 });
 

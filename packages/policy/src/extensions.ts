@@ -22,11 +22,12 @@ export interface ExtensionVerdict {
   code: ExtensionReasonCode | null;
   /** Deterministic server text; never echoes decoder-supplied strings. */
   message: string;
-  /** False only when the extension is present but provably inert (e.g. zero fee, no delegate, no hook program and no hook authority). */
+  /** False only when the extension is present but provably inert (e.g. zero fee and no fee authority, no delegate, no hook program and no hook authority). */
   active: boolean;
   /**
-   * True when the targeted risk is not configured yet but a live authority can configure it at any time, effective
-   * immediately (TransferHook with no program but a hook authority). A latent BLOCK rule is REVIEW, never ALLOW.
+   * True when the targeted risk is not configured yet but a live authority can configure it at any time (TransferHook with
+   * no program but a hook authority, effective immediately; TransferFeeConfig with a zero fee but a fee config authority,
+   * effective two epochs later). A latent BLOCK rule is REVIEW, never ALLOW; a latent REVIEW rule is REVIEW.
    */
   latent: boolean;
 }
@@ -113,6 +114,21 @@ function basisPoints(v: DetailValue | undefined): number | null {
   return null;
 }
 
+/** u64 decimal string as the decoder emits it (maximum fee in raw token units); anything else is not echoed. */
+function rawU64(v: DetailValue | undefined): string | null {
+  return typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v) && (v.length < 20 || v <= '18446744073709551615') ? v : null;
+}
+
+/** Server text for the decoded fee terms: basis points and maximum fee (raw units) of the older and newer fee. */
+function feeTerms(d: Readonly<Record<string, DetailValue>>): string {
+  const one = (label: string, bpKey: string, maxKey: string) => {
+    const bp = basisPoints(d[bpKey]);
+    const max = rawU64(d[maxKey]);
+    return `${label} ${bp === null ? 'not decoded' : `${bp} bps`}, maximum fee ${max === null ? 'not decoded' : `${max} raw units`}`;
+  };
+  return `${one('older fee', 'olderTransferFeeBasisPoints', 'olderMaximumFee')}; ${one('newer fee', 'newerTransferFeeBasisPoints', 'newerMaximumFee')}`;
+}
+
 /** Whether the risk an extension rule targets is actually configured on this mint. */
 function activation(e: ValidatedExtension): { a: Activation; note: string } {
   const d = e.detail;
@@ -120,6 +136,9 @@ function activation(e: ValidatedExtension): { a: Activation; note: string } {
     case 1: {
       // TransferFeeConfig: both the older (in force until the newer epoch) and the newer fee must be decoded.
       // Any other *TransferFeeBasisPoints key must also be well-formed; a nonzero value anywhere is ACTIVE.
+      // A zero fee is inert only when no transfer fee config authority is set: a live authority can schedule a fee of up
+      // to 10000 bps (100%) with any maximum fee at any time (SetTransferFee, effective two epochs later), so zero fee
+      // with a live authority is LATENT, never ALLOW under a REVIEW rule (final review TOKEN2022-1).
       const keys = Object.keys(d).filter((k) => /transferfeebasispoints$/i.test(k)).sort();
       let any = false;
       for (const k of keys) {
@@ -127,9 +146,19 @@ function activation(e: ValidatedExtension): { a: Activation; note: string } {
         if (bp === null) return { a: 'UNVERIFIED', note: 'fee basis points malformed' };
         if (bp > 0) any = true;
       }
-      if (any) return { a: 'ACTIVE', note: 'a nonzero transfer fee is configured' };
+      const terms = feeTerms(d);
+      const auth = optionalKey(d, 'transferFeeConfigAuthority');
+      const who =
+        auth === 'SET'
+          ? 'the transfer fee config authority (the controller) can change the fee, up to 10000 bps (100%) with any maximum fee, effective two epochs after it is set'
+          : auth === 'NONE'
+            ? 'no transfer fee config authority is set, so nobody can change the fee'
+            : 'the transfer fee config authority was not decoded';
+      if (any) return { a: 'ACTIVE', note: `a nonzero transfer fee is configured (${terms}); ${who}` };
       if (!('olderTransferFeeBasisPoints' in d) || !('newerTransferFeeBasisPoints' in d)) return { a: 'UNVERIFIED', note: 'older and newer fee basis points were not both decoded' };
-      return { a: 'INACTIVE', note: 'transfer fee is zero' };
+      if (auth === 'NONE') return { a: 'INACTIVE', note: `transfer fee is zero (${terms}) and ${who}` };
+      if (auth === 'SET') return { a: 'LATENT', note: `transfer fee is zero (${terms}), but ${who}` };
+      return { a: 'UNVERIFIED', note: `transfer fee is zero (${terms}), but ${who}` };
     }
     case 6: {
       const s = d.state;
