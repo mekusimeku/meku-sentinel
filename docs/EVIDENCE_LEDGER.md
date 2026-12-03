@@ -6,7 +6,7 @@ actual implementation. Raw sponsor responses are never stored in this repo.
 
 
 ## Acceptance gate status (G01–G40)
-Status at integration `ed61a2b`, deployed `7039975`. It is updated at every release-relevant change. PARTIAL means part of the gate has
+Status at integration `da913f2`, deployed `7039975`. It is updated at every release-relevant change. PARTIAL means part of the gate has
 evidence and the named remainder does not. BLOCKED means waiting on a founder action. NOT_RUN means no evidence yet.
 
 | Gate | Status | Evidence / what is missing |
@@ -25,7 +25,7 @@ evidence and the named remainder does not. BLOCKED means waiting on a founder ac
 | G12 | PASS | G12-hosted and G12-expiry (c608177 → e67aabb); re-run at the release commit pending |
 | G13 | PASS | G13-hosted (c608177); re-run at the release commit pending |
 | G14 | PASS | G-replay-hosted (fd42751) |
-| G15 | PARTIAL | revision CAS and supersede are tested (worker and receipt tests); the `watch_race` matrix family is being added (release-review CLAIMS-1) |
+| G15 | PASS | revision CAS, supersede and idempotent stop are tested; `watch_race` matrix 50/50 at da913f2 (MATRIX-1). It found and fixed a concurrent-duplicate bug. Evidence-order race cases are being added |
 | G16 | PARTIAL | real model calls with explanation, model, status and timing PASS (G16-20b, G16-fixed); **tool results BLOCKED** on the key |
 | G17 | PASS | agent matrix and prose/injection tests (packages/agent/test) |
 | G18 | PASS | G18/G20-hosted (CLI), G36-ui-full (in-browser verifier) |
@@ -35,7 +35,7 @@ evidence and the named remainder does not. BLOCKED means waiting on a founder ac
 | G22 | PASS | G22-hosted (e67aabb); re-run at the release commit pending |
 | G23 | PARTIAL | auth, quotas and owner scoping hold (release review); quota-bypass findings SECURITY-1/2/3 are being fixed |
 | G24 | PASS | provider-fault matrix (50); circuit and budget tests |
-| G25 | PARTIAL | G25-persist; the `budget` matrix family is being added |
+| G25 | PASS | G25-persist; `budget` matrix 50/50 at da913f2 (MATRIX-1). It found and fixed a WebSocket budget bypass |
 | G26 | PARTIAL | tree, history and dist scans clean, plus the served web assets (release review, 38f9727) and the deployed Worker bundle (SCAN-DEPLOYED, 7039975); final scan at the release commit pending; public repo not created |
 | G27 | PASS | injection, XSS and SSRF tested (agent, web and evidence tests; release-review security probes). Dependency audit (AUDIT-1): production 0 known vulnerabilities; dev-only test tooling has 2 high and 4 moderate advisories, none shipped |
 | G28 | PASS | environment matrix; G-replay-hosted; release-review isolation probes |
@@ -44,7 +44,7 @@ evidence and the named remainder does not. BLOCKED means waiting on a founder ac
 | G31 | PARTIAL | attribution shown with market evidence and in the footer; data-retention documentation is being added (release-review CLAIMS-10) |
 | G32 | PARTIAL | public demo with guest sessions and no wallet works; real market data BLOCKED on the key |
 | G33 | PARTIAL | documented commands and `.env.example`; CI on the same SHA BLOCKED (no GitHub repository yet) |
-| G34 | PARTIAL | 850 of 1,000 matrix cases execute (6 of 9 families); `watch_race`, `authorization` and `budget` (150) are being added |
+| G34 | PASS | 1,000 of 1,000 matrix cases execute through the real implementation, 9 of 9 families (MATRIX-1, da913f2); re-run at the release commit |
 | G35 | PARTIAL | lane reviews (6 lanes, 2 rounds for web) and the release review are done; release-review fixes are being retested |
 | G36 | PARTIAL | G36-ui-full at 7039975 (exact SHA, UI, assessment, in-browser verification, health); monitor and MCP evidence is from older commits and pending re-run |
 | G37 | BLOCKED | no public repository yet; RUNBOOK covers deploy and rollback |
@@ -97,3 +97,4 @@ evidence and the named remainder does not. BLOCKED means waiting on a founder ac
 | G36-ui-full | 2026-12-02T16:19:50Z | 7039975 | hosted (external Chromium via Playwright) | open `#/`, `#/watch`, `#/lab`, `#/developers`; Assess JUP $250 through the UI; Verify receipt in the browser | full UI with SRI-checked lazy chunks; honest decision; in-browser verifier refuses a non-ALLOW | all 4 screens render with no console errors; every static file fetched exactly once (app.js/app.css/index.html `no-cache`); decision REVIEW after 7.4 s, coverage 3/7, AI OK (gpt-oss-20b, PLAN skipped with `NO_USABLE_TOOL_NOTE`); browser consumer REFUSE [NOT_ALLOW] with schema/alg/environment/keyset/issuer checks PASS | PASS | screenshots in the session scratchpad (not committed) |
 | AUDIT-1 | 2026-12-02T17:09Z | ed61a2b | build container | `pnpm audit --prod`; `pnpm audit --json` | no known vulnerabilities in shipped dependencies | `--prod`: "No known vulnerabilities found". Full tree: high `bigint-buffer` and moderate `uuid`/`stream-json` ×3 via `@solana/spl-token` (devDependency used only to cross-check the mint decoder in tests); high `ws` via `miniflare` (test runner). None are in the Worker bundle or the web assets | PASS (documented) | |
 | SCAN-DEPLOYED | 2026-12-02T17:12Z | 7039975 (deployed) | Cloudflare API (deployed script content, scanned inside the authenticated sandbox; only counts returned) | GET workers/scripts/meku-sentinel/content/v2, then the secret-scan rules (CoinGecko key, PEM, JWK d, session token, GitHub/Anthropic tokens, keyed URLs, assigned secrets) | 0 matches | 374,708 bytes scanned; every rule 0 matches (the build SHA is a binding, not in the code) | PASS | complements the tree/history/dist and served-asset scans in the release review |
+| MATRIX-1 | 2026-12-02T18:12Z | da913f2 | unit + workerd (synthetic providers) | `npx vitest run` (all projects), then `node scripts/matrix-total.mjs` | every one of the 1,000 cases in tests/verification_matrix.json executes and passes | 2,111 tests passed, 4 skipped; `matrix: 1000/1000 cases passed (9/9 families reported)`: policy 600, numeric 50, provider_fault 50, receipt_mutation 50, environment 50, agent_fault 50, watch_race 50, authorization 50, budget 50 | PASS | per-case reports in test-results/matrix-*.json (not committed) |

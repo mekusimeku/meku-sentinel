@@ -56,9 +56,10 @@ The repository was created on 2026-12-02. All ⟨N⟩ commits are new. No MEKU S
 in NOTICE.md.
 
 ## Verified results (fill from the ledger at release)
-- Test suites: `pnpm test:all` ⟨count at the release commit⟩ pass, including the verification matrix: ⟨executed⟩ of 1,000 cases across
-  ⟨n⟩ of 9 families (policy 600, numeric 50, provider-fault 50, receipt-mutation 50, environment 50, agent-fault 50; watch-race,
-  authorization and budget being added). Playwright ⟨50⟩/50.
+- Test suites: `pnpm test:all` ⟨count at the release commit⟩ pass. That includes the full 1,000-case verification matrix, all
+  executed against the real implementation: policy 600, numeric 50, provider-fault 50, receipt-mutation 50, environment 50,
+  agent-fault 50, watch-race 50, authorization 50 and budget 50. Measured 1000/1000 at da913f2 (ledger MATRIX-1); re-run at the
+  release commit. Playwright ⟨50⟩/50.
 - Only state the live CoinGecko, WebSocket and AI-tool results once the hosted ledger rows exist at the release commit. Until the key is
   installed, those gates are BLOCKED (docs/EVIDENCE_LEDGER.md gate table).
 - Hosted:

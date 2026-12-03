@@ -146,7 +146,8 @@ Tools: `sentinel_assess`, `sentinel_get_assessment`, `sentinel_receipt_verify`, 
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-pnpm test:all     # unit + verification matrix + integration + workerd + web unit (synthetic providers, no network)
+pnpm test:all     # unit + 1,000-case verification matrix (9 families) + integration + workerd + web unit; synthetic providers, no network;
+                  # ends with `node scripts/matrix-total.mjs`, which must print 1000/1000
 pnpm test:ui      # strict web build + Playwright (Chromium)
 pnpm build        # dist/worker.js + deploy manifest (git SHA, bundle and chunk hashes)
 pnpm scan:secrets # tree, history, dist
