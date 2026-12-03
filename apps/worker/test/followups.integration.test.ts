@@ -89,9 +89,10 @@ describe('per-network watch and budget totals (follow-up to SECURITY-2 / SECURIT
     for (const raw of ['2001:db8:4800', '2001:0db8:4800', '198.18.40']) expect(dump).not.toContain(raw);
   });
 
-  it('live: one IPv6 /48 (or IPv4 /24) holds at most 4 active watches, whatever the number of /64s; other networks are unaffected', async () => {
+  it('live: one IPv6 /48 (or IPv4 /24) holds at most 3 active watches, whatever the number of /64s; other networks are unaffected', async () => {
     const { stub, api } = fresh('live-net');
     try {
+      expect(WATCHES_PER_NETWORK.live).toBe(3);
       const start = (p: Principal) => api.startWatch('live', p, { intent: intent(), durationSec: 120 });
       for (const [label, ipOf, other] of [
         ['IPv6 /48', (i: number) => `2001:db8:4810:${i}::1`, '2001:db8:4811:1::1'],
@@ -196,7 +197,7 @@ describe('per-network watch and budget totals (follow-up to SECURITY-2 / SECURIT
     const r = await SELF.fetch(`${ORIGIN}/api/v1/sessions`, { method: 'POST', headers: { 'cf-connecting-ip': `198.19.${(Date.now() >> 4) % 250}.77` } });
     expect(r.status).toBe(201);
     const body = (await r.json()) as { limits: Record<string, number> };
-    expect(body.limits).toMatchObject({ maxActiveWatchesPerClient: 3, maxActiveWatchesPerNetwork: 4, aiDailyUnitsPerClient: 10, aiDailyUnitsPerNetwork: 17, coingeckoDailyCallsPerClient: 1000, coingeckoDailyCallsPerNetwork: 1750 });
+    expect(body.limits).toMatchObject({ maxActiveWatchesPerClient: 3, maxActiveWatchesPerNetwork: 3, aiDailyUnitsPerClient: 10, aiDailyUnitsPerNetwork: 17, coingeckoDailyCallsPerClient: 1000, coingeckoDailyCallsPerNetwork: 1750 });
   });
 });
 

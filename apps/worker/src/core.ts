@@ -37,10 +37,13 @@ export const REPLAY_CHANGES = ['LOWER_RESERVE', 'REMOVE_PRICE', 'STALE_PRICE', '
  * is higher. One client bucket (IPv6 /64 or IPv4 address, across all of its sessions) may hold at most WATCHES_PER_CLIENT,
  * and all client buckets of one network (IPv6 /48 or IPv4 /24) together at most WATCHES_PER_NETWORK, so one allocation
  * with many /64s (a residential /56, a tunnel-broker /48) cannot take a whole capacity.
+ * Live per network is 3 (was 4; final-review follow-up): with the CoinGecko WebSocket, a material price move pulls a re-check to
+ * STREAM_DEBOUNCE_MS (15 s) after the last one, so a watch can store up to 240 re-checks an hour; 3 watches keep one network's
+ * worst case over the retention period below the default live storage guard (docs/THREAT_MODEL.md, storage row).
  */
 export const REPLAY_MAX_WATCHES = 40;
 export const WATCHES_PER_CLIENT: Readonly<Record<Environment, number>> = { live: 3, replay: 4 };
-export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live: 4, replay: 8 };
+export const WATCHES_PER_NETWORK: Readonly<Record<Environment, number>> = { live: 3, replay: 8 };
 /** Challenge Lab watch starts per session per hour. */
 export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
 /**
