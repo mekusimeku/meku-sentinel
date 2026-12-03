@@ -160,6 +160,10 @@ export class SentinelCore extends DurableObject<Env> {
         url: cfg.coingeckoWsUrl,
         apiKey: () => this.env.COINGECKO_API_KEY ?? null,
         plan: () => this.cgPlan!.current().plan,
+        // Under COINGECKO_API_PLAN=auto the stream waits until CoinGecko REST has accepted the key in this instance: before that
+        // a Demo key (no detection stored yet, or a stale one) could be sent as the paid-plan key. tickInner runs the due watch
+        // rechecks before stream.sync(), so the first recheck after a restart normally confirms it in the same pass.
+        keyConfirmed: () => this.cgPlan!.keyConfirmed(this.cgRestLastSuccessAt()),
         // The day's WebSocket message budget is part of "allowed": once it is spent the stream stays closed until the UTC day
         // rolls over, instead of reconnecting (and receiving uncounted, billed messages) every backoff period.
         allowed: () => this.providerGate('COINGECKO_WS') === null && this.budget!.usage().wsDailyMessages < WS_DAILY_MESSAGES,
@@ -658,6 +662,11 @@ export class SentinelCore extends DurableObject<Env> {
     });
   }
 
+  /** Time of the last successful CoinGecko REST call (either host), or null. */
+  private cgRestLastSuccessAt(): number | null {
+    return this.db.first<{ last_success_at: number | null }>("SELECT last_success_at FROM provider_health WHERE provider = 'COINGECKO_REST'")?.last_success_at ?? null;
+  }
+
   /**
    * Why CoinGecko REST is not OK (see CoingeckoRestReason): the provider gate first (same order as streamReason), then an open
    * circuit (an AUTH circuit names the key refusal), then a key refusal newer than the last successful CoinGecko call.
@@ -670,7 +679,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
     if (now >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     const auth = this.cgPlan!.lastAuthFailure();
-    const lastOk = this.db.first<{ last_success_at: number | null }>("SELECT last_success_at FROM provider_health WHERE provider = 'COINGECKO_REST'")?.last_success_at ?? 0;
+    const lastOk = this.cgRestLastSuccessAt() ?? 0;
     const authCurrent = auth !== null && auth.at >= lastOk ? auth.reason : null;
     const c = this.db.first<{ open_until: number; reason: string | null }>("SELECT open_until, reason FROM circuits WHERE provider = 'COINGECKO_REST'");
     if (c && c.open_until > now) return c.reason === 'AUTH' ? authCurrent ?? 'KEY_REJECTED' : 'CIRCUIT_OPEN';

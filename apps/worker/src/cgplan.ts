@@ -34,17 +34,34 @@ export interface CgPlanPort {
 }
 
 export class CoinGeckoPlan implements CgPlanPort {
+  /** When this object was built: once per Durable Object instance (SentinelCore.init()). */
+  private readonly startedAt: number;
+
   constructor(
     private readonly db: Db,
     private readonly setting: CgPlanSetting,
     private readonly now: () => number,
-  ) {}
+  ) {
+    this.startedAt = now();
+  }
 
   current(): { plan: CgPlan; source: CgPlanSource } {
     if (this.setting !== 'auto') return { plan: this.setting, source: 'config' };
     const d = this.db.getMeta(CG_PLAN_META);
     if (d === 'pro' || d === 'demo') return { plan: d, source: 'detected' };
     return { plan: 'pro', source: 'default' };
+  }
+
+  /**
+   * Whether the key's type is known well enough to use it outside REST (the WebSocket, paid plans only; the plan itself is
+   * checked separately). A fixed plan: yes, by configuration. Under 'auto': only once CoinGecko REST has accepted the key in this
+   * instance (`lastRestSuccessAt`, provider_health, at or after this object's start). Until then the type is unknown: a paid key
+   * never causes a detection, and a stored detection may predate a key change (changing a Worker secret deploys a new version,
+   * which starts new Durable Object instances). So a Demo key is never sent to the stream as a paid-plan key.
+   */
+  keyConfirmed(lastRestSuccessAt: number | null): boolean {
+    if (this.setting !== 'auto') return true;
+    return lastRestSuccessAt !== null && lastRestSuccessAt >= this.startedAt;
   }
 
   /** Persists a plan detected under 'auto' (a fixed plan never changes). */

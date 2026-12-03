@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { runAssessment } from '../../apps/worker/src/engine';
-import { SqlBudget, BACKGROUND_SHARE, BUCKET_SHARE } from '../../apps/worker/src/budget';
+import { SqlBudget, BACKGROUND_SHARE, BUCKET_SHARE, NETWORK_SHARE } from '../../apps/worker/src/budget';
 import { CG_AUTH_META, CG_PLAN_META, CoinGeckoPlan, DEMO_REST_CAPS, effectiveRestCaps } from '../../apps/worker/src/cgplan';
 import { settings } from '../../apps/worker/src/env';
 import { MINUTE } from '../../apps/worker/src/counters';
@@ -54,6 +54,24 @@ describe('CoinGeckoPlan (effective plan and source)', () => {
     expect(plan('pro')).toBe('pro');
     expect(plan('demo')).toBe('demo');
     for (const v of ['Demo', 'PRO', 'analyst', 'paid', ' demo', '', 'auto']) expect(plan(v), v).toBe('auto');
+  });
+
+  it('keyConfirmed: a fixed plan always; auto only after a CoinGecko REST success in this instance', () => {
+    const db = memoryDb();
+    const clock = { t: NOW_MS };
+    const auto = new CoinGeckoPlan(db, 'auto', () => clock.t);
+    expect(auto.keyConfirmed(null)).toBe(false);
+    expect(auto.keyConfirmed(NOW_MS - 1)).toBe(false); // a success before this instance started (e.g. with the previous key)
+    expect(auto.keyConfirmed(NOW_MS)).toBe(true);
+    // a stored detection is not a confirmation either (it may predate a key change)
+    auto.detected('pro');
+    expect(auto.keyConfirmed(NOW_MS - 1)).toBe(false);
+    clock.t += 60_000;
+    const restarted = new CoinGeckoPlan(db, 'auto', () => clock.t);
+    expect(restarted.keyConfirmed(NOW_MS)).toBe(false);
+    expect(restarted.keyConfirmed(clock.t + 5)).toBe(true);
+    expect(new CoinGeckoPlan(db, 'pro', () => clock.t).keyConfirmed(null)).toBe(true);
+    expect(new CoinGeckoPlan(db, 'demo', () => clock.t).keyConfirmed(null)).toBe(true); // Demo: the plan itself keeps the stream off
   });
 
   it('a key refusal is stored as a coarse reason and the numeric code only', () => {
@@ -155,6 +173,25 @@ describe('Demo REST caps', () => {
     let mine = 0;
     while ((await client.reserve('COINGECKO_REST', 1, 'interactive')).ok) mine++;
     expect(mine).toBe(Math.floor(30 * BUCKET_SHARE.COINGECKO_REST!.minute!));
+  });
+
+  it('a client budget made BEFORE the detection follows it: per-client and per-network shares of the clamped caps', async () => {
+    const sh = shared({ COINGECKO_API_KEY: KEY });
+    const plan = new CoinGeckoPlan(sh.db, 'auto', () => NOW_MS);
+    const clock = { t: NOW_MS };
+    const b = liveBudget(sh, plan, clock);
+    // as in an assessment: the bucketed budget exists when evidence collection starts, the plan is detected mid-collection
+    const client = b.forBucket('bucket-b', 'net-1');
+    const neighbour = b.forBucket('bucket-c', 'net-1');
+    expect(client.caps.restMinute).toBe(60);
+    plan.detected('demo');
+    expect(client.caps).toMatchObject({ restMinute: 30, restDaily: 300 });
+    let mine = 0;
+    while ((await client.reserve('COINGECKO_REST', 1, 'interactive')).ok) mine++;
+    expect(mine).toBe(Math.floor(30 * BUCKET_SHARE.COINGECKO_REST!.minute!)); // 15, not the paid-plan share of 30
+    let theirs = 0;
+    while ((await neighbour.reserve('COINGECKO_REST', 1, 'interactive')).ok) theirs++;
+    expect(mine + theirs).toBe(Math.floor(30 * NETWORK_SHARE.COINGECKO_REST!.minute!)); // the network's 22, not 45
   });
 
   it('the daily cap is 300 under Demo', async () => {

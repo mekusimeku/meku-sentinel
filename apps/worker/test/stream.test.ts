@@ -15,7 +15,7 @@ class FakeSocket extends EventTarget {
 const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const POOL = 'C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg';
 
-function setup(opts: { allowed?: boolean; budget?: number; plan?: () => 'pro' | 'demo' } = {}) {
+function setup(opts: { allowed?: boolean; budget?: number; plan?: () => 'pro' | 'demo'; keyConfirmed?: () => boolean } = {}) {
   let now = 1_796_213_300_000;
   const sock = new FakeSocket();
   const obs: unknown[] = [];
@@ -27,6 +27,7 @@ function setup(opts: { allowed?: boolean; budget?: number; plan?: () => 'pro' | 
     url: 'https://stream.coingecko.com/v1',
     apiKey: () => 'test-key-not-real',
     ...(opts.plan ? { plan: opts.plan } : {}),
+    ...(opts.keyConfirmed ? { keyConfirmed: opts.keyConfirmed } : {}),
     allowed: () => opts.allowed ?? true,
     now: () => now,
     onObservation: (o) => obs.push(o),
@@ -62,6 +63,22 @@ describe('StreamSupervisor (fixture)', () => {
     t.advance(120_000);
     await t.sup.sync([MINT]);
     expect(t.connects()).toBe(1);
+  });
+
+  it('key type not confirmed yet (auto, no CoinGecko REST success in this instance): no connection, no key sent, no extra tick', async () => {
+    let confirmed = false;
+    const t = setup({ plan: () => 'pro', keyConfirmed: () => confirmed });
+    expect(await t.sup.sync([MINT])).toBeNull();
+    t.advance(120_000);
+    expect(await t.sup.sync([MINT])).toBeNull();
+    expect(t.connects()).toBe(0);
+    expect(t.headers()).toEqual({});
+    expect(t.sup.status()).toBe('DISCONNECTED');
+    // once REST has accepted the key the next pass connects, with the paid-plan header
+    confirmed = true;
+    expect(await t.sup.sync([MINT])).toBe(t.now() + 30_000);
+    expect(t.connects()).toBe(1);
+    expect(Object.keys(t.headers()).filter((k) => k.startsWith('x-cg-'))).toEqual(['x-cg-pro-api-key']);
   });
 
   it('follows the documented handshake, sends key only as header, subscribes solana:<mint>', async () => {

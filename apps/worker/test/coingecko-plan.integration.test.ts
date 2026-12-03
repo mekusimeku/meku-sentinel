@@ -11,12 +11,22 @@ import { CoinGeckoPlan } from '../src/cgplan';
 import type { Db } from '../src/db';
 import type { Settings } from '../src/env';
 import type { Principal } from '../src/service';
+import type { StreamDeps } from '../src/stream';
+import { FakeSocket } from './matrix/support';
 
 const MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const PRO = 'pro-api.coingecko.com';
 const DEMO = 'api.coingecko.com';
-type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'assess' | 'health' | 'streamStatus' | 'demoMints'>;
-interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan; providerGate(p: 'COINGECKO_WS'): string | null }
+type Api = Pick<SentinelCore, 'sessionCreate' | 'authenticate' | 'assess' | 'health' | 'streamStatus' | 'demoMints' | 'startWatch'>;
+interface StreamInternals { close(reason: string): void; deps: StreamDeps }
+interface Inst { db: Db; cfg: Settings; cgPlan: CoinGeckoPlan; stream: StreamInternals | null; providerGate(p: 'COINGECKO_WS'): string | null; alarm(): Promise<void> }
+const inst = (raw: unknown) => raw as Inst;
+/** Records every stream.close() of the instance (the real close still runs). Same isolate: the array is the test's own. */
+const spyStreamClose = (stub: DurableObjectStub, into: string[]) => runInDurableObject(stub, (raw) => {
+  const st = inst(raw).stream!;
+  const real = st.close.bind(st);
+  st.close = (reason: string) => { into.push(reason); real(reason); };
+});
 // The WebSocket's provider gate with the operator switch on (test bindings switch the stream off): null = the stream may run.
 const wsGate = (stub: DurableObjectStub) => runInDurableObject(stub, (raw) => { const i = raw as unknown as Inst; i.cfg.wsEnabled = true; return i.providerGate('COINGECKO_WS'); });
 interface RestHealth { state: string; plan: string | null; planSource: string | null; reason: string | null }
@@ -52,7 +62,10 @@ describe('CoinGecko plan in the Durable Object', () => {
   it('paid key, plan auto: pro-api with x-cg-pro-api-key only; health plan pro (default), reason null, configured caps', async () => {
     const { stub, api } = fresh('paid');
     const { p, limits } = await principal(api, '198.18.140.1');
+    const closes: string[] = [];
+    await spyStreamClose(stub, closes);
     const a = await assess(api, p);
+    expect(closes).toEqual([]); // no detection, no close
     expect(a.providerCalls.filter((c) => c.provider === 'COINGECKO_REST').every((c) => c.route.endsWith(`[${PRO}]`) && c.outcome === 'OK')).toBe(true);
     const o = await outbound();
     expect(new Set(cgHosts(o.calls))).toEqual(new Set([PRO]));
@@ -70,7 +83,11 @@ describe('CoinGecko plan in the Durable Object', () => {
     await scenario({ scenario: 'healthy', keyPlan: 'demo' });
     const { stub, api } = fresh('demo');
     const { p } = await principal(api, '198.18.140.2');
+    const closes: string[] = [];
+    await spyStreamClose(stub, closes);
     const a1 = await assess(api, p);
+    // the detection itself closes the stream at once (not only at the next scheduler pass)
+    expect(closes).toEqual(['CoinGecko plan without WebSocket']);
     const cg1 = a1.providerCalls.filter((c) => c.provider === 'COINGECKO_REST');
     expect(cg1[0]).toMatchObject({ route: `GET /onchain/networks/solana/tokens/{mint} [${PRO}]`, httpStatus: 401, outcome: 'HTTP_ERROR' });
     expect(cg1.slice(1).every((c) => c.route.endsWith(`[${DEMO}]`) && c.outcome === 'OK')).toBe(true);
@@ -139,4 +156,49 @@ describe('CoinGecko plan in the Durable Object', () => {
     expect(h.providers.coingeckoRest).toMatchObject({ state: 'DISABLED', plan: null, planSource: null, reason: 'NO_API_KEY' });
     expect(h.providers.coingeckoWs.reason).toBe('NO_API_KEY');
   });
+});
+
+describe('WebSocket under auto: waits until CoinGecko REST has accepted the key in this instance', () => {
+  // The verifier's case: watches are active, the paid key is replaced by a Demo key (a paid key never stores a detection) and the
+  // Durable Object restarts. Before any REST call the effective plan is 'pro' (default); the stream must not open with the Demo
+  // key as x-cg-pro-api-key. The counter-case shows a paid key still gets its stream, right after the first REST recheck.
+  for (const [keyPlan, ip] of [['demo', '198.18.140.7'], ['pro', '198.18.140.8']] as const) {
+    it(`restart with a ${keyPlan === 'demo' ? 'Demo key replacing the paid key' : 'paid key'}: no connection before REST; then ${keyPlan === 'demo' ? 'never (PLAN_NOT_SUPPORTED)' : 'connects with the paid header'}`, async () => {
+      const { stub, api } = fresh(`ws-wait-${keyPlan}`);
+      const { p } = await principal(api, ip);
+      await ok(api.startWatch('live', p, { intent: intent(), durationSec: 600 })); // paid key: OK at pro-api, nothing detected
+      await scenario({ scenario: 'healthy', keyPlan });
+      const connects: string[][] = [];
+      await runInDurableObject(stub, (raw) => {
+        const i = inst(raw);
+        expect(i.db.getMeta('coingecko_plan_detected')).toBeNull();
+        i.cfg.wsEnabled = true;
+        // a restart: the new instance builds a new CoinGeckoPlan (SentinelCore.init()), so earlier REST successes do not count
+        i.cgPlan = new CoinGeckoPlan(i.db, 'auto', () => Date.now());
+        i.stream!.deps.connect = async (_url, headers) => { connects.push(Object.keys(headers).filter((k) => k.startsWith('x-cg-'))); return new FakeSocket() as unknown as WebSocket; };
+        i.db.run("UPDATE watches SET next_check_at = ? WHERE lifecycle = 'ACTIVE'", Date.now() + 3_600_000);
+      });
+      // a scheduler pass with no recheck due: the key has not been accepted by REST in this instance, so no connection
+      await runInDurableObject(stub, (raw) => inst(raw).alarm());
+      expect(connects).toEqual([]);
+      // a pass with a due recheck: REST first (the plan is detected or confirmed), then the stream
+      await runInDurableObject(stub, (raw) => { inst(raw).db.run("UPDATE watches SET next_check_at = ? WHERE lifecycle = 'ACTIVE'", Date.now() - 1); return inst(raw).alarm(); });
+      const o = await outbound();
+      if (keyPlan === 'demo') {
+        expect(connects).toEqual([]);
+        expect(o.auth).toContain(`${PRO} pro`); // the one 10011 at pro-api, then the Demo root
+        expect(o.auth).toContain(`${DEMO} demo`);
+        const h = await health(api);
+        expect(h.providers.coingeckoRest).toMatchObject({ plan: 'demo', planSource: 'detected' });
+        expect(h.providers.coingeckoWs).toMatchObject({ state: 'DISABLED', reason: 'PLAN_NOT_SUPPORTED' });
+      } else {
+        expect(connects).toEqual([['x-cg-pro-api-key']]);
+        expect(new Set(o.auth)).toEqual(new Set([`${PRO} pro`]));
+      }
+      await runInDurableObject(stub, (raw) => {
+        inst(raw).db.run("UPDATE watches SET lifecycle = 'STOPPED', next_check_at = NULL WHERE lifecycle = 'ACTIVE'");
+        inst(raw).stream!.close('test end');
+      });
+    });
+  }
 });

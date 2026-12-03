@@ -10,6 +10,12 @@ export interface StreamDeps {
    * https://docs.coingecko.com/websocket), so under 'demo' the stream never connects and the paid-plan key header is never sent.
    */
   plan?: () => CgPlan;
+  /**
+   * Whether the key's plan type is confirmed (cgplan.ts keyConfirmed: under COINGECKO_API_PLAN=auto, CoinGecko REST has accepted
+   * the key in this instance); default true. While false the stream does not open a connection (its state is left as is) and
+   * sync() asks for no extra tick: the next scheduler pass, after its REST rechecks, tries again.
+   */
+  keyConfirmed?: () => boolean;
   allowed: () => boolean; // live enabled, key present, kill switch off, access not ended, WS budget available
   now: () => number;
   onObservation: (o: StreamObservation) => void;
@@ -84,6 +90,7 @@ export class StreamSupervisor {
     }
     if (!this.ws) {
       if (this.nextReconnectAt && now < this.nextReconnectAt) return this.nextReconnectAt;
+      if (!(this.deps.keyConfirmed?.() ?? true)) return null; // key type not confirmed yet: never send it as a paid-plan key
       await this.open();
       return this.ws ? now + 30_000 : this.nextReconnectAt;
     }
