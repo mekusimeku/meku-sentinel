@@ -3,7 +3,8 @@
  * Hosted UI check (external Chromium via Playwright) of a deployed SENTINEL: opens every screen, records console errors and
  * failed requests, checks that every script and stylesheet carries Subresource Integrity, runs ONE hypothetical assessment
  * through the UI (Assess, $250, the first demo mint), verifies its receipt in the browser, runs the Challenge Lab flow
- * (baseline -> Lower reserve -> verifier reports), and writes screenshots (deviceScaleFactor 2) plus a JSON record.
+ * (baseline -> Lower reserve -> verifier reports), checks every screen at phone width (360 px, no horizontal page scroll), and writes
+ * screenshots (deviceScaleFactor 2) plus a JSON record.
  *
  *   node scripts/hosted-ui-check.mjs [origin] [--shots <dir>] [--out <file>]
  * Uses HTTPS_PROXY when set (the browser trusts the proxy CA through the system NSS store; TLS checks stay on).
@@ -98,6 +99,30 @@ try {
     labFirst === 'ALLOW' && labSecond === 'BLOCK' && reports.filter((r) => /REFUSE/.test(r.verdict)).length >= 2 && reports.some((r) => /NOT_LIVE/.test(r.refusals)));
   await shot('06-lab');
   await page.getByRole('button', { name: 'End replay' }).click().catch(() => {});
+
+  // Phone width (360 px, deviceScaleFactor 2): every screen renders without horizontal page scroll; the Lab flow runs once more.
+  const mctx = await browser.newContext({ viewport: { width: 360, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const mp = await mctx.newPage();
+  mp.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`360px: ${m.text().slice(0, 200)}`); });
+  mp.on('pageerror', (e) => consoleErrors.push(`360px pageerror: ${String(e.message).slice(0, 200)}`));
+  const overflow = () => mp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const mobile = [];
+  for (const [hash, name] of [['', '07-phone-home'], ['#/watch', '08-phone-watch'], ['#/developers', '09-phone-developers'], ['#/lab', '10-phone-lab']]) {
+    await mp.goto(`${ORIGIN}/${hash}`, { waitUntil: 'networkidle' });
+    await mp.locator('h1, h2').first().waitFor({ timeout: 15_000 });
+    if (hash === '#/lab') {
+      await mp.getByRole('button', { name: 'Start controlled replay' }).click();
+      await mp.locator('.decision-word').waitFor({ timeout: 20_000 });
+    }
+    const p = join(SHOTS, `${name}.png`);
+    await mp.screenshot({ path: p, fullPage: true });
+    out.screenshots.push(p.replace(`${ROOT}/`, ''));
+    mobile.push({ screen: hash || '#/', overflowPx: await overflow(), decision: hash === '#/lab' ? (await mp.locator('.decision-word').innerText()).trim() : undefined });
+  }
+  await mp.getByRole('button', { name: 'End replay' }).click().catch(() => {});
+  await mctx.close();
+  check('UI.phone-360', 'at 360 px every screen renders with no horizontal page scroll (overflow 0 px); the Lab decision renders', mobile,
+    mobile.length === 4 && mobile.every((m) => m.overflowPx <= 0) && mobile.find((m) => m.screen === '#/lab')?.decision === 'ALLOW');
 
   const tolerated = (e) => /Failed to load resource: the server responded with a status of (404|409)/.test(e);
   check('UI.console', 'no console errors or page errors on any screen', { consoleErrors, failedRequests: failed }, consoleErrors.filter((e) => !tolerated(e)).length === 0);
