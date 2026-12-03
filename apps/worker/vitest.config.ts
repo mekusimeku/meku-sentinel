@@ -29,5 +29,7 @@ export default defineConfig({
       },
     }),
   ],
-  test: { name: 'worker', include: ['test/**/*.integration.test.ts'], testTimeout: 30_000, hookTimeout: 30_000 },
+  // One file at a time: every file shares the fake providers' node-side scenario (test/fake-providers.mjs) and the named live /
+  // replay Durable Objects, so a file that sets a failure scenario must never run while another file asserts a healthy result.
+  test: { name: 'worker', include: ['test/**/*.integration.test.ts'], testTimeout: 30_000, hookTimeout: 30_000, fileParallelism: false },
 });

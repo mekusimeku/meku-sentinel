@@ -3,7 +3,7 @@ import { SentinelCore, type RpcResult } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
-import { adminAuthorized, bearer } from './sessions';
+import { adminAuthorized, bearer, bucketOf } from './sessions';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
@@ -119,7 +119,7 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', new RegExp(`^/api/v1/(?:replay/)?watches/${ID}/events$`), async (env, req, m, requestId) => {
     const p = await requireAuth(env, req);
     const environment: Environment = new URL(req.url).pathname.startsWith('/api/v1/replay/') ? 'replay' : 'live';
-    const headers: Record<string, string> = { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-request-id': requestId };
+    const headers: Record<string, string> = { 'x-sentinel-env': environment, 'x-sentinel-principal': p.sessionId, 'x-sentinel-bucket': bucketOf(p), 'x-request-id': requestId };
     const lastEventId = req.headers.get('last-event-id');
     if (lastEventId) headers['last-event-id'] = lastEventId; // forwarded only when sent, so ?after=<seq> still applies otherwise
     const fwd = new Request(req.url, { method: 'GET', headers });

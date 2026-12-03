@@ -113,6 +113,10 @@ Resume with the `Last-Event-ID` header or `?after=<seq>` (events with a greater 
 Keepalive comment every 15 s; connection TTL 300 s; if the requested seq is older than the
 retained window the server sends `event: reset` and the client must re-fetch `GET /watches/:id`. Disconnecting does not stop the watch.
 Unknown, foreign or malformed watch ids -> 404 with the REST error envelope and `cache-control: no-store`. No `HEAD`.
+Open streams are limited per environment (live and Challenge Lab count separately), over all of a session's watches: 2 per session
+and 4 per client (keyed IPv6 /64 or IPv4 address, across all of its sessions); one more -> 429 `QUOTA_EXCEEDED` with
+`Retry-After: 30` and the REST error envelope. A stream's slot is freed as soon as it ends (TTL, server restart), its client
+disconnects or a write to it fails (release review SECURITY-3).
 Browsers use `fetch()` streaming (so the Authorization header is sent), not `EventSource`.
 
 ## Receipts

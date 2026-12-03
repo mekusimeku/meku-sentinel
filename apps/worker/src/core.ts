@@ -48,6 +48,15 @@ export const REPLAY_STARTS_PER_SESSION_PER_HOUR = 60;
  * address, across all of its sessions) and per network (IPv6 /48 or IPv4 /24). Each injection signs and stores one assessment.
  */
 export const REPLAY_INJECTIONS_PER_HOUR = { session: 60, client: 120, network: 240 } as const;
+/**
+ * Concurrent watch event streams (SSE) per environment's Durable Object (release review SECURITY-3): each open stream polls storage
+ * every second for up to 5 min. Counted in memory (a restart ends every stream anyway); a slot is freed as soon as its stream ends,
+ * its client goes away or a write to it fails.
+ */
+export const SSE_STREAMS_PER_SESSION = 2;
+export const SSE_STREAMS_PER_CLIENT = 4;
+/** Retry-After (s) of a stream refused for the limits above. */
+export const SSE_RETRY_AFTER_SEC = 30;
 /** The demo catalog's live long-tail sample is cached this long (GET /api/v1/demo/mints). */
 export const DEMO_CACHE_MS = 15 * MINUTE;
 /**
@@ -95,6 +104,9 @@ export class SentinelCore extends DurableObject<Env> {
   private inflight = new Map<string, { intentHash: string; done: Promise<Assessment> }>();
   /** The demo-catalog refresh in progress, if any (single flight; see demoMints). */
   private demoRefresh: Promise<DemoItem | null> | null = null;
+  /** Open event streams per session and per client (bucketOf), this instance only (see SSE_STREAMS_PER_SESSION). */
+  private streamsBySession = new Map<string, number>();
+  private streamsByClient = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -784,6 +796,27 @@ export class SentinelCore extends DurableObject<Env> {
     try { this.init(environment); } catch { return notFound(); }
     const w = this.watchRow(m[1]!);
     if (!w || w.principal !== principal) return notFound();
+    // Concurrent streams: at most SSE_STREAMS_PER_SESSION per session and SSE_STREAMS_PER_CLIENT per client (the Worker forwards
+    // the session's keyed client hash; without one the session counts as its own client).
+    const client = bucketOf({ kind: 'session', sessionId: principal, bucket: request.headers.get('x-sentinel-bucket') ?? undefined });
+    const open = (counts: Map<string, number>, k: string) => counts.get(k) ?? 0;
+    if (open(this.streamsBySession, principal) >= SSE_STREAMS_PER_SESSION) {
+      return errorResponse(new ApiError('QUOTA_EXCEEDED', `at most ${SSE_STREAMS_PER_SESSION} open event streams per session; close one first`, SSE_RETRY_AFTER_SEC), /^req_[A-Za-z0-9_-]{1,40}$/.test(rid) ? rid : '');
+    }
+    if (open(this.streamsByClient, client) >= SSE_STREAMS_PER_CLIENT) {
+      return errorResponse(new ApiError('QUOTA_EXCEEDED', `at most ${SSE_STREAMS_PER_CLIENT} open event streams per client address (IPv6 /64 or IPv4 address); close one first`, SSE_RETRY_AFTER_SEC), /^req_[A-Za-z0-9_-]{1,40}$/.test(rid) ? rid : '');
+    }
+    const add = (counts: Map<string, number>, k: string, d: number) => { const v = open(counts, k) + d; if (v > 0) counts.set(k, v); else counts.delete(k); };
+    add(this.streamsBySession, principal, 1);
+    add(this.streamsByClient, client, 1);
+    let held = true;
+    let gone = false;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      add(this.streamsBySession, principal, -1);
+      add(this.streamsByClient, client, -1);
+    };
     // Resume point: the Last-Event-ID header wins; otherwise ?after=<seq>. An empty header counts as absent.
     const lastId = request.headers.get('last-event-id') || url.searchParams.get('after') || '0';
     let after = /^\d{1,15}$/.test(lastId) ? Number(lastId) : 0;
@@ -793,6 +826,8 @@ export class SentinelCore extends DurableObject<Env> {
     const started = Date.now();
     const TTL = 300_000;
     const write = async (s: string) => { await writer.write(enc.encode(s)); };
+    // The client went away (the response body was cancelled): free the slot at once; the loop stops at its next step.
+    writer.closed.then(release, () => { gone = true; release(); });
     const watchId = w.id;
     const loop = async () => {
       try {
@@ -803,7 +838,7 @@ export class SentinelCore extends DurableObject<Env> {
         }
         await write(`retry: 3000\n: connected ${toRfc3339(Date.now())}\n\n`);
         let lastPing = Date.now();
-        while (Date.now() - started < TTL) {
+        while (!gone && Date.now() - started < TTL) {
           const evs = this.store!.events(watchId, after, 100);
           for (const e of evs) {
             await write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
@@ -812,8 +847,9 @@ export class SentinelCore extends DurableObject<Env> {
           if (Date.now() - lastPing > 15_000) { await write(`: keepalive ${toRfc3339(Date.now())}\n\n`); lastPing = Date.now(); }
           await new Promise((r) => setTimeout(r, 1000));
         }
-        await write(`event: ttl\ndata: {"reason":"connection TTL reached; reconnect with Last-Event-ID"}\n\n`);
-      } catch { /* client went away */ }
+        if (!gone) await write(`event: ttl\ndata: {"reason":"connection TTL reached; reconnect with Last-Event-ID"}\n\n`);
+      } catch { /* a write failed: the client went away; stop at once */ }
+      release();
       try { await writer.close(); } catch { /* ignore */ }
     };
     this.ctx.waitUntil(loop());
