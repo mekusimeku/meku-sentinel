@@ -43,7 +43,7 @@ async function decide(accountData: Uint8Array) {
 }
 
 describe('Token-2022 TransferHook through the real decoder', () => {
-  it('program set => BLOCK (no established issuer context)', async () => {
+  it('program set => BLOCK (no provider listing context)', async () => {
     expect((await decide(token2022([{ type: 14, value: hook(HOOK_AUTHORITY, HOOK_PROGRAM) }]))).decision).toBe('BLOCK');
   });
 

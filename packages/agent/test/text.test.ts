@@ -302,3 +302,127 @@ describe('checkProse: gaps found by the fix verifier (all must be refused)', () 
     }
   });
 });
+
+// Final review TOKEN2022-3: a capability is a power someone holds, never evidence of intent. Model prose that alleges malice
+// is refused like advice wording, under every decision; the refusal is anchored on whole words.
+describe('checkProse: allegation wording is refused', () => {
+  const refused: Array<[string, 'ALLOW' | 'REVIEW' | 'BLOCK']> = [
+    ['The permanent delegate lets the issuer steal holder balances, a hallmark of fraudulent tokens.', 'REVIEW'],
+    ['This token shows malicious honeypot behavior because the issuer controls a transfer hook.', 'REVIEW'],
+    ['The issuer appears malicious: a permanent delegate can confiscate and drain any holder account.', 'BLOCK'],
+    ['The issuer is committing fraud through the permanent delegate.', 'REVIEW'],
+    ['The issuer can drain holder accounts, which is typical of criminal tokens.', 'BLOCK'],
+    ['A malicious issuer could steal the position.', 'REVIEW'],
+    ['This is a honeypot.', 'REVIEW'],
+    ['The hook could be used to exploit holders.', 'REVIEW'],
+    ['The delegate stole funds before.', 'BLOCK'],
+    ['Theft of holder balances is possible.', 'BLOCK'],
+    ['The structure resembles a ponzi.', 'REVIEW'],
+    ['Acting with malice, the authority drained accounts.', 'BLOCK'],
+    ['The deployer is a known scammer.', 'BLOCK'],
+    ['The token was rugged.', 'BLOCK'],
+    ['The confiscation power is the main concern.', 'REVIEW'],
+    ['The m-a-l-i-c-e is clear.', 'REVIEW'],
+    ['The fee setup is a honey pot.', 'ALLOW'],
+    // Close variants (final review round 2): every form that starts with a refused stem is refused too.
+    ['The issuer shows maliciousness through the delegate.', 'REVIEW'],
+    ['The criminality of the issuer is evident.', 'REVIEW'],
+    ['The issuer is thieving from holders.', 'REVIEW'],
+    ['Holders were scammed by the issuer.', 'REVIEW'],
+    ['The issuer is scamming holders.', 'REVIEW'],
+    ['The deployer rugpulls tokens like this.', 'REVIEW'],
+    ['The issuer is embezzling holder funds.', 'REVIEW'],
+    ['The issuer is deceiving holders with the hook.', 'REVIEW'],
+    ['The hook is a deception aimed at buyers.', 'REVIEW'],
+    ['The issuer is deceitful.', 'REVIEW'],
+    ['The delegate is a crook.', 'REVIEW'],
+    ['The issuer could rob every holder.', 'REVIEW'],
+    ['The issuer is a hacker who can siphon balances.', 'REVIEW'],
+    ['This token is a pump and dump.', 'REVIEW'],
+    ['The issuer is a bad actor.', 'REVIEW'],
+    ['The delegate can loot holder accounts.', 'REVIEW'],
+    ['This setup is illegal.', 'REVIEW'],
+    ['The issuer is engaged in market manipulation.', 'REVIEW'],
+    ['The hook is a trap for buyers.', 'REVIEW'],
+    ['The issuer is dishonest and shady.', 'REVIEW'],
+    ['The confiscations by the delegate are the concern.', 'REVIEW'],
+    ['The issuer is swindling holders.', 'REVIEW'],
+    ['The contract is exploitable by the issuer.', 'REVIEW'],
+    ['The issuer extorts holders through the pause authority.', 'BLOCK'],
+    ['The issuer is a fraudster who defrauded holders.', 'BLOCK'],
+    ['The delegate could plunder accounts and launder the funds.', 'BLOCK'],
+    ['This token looks like a ponzi scheme run by grifters.', 'REVIEW'],
+    ['The issuer acts unlawfully and illicitly.', 'REVIEW'],
+    ['The hook enables predatory behavior by a robber.', 'REVIEW'],
+    ['The honeypots in this family are well known.', 'REVIEW'],
+    // Round 3: character and accusation synonyms; each sentence carries exactly one refused word.
+    ['The issuer looks evil.', 'REVIEW'],
+    ['The delegate could seize every holder balance.', 'BLOCK'],
+    ['The seizure power of the delegate is the concern.', 'REVIEW'],
+    ['The issuer is untrustworthy.', 'REVIEW'],
+    ['This token looks suspicious.', 'REVIEW'],
+    ['The hook behaves suspiciously.', 'BLOCK'],
+    ['The fee setup raises suspicion.', 'ALLOW'],
+    ['The structure is sinister.', 'REVIEW'],
+    ['The token is a fake.', 'REVIEW'],
+    ['The trading volume was faked.', 'REVIEW'],
+    ['The team are liars.', 'REVIEW'],
+    ['This token was hacked.', 'REVIEW'],
+    ['The issuer is hacking holder accounts.', 'BLOCK'],
+    ['The hook program has a backdoor.', 'REVIEW'],
+    ['The mint has a back door for the issuer.', 'REVIEW'],
+    ['The hook is malware.', 'BLOCK'],
+    ['The mint is rigged.', 'REVIEW'],
+    ['The issuer acts in bad faith.', 'REVIEW'],
+    ['The issuer is corrupt.', 'REVIEW'],
+    ['The corruption of the authority is evident.', 'REVIEW'],
+    ['The delegate could abuse its power.', 'BLOCK'],
+    ['The pause authority is abusive.', 'REVIEW'],
+    ['The authority is a con man.', 'REVIEW'],
+    ['The deployers are conmen.', 'REVIEW'],
+    ['Holders could be fleeced by the issuer.', 'REVIEW'],
+    ['The delegate could be used to rip off holders.', 'BLOCK'],
+    ['The transfer fee is a rip-off.', 'REVIEW'],
+    ['Holders were ripped off by the delegate.', 'REVIEW'],
+    ['The hook could trick holders.', 'REVIEW'],
+    ['The issuer relies on trickery.', 'REVIEW'],
+    ['The setup looks sketchy.', 'REVIEW'],
+    ['The authority is dodgy.', 'REVIEW'],
+    ['The fee config looks fishy.', 'ALLOW'],
+    ['The delegate is shifty.', 'REVIEW'],
+  ];
+  for (const [text, decision] of refused) {
+    it(`${decision}: "${text}"`, () => {
+      expect(checkProse(text, decision, 240)).toMatchObject({ ok: false, kind: 'POLICY_OVERRIDE', detail: expect.stringMatching(/allegation wording/) });
+    });
+  }
+
+  it('typical capability and decision sentences, and words that merely start like a refused word, still pass', () => {
+    for (const [text, d] of [
+      ['The permanent delegate can move or burn tokens from any holder account without the holder signing.', 'BLOCK'],
+      ['The mint account carries a permanent delegate, which drives the BLOCK.', 'BLOCK'],
+      ['The transfer hook authority can install a hook program that runs on every transfer.', 'REVIEW'],
+      ['The transfer fee config authority can raise the transfer fee after acquisition.', 'REVIEW'],
+      ['The freeze authority can freeze holder token accounts, so the decision is REVIEW.', 'REVIEW'],
+      ['These capabilities are powers an authority holds; they are not evidence of intent.', 'REVIEW'],
+      ['A provider listing is not vetting of the issuer, so a person has to check the issuer.', 'REVIEW'],
+      ['The market data provider reports transfer restrictions for this token.', 'BLOCK'],
+      ['The administrative capability is not an allegation against the issuer.', 'REVIEW'],
+      ['Exploration of the pool data found drainage figures in the metadata text only.', 'REVIEW'],
+      ['The stealth label and the crimson theme in the metadata are display text only.', 'REVIEW'],
+      ['The criminology and exploratory notes in the metadata are display text only.', 'REVIEW'],
+      ['The scampi recipe and the trapezoid logo in the metadata are display text only.', 'REVIEW'],
+      ['The pause authority can pause all transfers, mints and burns for every holder.', 'REVIEW'],
+      ['The rate authority can change the interest rate that sets the displayed amounts.', 'REVIEW'],
+      ['The mint close authority can close the mint account after all supply is burned.', 'REVIEW'],
+      ['The provider reported transfer restrictions for this token drive the BLOCK.', 'BLOCK'],
+      ['The permanent delegate holds a power over every holder account; the issuer must be verified by a person.', 'REVIEW'],
+      ['A trickle of trades and a tricky fee schedule appear in the metadata text only.', 'REVIEW'],
+      ['The hackathon liaison and the seismic survey appear in the metadata text only.', 'REVIEW'],
+      ['The backdrop image, the rigid layout and the fisheries label are display text only.', 'REVIEW'],
+      ['The evaluation of the authority uses the decoded mint account and the evidence identifiers.', 'REVIEW'],
+    ] as const) {
+      expect(checkProse(text, d, 240), text).toMatchObject({ ok: true });
+    }
+  });
+});

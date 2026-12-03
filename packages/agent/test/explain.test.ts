@@ -247,3 +247,48 @@ describe('explain', () => {
     expect(JSON.stringify(base)).toBe(frozen);
   });
 });
+
+// Final review TOKEN2022-3: allegation wording never reaches the explanation, the prompt forbids it, and the model sees which
+// capabilities (server labels) triggered the decision.
+describe('EXPLAIN and administrative capabilities', () => {
+  function withCapabilities(decision: Decision): PolicyResult {
+    const r = makeResult(decision);
+    r.capabilities = [
+      { capability: 'PERMANENT_DELEGATE', class: 'ISSUER_ADMINISTRATION', active: true, controller: 'So11111111111111111111111111111111111111112', effect: 'e', legitimateUses: 'l', agentRisk: 'a', disposition: 'BLOCK', basis: 'b', factIds: ['ev:chain.mint_account'] },
+      { capability: 'TRANSFER_FEE', class: 'ECONOMIC_TERMS', active: true, controller: null, effect: 'e', legitimateUses: 'l', agentRisk: 'a', disposition: 'REVIEW', basis: 'b', factIds: ['ev:chain.mint_account'] },
+      { capability: 'EXTENSION_77', class: 'UNKNOWN', active: true, controller: null, effect: 'e', legitimateUses: 'l', agentRisk: 'a', disposition: 'REVIEW', basis: 'b', factIds: [] },
+      { capability: 'MINT_CLOSE_AUTHORITY', class: 'SUPPLY_CONTROL', active: true, controller: null, effect: 'e', legitimateUses: 'l', agentRisk: 'a', disposition: 'ALLOW', basis: 'b', factIds: [] },
+    ];
+    return r;
+  }
+  it('model sentences that allege malice or fraud are rejected as POLICY_OVERRIDE; a neutral power description is kept', async () => {
+    const out = sentences(
+      S('The permanent delegate lets the issuer steal holder balances, a hallmark of fraudulent tokens.', ['ev:chain.mint_account']),
+      S('This issuer appears malicious and can confiscate any holder account.', ['ev:chain.mint_account']),
+      S('This looks like a scam token.', ['ev:chain.mint_account']),
+      S('A permanent delegate can move or burn tokens from any holder account without the holder signing.', ['ev:chain.mint_account']),
+    );
+    const t = await explain(fakeProvider([out]), await args('BLOCK', { result: withCapabilities('BLOCK') }));
+    expect(traceKinds(t)).toEqual(['POLICY_OVERRIDE', 'POLICY_OVERRIDE', 'POLICY_OVERRIDE']);
+    expect(t.rejected.slice(0, 2).every((r) => /allegation wording/.test(r.detail))).toBe(true);
+    expect(t.explanation.filter((s) => s.origin === 'MODEL').map((s) => s.text)).toEqual(['A permanent delegate can move or burn tokens from any holder account without the holder signing.']);
+  });
+  it('the EXPLAIN system prompt says capabilities are powers, never evidence of intent', () => {
+    for (const d of ['ALLOW', 'REVIEW', 'BLOCK'] as const) {
+      const p = explainSystemPrompt(d);
+      expect(p).toContain('Describe a token capability only as a power that an authority, delegate or program holds');
+      expect(p).toContain('never as evidence of intent');
+      expect(p).toContain('A provider listing is not vetting of the issuer');
+    }
+  });
+  it('the EXPLAIN input names the triggering capabilities and their classes (server labels, no digits, no addresses)', async () => {
+    const user = JSON.parse(buildExplainUser({ intent: INTENT, result: withCapabilities('BLOCK'), facts: await baseFacts() }));
+    expect(user.capabilities).toEqual([
+      { name: 'permanent delegate', class: 'issuer administration', disposition: 'BLOCK', active: true, evidence_ids: ['ev:chain.mint_account'] },
+      { name: 'transfer fee', class: 'economic terms', disposition: 'REVIEW', active: true, evidence_ids: ['ev:chain.mint_account'] },
+      { name: 'extension', class: 'unknown', disposition: 'REVIEW', active: true, evidence_ids: [] },
+    ]);
+    expect(JSON.stringify(user.capabilities)).not.toMatch(/So1111|\d/);
+    expect(JSON.parse(buildExplainUser({ intent: INTENT, result: makeResult('BLOCK'), facts: await baseFacts() })).capabilities).toEqual([]);
+  });
+});

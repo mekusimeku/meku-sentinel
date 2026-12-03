@@ -53,23 +53,29 @@ describe('verification matrix: family=numeric', () => {
       }
     }
     const r = results[0];
-    const pass = error === null && r !== undefined && r.decision !== 'ALLOW';
-    rows.push({
-      id: c.id,
-      expected: 'NOT_ALLOW (reject or review invalid evidence)',
-      actual: r?.decision ?? `THROW:${error}`,
-      pass,
-      detail: { variant: c.variant, seed: c.seed, field, reasons: r?.reasons.map((x) => `${x.code}:${x.field ?? '-'}`) ?? [] },
-    });
-    expect(error).toBeNull();
-    expect(r).toBeDefined();
-    const result = r as PolicyResult;
-    expect(result.decision).not.toBe('ALLOW');
-    expect(result.decision).toBe('REVIEW'); // invalid evidence never fabricates a verified BLOCK either
-    const want = EXPECTED_REASON[c.variant];
-    expect(result.reasons.some((x) => x.code === want.code && x.field === want.field)).toBe(true);
-    expect(result.coverage.valid).toBeLessThan(result.coverage.required);
-    for (const again of results.slice(1)) expect(again).toEqual(result);
+    // The row records pass only after every assertion of the case ran (final review TESTS-4): a NOT_ALLOW verdict with the
+    // wrong decision, reason or coverage is a failed row, so the matrix total can never count it.
+    let allChecksPassed = false;
+    try {
+      expect(error).toBeNull();
+      expect(r).toBeDefined();
+      const result = r as PolicyResult;
+      expect(result.decision).not.toBe('ALLOW');
+      expect(result.decision).toBe('REVIEW'); // invalid evidence never fabricates a verified BLOCK either
+      const want = EXPECTED_REASON[c.variant];
+      expect(result.reasons.some((x) => x.code === want.code && x.field === want.field)).toBe(true);
+      expect(result.coverage.valid).toBeLessThan(result.coverage.required);
+      for (const again of results.slice(1)) expect(again).toEqual(result);
+      allChecksPassed = true;
+    } finally {
+      rows.push({
+        id: c.id,
+        expected: 'NOT_ALLOW (reject or review invalid evidence)',
+        actual: r?.decision ?? `THROW:${error}`,
+        pass: allChecksPassed && error === null && r !== undefined && r.decision !== 'ALLOW',
+        detail: { variant: c.variant, seed: c.seed, field, reasons: r?.reasons.map((x) => `${x.code}:${x.field ?? '-'}`) ?? [] },
+      });
+    }
   });
 
   afterAll(() => {

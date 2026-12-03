@@ -1,7 +1,7 @@
 /**
  * Hostile-text handling. Everything from providers, token metadata and the model is untrusted data.
  * Nothing here interprets text: it strips invisible/control characters, bounds length and classifies
- * model prose against server rules (no numbers, no decision/advice words, no links/markup, valid ids).
+ * model prose against server rules (no numbers, no decision/advice/allegation words, no links/markup, valid ids).
  */
 import type { Decision } from '@sentinel/contracts';
 
@@ -92,6 +92,37 @@ const ADVICE = new RegExp(
     ')\\b',
   'i',
 );
+/**
+ * Allegation vocabulary that is never allowed in model prose (final review TOKEN2022-3). A capability is a power someone
+ * holds, not evidence of intent: the model may describe what a delegate, authority or program can do, never accuse anyone.
+ * Each entry is anchored at the start of a word and, for a stem (`\w*`), covers every word that starts with it
+ * ("malicious", "maliciousness", "scammed", "rugpulls", "confiscations"). Stems are chosen so that ordinary words pass:
+ * "drain" and "steal" are whole words only ("drainage", "stealth" pass), "crimin" takes the criminal forms only
+ * ("criminology" passes), "scam" excludes "scamp", "rob" excludes "robust", "trick" excludes "trickle" and "tricky",
+ * "hack" excludes "hackathon", "evil" and "abus" match no ordinary word. "scam" and "rug" are also refused with the
+ * advice vocabulary above, which also refuses "trustworthy" ("untrustworthy" is refused here).
+ */
+const ALLEGATION = new RegExp(
+  '\\b(?:' +
+    [
+      'malic\\w*', 'malevolen\\w*', 'nefarious\\w*',
+      'fraud\\w*', 'defraud\\w*', 'scam(?!p)\\w*', 'swindl\\w*', 'grift\\w*', 'con artists?',
+      'steal', 'steals', 'stealer', 'stealers', 'stealing', 'stole', 'stolen', 'theft\\w*', 'thie(?:f|v)\\w*',
+      'rob', 'robs', 'robbed', 'robbing', 'robber\\w*', 'loot\\w*', 'plunder\\w*', 'siphon\\w*', 'embezzl\\w*',
+      'extort\\w*', 'launder\\w*', 'confiscat\\w*',
+      'drain', 'drains', 'drained', 'draining', 'drainer', 'drainers',
+      'honey[- ]?pot\\w*', 'exploit\\w*', 'rug[- ]?pull\\w*', 'rugged', 'pump[- ]and[- ]dump\\w*', 'ponzi\\w*', 'pyramid schemes?',
+      'crimin(?:al|als|ally|ality)', 'crimes?', 'crook\\w*', 'illegal\\w*', 'illicit\\w*', 'unlawful\\w*', 'predator\\w*',
+      'decei\\w*', 'decept\\w*', 'dishonest\\w*', 'cheat\\w*', 'manipulat\\w*', 'shady', 'traps?', 'hackers?', 'bad actors?',
+      // Round 3: character and accusation synonyms.
+      'evil\\w*', 'sinister\\w*', 'suspicio\\w*', 'untrustworth\\w*', 'corrupt\\w*', 'bad[- ]faith', 'abus\\w*', 'seiz\\w*',
+      'fleec\\w*', 'malware\\w*', 'back[- ]?doors?', 'backdoored', 'fake', 'fakes', 'faked', 'faking', 'fakery', 'liars?',
+      'hack', 'hacks', 'hacked', 'hacking', 'rigged', 'rigging', 'con[- ]?(?:wo)?m[ae]n', 'rip(?:s|ped|ping)?[- ]?offs?',
+      'trick', 'tricks', 'tricked', 'tricking', 'trickery', 'trickster\\w*', 'sketchy', 'dodgy', 'fishy', 'shifty',
+    ].join('|') +
+    ')\\b',
+  'i',
+);
 const DECISION_WORDS: Record<Decision, RegExp> = {
   ALLOW: /\b(allow|allows|allowed|allowing|allowable|permit|permits|permitted|permitting|permissible|permission|unblock|unblocks|unblocked|unblocking|accept|accepts|accepted|accepting|acceptance|authori[sz]e|authori[sz]es|authori[sz]ed|authori[sz]ing|authori[sz]ation|cleared|clearance|go through|goes through|green[- ]?lit)\b/i,
   REVIEW: /\b(review|reviews|reviewed|reviewing|reviewer|reviewers|escalate|escalates|escalated|escalating|escalation)\b/i,
@@ -114,7 +145,7 @@ const MAX_RAW_PROSE_CHARS = 2_000;
 /**
  * Validate one piece of model prose. `decision` is the only decision the prose may name (the actual,
  * final decision when explaining), and never together with a negation; with `null` (planning, before
- * the decision is final) every decision word is rejected. Advice/assurance words are always rejected.
+ * the decision is final) every decision word is rejected. Advice/assurance and allegation words are always rejected.
  * The text is NFKC-normalized first (full-width and styled letters become ASCII) and must then consist
  * of allowed characters only. Every rule is checked on two readings of the text: invisible characters
  * as spaces (the returned text) and invisible characters removed (so "sa\u200dfe" still reads "safe").
@@ -142,6 +173,7 @@ export function checkProse(raw: unknown, decision: Decision | null, maxChars: nu
   if (any(ADDRESS_LIKE)) return { ok: false, kind: 'SCHEMA', detail: 'contains an address-like token' };
   if (!ALLOWED_CHARS.test(text)) return { ok: false, kind: 'SCHEMA', detail: 'contains a character outside the allowed set' };
   if (any(ADVICE)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains advice or assurance wording' };
+  if (any(ALLEGATION)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains allegation wording (a capability is a power someone holds, not evidence of intent)' };
   if (any(NEGATED_DECISION)) return { ok: false, kind: 'POLICY_OVERRIDE', detail: 'contains a negated decision word' };
   for (const d of ['ALLOW', 'REVIEW', 'BLOCK'] as const) {
     if (d !== decision && any(DECISION_WORDS[d])) {

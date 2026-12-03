@@ -179,17 +179,17 @@ function reasonsBlock(reasons: Reason[], idx: FactIndex): El {
 
 const CAP_NAME = (c: string): string => c.replace(/_/g, ' ').toLowerCase();
 
-/** Token capabilities: powers someone holds over the token, explained; administrative authority is not an allegation. */
+/** Token capabilities: who holds which power over the token; neither an allegation nor a judgment of legitimacy. */
 function capabilitiesBlock(caps: CapabilityAssessment[], idx: FactIndex): El | false {
-  const shown = caps.filter((c) => c.capability !== 'METADATA');
+  const shown = caps.filter((c) => c.capability !== 'METADATA' || c.disposition !== 'ALLOW');
   if (shown.length === 0) return false;
-  return h('section.block.capabilities', sectionHead('01b', 'Token capabilities', 'Administrative authority is not an allegation of malicious behavior.'),
-    h('p.small.muted', 'A capability is a power an issuer, authority or program holds over this token. Regulated assets use many of them legitimately; the policy only stops an autonomous agent from acquiring what others can control without a human.'),
+  return h('section.block.capabilities', sectionHead('01b', 'Token capabilities', 'Who holds which power. Not an allegation, not a judgment of legitimacy.'),
+    h('p.small.muted', 'A capability is a power an issuer, authority or program holds over this token. SENTINEL reports who holds which power; it does not judge whether the token or its issuer is legitimate or malicious, and a provider listing is not vetting of the issuer. The policy never lets an autonomous agent acquire what others can control without a human.'),
     h('ul.caps', ...shown.map((c) => h(`li.cap.disp-${c.disposition}`,
       h('div.reason-head', tag(c.disposition, c.disposition === 'ALLOW' ? 'INFO' : c.disposition), mono(CAP_NAME(c.capability), 'reason-code'), tag(c.active ? 'active' : 'inactive', c.active ? 'REVIEW' : 'INFO')),
       kv([
         ['What it enables', safeText(c.effect, 300)],
-        ['Common legitimate uses', safeText(c.legitimateUses, 300)],
+        ['Typical uses', safeText(c.legitimateUses, 300)],
         ['Why it matters to an agent', safeText(c.agentRisk, 300)],
         ...(c.controller ? [['Controlled by', copyable(c.controller, 'controller address')] as [string, El]] : []),
         ['Policy basis', safeText(c.basis, 600)],
