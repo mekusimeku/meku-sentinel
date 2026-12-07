@@ -537,9 +537,13 @@ export type BudgetDenial = 'MINUTE_CAP' | 'DAILY_CAP' | 'CIRCUIT_OPEN' | 'ACCESS
 /**
  * `circuit: false` records a failure in provider health without counting it toward the provider circuit (a method that is slow
  * by nature and whose loss other evidence covers must not cut off every other call to that provider).
+ * `health: false` records raw `last_failure_at` without bumping `last_core_failure_at` (so non-core heavy reads or absorbed
+ * failover refusals do not stick `/api/v1/health` in `degraded`); `health: true` forces `last_core_failure_at` to update even
+ * on a 403/429 refusal (used when every configured RPC endpoint fails a core read).
  */
 export interface BudgetReportOptions {
   circuit?: boolean;
+  health?: boolean;
 }
 export interface BudgetGate {
   reserve(provider: ProviderCallRecord['provider'], units: number, priority: BudgetPriority): Promise<{ ok: true } | { ok: false; reason: BudgetDenial }>;

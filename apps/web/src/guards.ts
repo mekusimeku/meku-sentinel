@@ -174,7 +174,7 @@ const CG_REST = { ...PROV, plan: 's?', planSource: 's?', reason: 's?' };
  * DISCONNECTED, which the provider-state list rejected, so the whole health document was unreadable and the badge said UNKNOWN).
  */
 export type StreamState = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'DISABLED' | 'DEGRADED';
-const CG_WS = { state: [...PROV.state, 'CONNECTED', 'CONNECTING', 'DISCONNECTED'], lastSuccessAt: 't?', reason: 's?' };
+const CG_WS = { state: [...PROV.state, 'CONNECTED', 'CONNECTING', 'DISCONNECTED'], lastSuccessAt: 't?', reason: 's?', idle: 'b?' };
 export interface Health {
   service: string;
   status: 'ok' | 'degraded';
@@ -187,7 +187,7 @@ export interface Health {
   ai: { state: string; provider: string | null; model: string | null; lastSuccessAt: string | null };
   providers: {
     coingeckoRest: ProviderHealth & { plan?: string | null; planSource?: string | null; reason?: string | null };
-    coingeckoWs: { state: ProviderState | StreamState; lastSuccessAt: string | null; reason?: string | null };
+    coingeckoWs: { state: ProviderState | StreamState; lastSuccessAt: string | null; reason?: string | null; idle?: boolean };
     solanaRpc: ProviderHealth;
   };
   budget: Record<string, number>;

@@ -46,5 +46,12 @@ describe('readHealth and the CoinGecko plan fields', () => {
     expect(() => readHealth(withProviders({ plan: 5 }))).toThrow(GuardError);
     expect(() => readHealth(withProviders({ reason: { code: 'x' } }))).toThrow(GuardError);
     expect(() => readHealth(withProviders({}, { reason: 7 }))).toThrow(GuardError);
+    expect(() => readHealth(withProviders({}, { idle: 'yes' }))).toThrow(GuardError);
+  });
+  it('accepts additive coingeckoWs.idle boolean and nullable accessEndsAt', () => {
+    const doc = { ...withProviders({ plan: 'pro', planSource: 'default', reason: null }, { state: 'DISCONNECTED', reason: null, idle: true }), accessEndsAt: null };
+    const h = readHealth(doc);
+    expect(h.providers.coingeckoWs.idle).toBe(true);
+    expect(h.accessEndsAt).toBeNull();
   });
 });

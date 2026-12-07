@@ -30,6 +30,9 @@ export const SCHEMA: string[] = [
   // Additive (ops review fix): the keyed client bucket that started each watch, for per-client watch limits and budget shares.
   `CREATE TABLE IF NOT EXISTS watch_owners (watch_id TEXT PRIMARY KEY, bucket TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS watch_owners_bucket ON watch_owners (bucket)`,
+  // Additive (commercial convergence): revocable partner API keys stored strictly by SHA-256-derived id (never plaintext secrets).
+  `CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, prefix TEXT NOT NULL, label TEXT NOT NULL, scope TEXT NOT NULL, tier TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER, assessments_per_hour INTEGER NOT NULL, max_watches INTEGER NOT NULL)`,
 ];
 
 export type Row = Record<string, SqlStorageValue>;
@@ -48,6 +51,8 @@ export class Db {
     ['subjects', 'evidence_at', 'INTEGER'],
     ['sessions', 'net_hash', 'TEXT'],
     ['watch_owners', 'network', 'TEXT'],
+    ['provider_health', 'last_core_failure_at', 'INTEGER'],
+    ['provider_health', 'last_core_success_at', 'INTEGER'],
   ];
 
   /** Indexes on added columns (created after the columns exist). */

@@ -42,8 +42,12 @@ export interface EvidenceDeps {
     onPlanDetected?: (plan: CgPlan) => void;
     onAuthFailure?: (f: CgAuthFailure) => void;
   };
-  /** rpcUrl first, then fallbackRpcUrls in order; the first endpoint whose genesis proves mainnet is pinned for the collection. */
-  solana: { rpcUrl: string; fallbackRpcUrls?: string[] };
+  /**
+   * rpcUrl first, then fallbackRpcUrls in order; the first endpoint whose genesis proves mainnet is pinned for the collection.
+   * Optional `fallbackCooldown` (URL -> epoch ms until which a fallback that refused `getGenesisHash` with 403/429 is skipped)
+   * lets long-lived callers (e.g. Durable Objects) avoid repeated fallback thrashing without introducing global mutable state.
+   */
+  solana: { rpcUrl: string; fallbackRpcUrls?: string[]; fallbackCooldown?: Map<string, number> };
   /**
    * collectionBudgetMs (additive, optional): overall budget on the injected clock for ONE collectMandatoryEvidence or
    * runOptionalTool call, counted from its start (capped at MAX_COLLECTION_BUDGET_MS). Requests not started before it ends

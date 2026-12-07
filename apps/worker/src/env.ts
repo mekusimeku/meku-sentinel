@@ -1,4 +1,4 @@
-import type { Environment } from '@sentinel/contracts';
+import { parseRfc3339, type Environment } from '@sentinel/contracts';
 import { parseCgPlanSetting, type CgPlanSetting } from '@sentinel/evidence';
 
 export interface Env {
@@ -10,7 +10,7 @@ export interface Env {
   SENTINEL_PUBLIC_ORIGIN?: string; // e.g. https://meku-sentinel.mekusi-team.workers.dev
   SENTINEL_AUDIENCE?: string;
   SENTINEL_LIVE_ENABLED?: string; // 'true' to allow live provider calls
-  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339, end of the sponsored CoinGecko API access
+  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339 end of sponsored CoinGecko API access, or explicit 'none' for a Founder-owned key
   /** 'auto' (default: detected from CoinGecko's error codes) | 'pro' (any paid plan) | 'demo'; anything else means 'auto'. */
   COINGECKO_API_PLAN?: string;
   COINGECKO_REST_DAILY_CAP?: string;
@@ -38,7 +38,8 @@ export interface Settings {
   audience: string;
   buildSha: string;
   liveEnabled: boolean;
-  accessEndsAtMs: number;
+  /** Epoch ms when sponsored CoinGecko API access ends, or null when explicitly disabled via SENTINEL_ACCESS_ENDS_AT="none". */
+  accessEndsAtMs: number | null;
   restDailyCap: number;
   restRpmCap: number;
   rpcRpmCap: number;
@@ -72,9 +73,41 @@ const RPC_URL_RE = /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9/_-]*)?(\?api-key=[A-Za-z
 
 export const DEFAULT_ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
 
+/** Canonical key for RPC URL deduplication (lowercase host + strip trailing path slashes, preserving query). */
+function rpcUrlKey(u: string): string {
+  try {
+    const p = new URL(u);
+    return `${p.protocol}//${p.hostname.toLowerCase()}${p.pathname.replace(/\/+$/, '')}${p.search}`;
+  } catch {
+    return u.replace(/\/+$/, '');
+  }
+}
+
 export function settings(env: Env, environment: Environment): Settings {
   const origin = (env.SENTINEL_PUBLIC_ORIGIN && /^https:\/\/[a-z0-9.-]+$/.test(env.SENTINEL_PUBLIC_ORIGIN) ? env.SENTINEL_PUBLIC_ORIGIN : DEFAULT_ORIGIN);
-  const ends = env.SENTINEL_ACCESS_ENDS_AT ? Date.parse(env.SENTINEL_ACCESS_ENDS_AT) : Date.parse('2026-12-31T23:59:59Z');
+  const rawEnds = env.SENTINEL_ACCESS_ENDS_AT?.trim();
+  const defaultEndsMs = Date.parse('2026-12-31T23:59:59Z');
+  const accessEndsAtMs =
+    rawEnds && rawEnds.toLowerCase() === 'none'
+      ? null
+      : (() => {
+          const parsed = rawEnds ? parseRfc3339(rawEnds) : null;
+          return parsed !== null ? parsed : defaultEndsMs;
+        })();
+  // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe
+  // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.
+  const solanaRpcUrl = env.SOLANA_RPC_URL && RPC_URL_RE.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://solana-rpc.publicnode.com';
+  const seenRpc = new Set<string>([rpcUrlKey(solanaRpcUrl)]);
+  const solanaRpcFallbacks: string[] = [];
+  for (const raw of (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://solana.api.onfinality.io/public,https://endpoints.omniatech.io/v1/sol/mainnet/public,https://api.mainnet-beta.solana.com').split(',')) {
+    const u = raw.trim();
+    if (!RPC_URL_RE.test(u)) continue;
+    const k = rpcUrlKey(u);
+    if (seenRpc.has(k)) continue;
+    seenRpc.add(k);
+    solanaRpcFallbacks.push(u);
+    if (solanaRpcFallbacks.length >= 3) break;
+  }
   return {
     environment,
     origin,
@@ -82,7 +115,7 @@ export function settings(env: Env, environment: Environment): Settings {
     audience: env.SENTINEL_AUDIENCE && /^[a-z0-9:._-]{1,64}$/.test(env.SENTINEL_AUDIENCE) ? env.SENTINEL_AUDIENCE : 'sentinel-consumer-v1',
     buildSha: env.BUILD_SHA && /^[0-9a-f]{7,40}$/.test(env.BUILD_SHA) ? env.BUILD_SHA : 'unknown',
     liveEnabled: env.SENTINEL_LIVE_ENABLED === 'true',
-    accessEndsAtMs: Number.isFinite(ends) ? ends : Date.parse('2026-12-31T23:59:59Z'),
+    accessEndsAtMs,
     restDailyCap: int(env.COINGECKO_REST_DAILY_CAP, 5000, 0, 20000),
     restRpmCap: int(env.COINGECKO_REST_RPM_CAP, 60, 0, 400),
     rpcRpmCap: int(env.SOLANA_RPC_RPM_CAP, 120, 0, 600),
@@ -92,10 +125,8 @@ export function settings(env: Env, environment: Environment): Settings {
     storageGuardBytes: (environment === 'live' ? int(env.SENTINEL_STORAGE_GUARD_MB, 4096, 64, 8192) : int(env.SENTINEL_REPLAY_STORAGE_GUARD_MB, 1024, 64, 8192)) * 1024 * 1024,
     coingeckoPlan: parseCgPlanSetting(env.COINGECKO_API_PLAN),
     coingeckoWsUrl: env.COINGECKO_WS_URL && /^https:\/\/stream\.coingecko\.com\/[A-Za-z0-9/_-]*$/.test(env.COINGECKO_WS_URL) ? env.COINGECKO_WS_URL : 'https://stream.coingecko.com/v1',
-    // PublicNode first: the Solana Foundation public endpoint answers HTTP 403 to Cloudflare Workers egress (hosted probe
-    // 2026-12-02T13:27Z). Every endpoint must prove mainnet via getGenesisHash before any mint data is read from it.
-    solanaRpcUrl: env.SOLANA_RPC_URL && RPC_URL_RE.test(env.SOLANA_RPC_URL) ? env.SOLANA_RPC_URL : 'https://solana-rpc.publicnode.com',
-    solanaRpcFallbacks: (env.SOLANA_RPC_FALLBACK_URLS ?? 'https://solana.api.onfinality.io/public,https://endpoints.omniatech.io/v1/sol/mainnet/public,https://api.mainnet-beta.solana.com').split(',').map((u) => u.trim()).filter((u) => RPC_URL_RE.test(u)).slice(0, 3),
+    solanaRpcUrl,
+    solanaRpcFallbacks,
     aiModel: env.AI_PROVIDER_MODEL && /^@cf\/[a-z0-9._/-]{3,80}$/.test(env.AI_PROVIDER_MODEL) ? env.AI_PROVIDER_MODEL : '@cf/openai/gpt-oss-20b',
     hasCoingeckoKey: typeof env.COINGECKO_API_KEY === 'string' && env.COINGECKO_API_KEY.length >= 8,
     hasAi: !!env.AI && typeof env.AI.run === 'function',

@@ -116,3 +116,13 @@ describe('palette contrast (WCAG AA)', () => {
     for (const surface of ['.decision-REVIEW', '.badge-DEGRADED', '.confirm', '.notice-warn']) expect(rule![1]).toContain(surface);
   });
 });
+
+describe('published repository links in index.html', () => {
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  it('removes all stale "publication pending" text and links to the public GitHub repository', () => {
+    expect(html.toLowerCase()).not.toContain('publication pending');
+    expect(html).toContain('<a href="https://github.com/mekusimeku/meku-sentinel" rel="noopener noreferrer external" target="_blank">github.com/mekusimeku/meku-sentinel</a>');
+    expect(html).toContain('https://github.com/mekusimeku/meku-sentinel#readme');
+    expect(html).toContain('Demo video: not yet published.');
+  });
+});

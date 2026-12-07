@@ -26,9 +26,11 @@ test('developer panel: credential-free curl, MCP setup, CLI, build SHA and polic
   await expect(main).toContainText('node packages/client/src/cli.ts verify');
   await expect(main).toContainText('0123456789abcdef0123456789abcdef01234567');
   await expect(main).toContainText(w.policyHash);
-  // The repository is not public yet: the page says so and links nowhere (re-enable the link when it is published).
-  await expect(main).toContainText('github.com/mekusimeku/meku-sentinel (publication pending)');
-  await expect(main.locator('a[href="https://github.com/mekusimeku/meku-sentinel"]')).toHaveCount(0);
+  await expect(main).not.toContainText('publication pending');
+  const repoLink = main.locator('a[href="https://github.com/mekusimeku/meku-sentinel"]');
+  await expect(repoLink).toHaveCount(1);
+  await expect(repoLink).toHaveText('github.com/mekusimeku/meku-sentinel');
+  await expect(main.locator('a[href="https://github.com/mekusimeku/meku-sentinel#readme"]')).toHaveCount(1);
   await expect(main).toContainText('no tracking, no analytics, no cookies');
   await expect(main).toContainText('Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.');
   await expect(page.locator('.code .btn-copy').first()).toBeVisible();
@@ -66,5 +68,28 @@ test('developer panel shows the CoinGecko plan in use and why REST is not OK (Co
   await page.goto(`${server.url}/#/developers`);
   await expect(page.locator('#dev-build')).toContainText('CoinGecko plan');
   await expect(page.locator('#dev-build')).toContainText('Demo (REST only, no price stream) · KEY_REJECTED');
+  expect(problems).toEqual([]);
+});
+
+test('developer panel shows neutral IDLE state for CoinGecko WebSocket when no watches are active', async ({ page }) => {
+  const problems = await watchPage(page);
+  const base = health(w, { watches: { active: 0, max: 10 } });
+  const p = base.providers as Record<string, Record<string, unknown>>;
+  await mockApi(page, w, {
+    'GET /api/v1/health': () => ({
+      body: {
+        ...base,
+        providers: {
+          ...p,
+          coingeckoWs: { state: 'DISCONNECTED', lastSuccessAt: null, reason: null, idle: true },
+        },
+      },
+    }),
+  });
+  await page.goto(`${server.url}/#/developers`);
+  const wsTag = page.locator('#dev-build .tag-neutral');
+  await expect(wsTag).toHaveCount(1);
+  await expect(wsTag).toHaveText('IDLE');
+  await expect(page.locator('#dev-build')).toContainText('connects during active watches');
   expect(problems).toEqual([]);
 });

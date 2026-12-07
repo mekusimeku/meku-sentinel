@@ -87,6 +87,16 @@ export interface HttpRequest {
    * timeouts still opened the shared Solana RPC circuit, so every later assessment lost its network check).
    */
   circuitExempt?: boolean;
+  /**
+   * Failures of this request are reported to the budget with `health: false`: recorded in `last_failure_at` for raw observability
+   * without bumping `last_core_failure_at` (so non-core heavy reads do not degrade `/api/v1/health`).
+   */
+  healthExempt?: boolean;
+  /**
+   * When true, an HTTP 403/429 refusal on this final core RPC attempt is reported with `health: true` so total RPC outages
+   * bump `last_core_failure_at` in the single per-attempt budget.report() call (keeping 1:1 report-to-attempt parity).
+   */
+  coreHealthOnRefusal?: boolean;
   /** Per-attempt timeout for this request, capped by env.timeoutMs (e.g. shorter for RPC endpoints that have a fallback). */
   timeoutMs?: number;
   /** Keep exact source text of JSON numbers (JsonNumber) instead of doubles. */
@@ -315,10 +325,26 @@ export function gateDenial(reason: string): { outcome: Extract<FailureOutcome, '
   return { outcome: 'BUDGET_DENIED', detail: `budget denied (${/^[A-Z_]{1,40}$/.test(reason) ? reason : 'UNKNOWN'})` };
 }
 
-async function safeReport(env: HttpEnv, provider: HttpProvider, outcome: CallOutcome, httpStatus: number | null, circuitExempt = false): Promise<void> {
+async function safeReport(
+  env: HttpEnv,
+  provider: HttpProvider,
+  outcome: CallOutcome,
+  httpStatus: number | null,
+  circuitExempt = false,
+  healthExempt = false,
+  coreHealthOnRefusal = false,
+): Promise<void> {
   try {
-    if (circuitExempt) await env.budget.report(provider, outcome, httpStatus, { circuit: false });
-    else await env.budget.report(provider, outcome, httpStatus);
+    const forceHealth = coreHealthOnRefusal && outcome === 'HTTP_ERROR' && (httpStatus === 403 || httpStatus === 429);
+    if (circuitExempt || healthExempt || forceHealth) {
+      const opts: { circuit?: boolean; health?: boolean } = {};
+      if (circuitExempt) opts.circuit = false;
+      if (forceHealth) opts.health = true;
+      else if (healthExempt) opts.health = false;
+      await env.budget.report(provider, outcome, httpStatus, opts);
+    } else {
+      await env.budget.report(provider, outcome, httpStatus);
+    }
   } catch {
     /* a failing budget store must never break evidence collection */
   }
@@ -368,7 +394,17 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
     const endedAt = env.clock.now();
     calls.push({ provider: req.provider, route: req.route, at: toRfc3339(startedAt), ms: Math.max(0, endedAt - startedAt), httpStatus: r.httpStatus, outcome: r.outcome });
     const handled = r.errorCode !== undefined && req.unreportedErrors?.some((e) => e.status === r.httpStatus && e.code === r.errorCode) === true;
-    if (!handled) await safeReport(env, req.provider, r.outcome, r.httpStatus, req.circuitExempt === true && r.outcome !== 'OK');
+    if (!handled) {
+      await safeReport(
+        env,
+        req.provider,
+        r.outcome,
+        r.httpStatus,
+        req.circuitExempt === true && r.outcome !== 'OK',
+        req.healthExempt === true,
+        req.coreHealthOnRefusal === true && r.outcome !== 'OK',
+      );
+    }
     if (r.outcome === 'OK') return { ok: true, data: r.data, httpStatus: r.httpStatus ?? 200, fetchedAtMs: endedAt, attempts };
     const failure: HttpFailure = { ok: false, outcome: r.outcome as FailureOutcome, httpStatus: r.httpStatus, detail: r.detail, fetchedAtMs: endedAt, attempts };
     if (r.errorCode !== undefined) failure.providerErrorCode = r.errorCode;

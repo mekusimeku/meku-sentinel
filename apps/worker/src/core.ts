@@ -14,6 +14,7 @@ import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
 import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
+import { API_KEY_ID_RE, SESSION_ID_RE, createApiKey, listApiKeys, type ApiKeyMetadata } from './api-keys';
 import { HOUR, MINUTE, consumeAllInTx, consumeInTx, tryConsume, DAY } from './counters';
 import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
 import { errorResponse } from './http';
@@ -141,6 +142,8 @@ export class SentinelCore extends DurableObject<Env> {
   /** Open event streams per session and per client (bucketOf), this instance only (see SSE_STREAMS_PER_SESSION). */
   private streamsBySession = new Map<string, number>();
   private streamsByClient = new Map<string, number>();
+  /** Per-DO negative cache for fallback Solana RPC endpoints that refused getGenesisHash with 403/429. */
+  private rpcFallbackCooldown = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -197,7 +200,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (!cfg.liveEnabled) return 'DISABLED';
     if (provider === 'COINGECKO_REST' || provider === 'COINGECKO_WS') {
       if (!cfg.hasCoingeckoKey) return 'DISABLED';
-      if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+      if (cfg.accessEndsAtMs !== null && Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     }
     if (provider === 'WORKERS_AI' && !cfg.hasAi) return 'DISABLED';
     if (provider === 'COINGECKO_WS' && this.cgPlan!.current().plan === 'demo') return 'DISABLED'; // no WebSocket on Demo
@@ -237,7 +240,7 @@ export class SentinelCore extends DurableObject<Env> {
   private conditions(): PolicyEvidence['conditions'] {
     const c: PolicyEvidence['conditions'] = [];
     if (this.killSwitch()) c.push('KILL_SWITCH_ACTIVE');
-    if (this.environment === 'live' && Date.now() >= this.cfg!.accessEndsAtMs) c.push('PROVIDER_ACCESS_ENDED');
+    if (this.environment === 'live' && this.cfg!.accessEndsAtMs !== null && Date.now() >= this.cfg!.accessEndsAtMs) c.push('PROVIDER_ACCESS_ENDED');
     return c;
   }
 
@@ -256,6 +259,7 @@ export class SentinelCore extends DurableObject<Env> {
       },
       aiEnabled: () => this.db.getMeta('ai_disabled') !== '1',
       cgPlan: this.cgPlanPort(),
+      rpcFallbackCooldown: this.rpcFallbackCooldown,
     };
   }
 
@@ -377,7 +381,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (this.killSwitch()) return 'KILL_SWITCH';
     if (!cfg.liveEnabled) return 'LIVE_DISABLED';
     if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
-    if (Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+    if (cfg.accessEndsAtMs !== null && Date.now() >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     if (this.cgPlan!.current().plan === 'demo') return 'PLAN_NOT_SUPPORTED';
     if (!cfg.wsEnabled) return 'WS_DISABLED';
     if (this.budget!.usage().wsDailyMessages >= WS_DAILY_MESSAGES) return 'DAILY_MESSAGE_BUDGET_SPENT';
@@ -437,6 +441,9 @@ export class SentinelCore extends DurableObject<Env> {
    * (IPv6 /64 or IPv4 address, across its sessions) and per network (IPv6 /48 or IPv4 /24).
    */
   private assessmentLimits(p: Principal): Limit[] {
+    if (p.kind === 'api_key' && p.limits) {
+      return [{ key: `rl:assess:${p.sessionId}`, cap: p.limits.assessmentsPerHour, message: 'API key assessment quota reached' }];
+    }
     return [
       { key: `rl:assess:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session assessment quota reached' },
       { key: `rl:assess:cli:${bucketOf(p)}`, cap: ASSESSMENTS_PER_CLIENT_PER_HOUR, message: 'assessment quota for this client address (IPv6 /64 or IPv4 address) reached' },
@@ -461,6 +468,9 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   private createWatchRow(p: Principal, intent: NormalizedIntent, ih: string, durationSec: number, replayState: SyntheticParams | null, quota: readonly Limit[]): { id: string; subjectKey: string } {
+    if (p.kind === 'api_key' && p.scope === 'assess') {
+      throw new ApiError('FORBIDDEN', 'API key scope does not permit watches');
+    }
     const now = Date.now();
     const id = randomId('wch_', 16);
     const bucket = bucketOf(p);
@@ -470,9 +480,14 @@ export class SentinelCore extends DurableObject<Env> {
     const subjectKey = this.environment === 'replay' ? replaySubjectKey(p.sessionId, id, ih) : subjectKeyFor(p.sessionId, ih);
     this.db.tx(() => {
       if (this.activeCount() >= this.maxWatches()) throw new ApiError('QUOTA_EXCEEDED', 'global watch capacity reached; try later', 120);
-      if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
-      if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this client address (IPv6 /64 or IPv4 address) reached; stop a watch or try later', 120);
-      if (this.activeCountForNetwork(network) >= WATCHES_PER_NETWORK[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network (IPv6 /48 or IPv4 /24) reached; stop a watch or try later', 120);
+      if (p.kind === 'api_key') {
+        const keyCap = p.limits?.maxWatches ?? this.cfg!.maxWatchesPerSession;
+        if (this.activeCount(p.sessionId) >= keyCap) throw new ApiError('QUOTA_EXCEEDED', 'API key active watch limit reached');
+      } else {
+        if (this.activeCount(p.sessionId) >= this.cfg!.maxWatchesPerSession) throw new ApiError('QUOTA_EXCEEDED', 'per-session active watch limit reached');
+        if (this.activeCountForBucket(bucket) >= WATCHES_PER_CLIENT[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this client address (IPv6 /64 or IPv4 address) reached; stop a watch or try later', 120);
+        if (this.activeCountForNetwork(network) >= WATCHES_PER_NETWORK[this.environment!]) throw new ApiError('QUOTA_EXCEEDED', 'active watch limit for this network (IPv6 /48 or IPv4 /24) reached; stop a watch or try later', 120);
+      }
       const refused = consumeAllInTx(this.db, quota, 1, now, HOUR);
       if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
       this.db.run('INSERT OR REPLACE INTO watch_owners (watch_id, bucket, network) VALUES (?, ?, ?)', id, bucket, network);
@@ -500,6 +515,16 @@ export class SentinelCore extends DurableObject<Env> {
       // The start uses one unit of the hourly assessment limits (session, client, network), consumed only once capacity is confirmed.
       const { id, subjectKey } = this.createWatchRow(p, intent, ih, durationSec, null, this.assessmentLimits(p));
       const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, subjectKey });
+      const after = this.watchRow(id);
+      if (after && after.lifecycle !== 'ACTIVE') {
+        // Stopped while the initial assessment ran: the new receipt must not stay current (mirrors tickInner).
+        const at = Date.now();
+        this.db.tx(() => {
+          const rev = this.store!.subjectRevision(after.subject_key);
+          const rid = this.store!.revokeSubjectInTx(after.subject_key, 'WATCH_STOPPED', at, id, id);
+          if (rid) this.store!.appendEventInTx(id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason: 'STOPPED_DURING_START' }, at);
+        });
+      }
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -643,6 +668,77 @@ export class SentinelCore extends DurableObject<Env> {
     });
   }
 
+  async adminCreateApiKey(environment: Environment, body: unknown): Promise<RpcResult<{ apiKey: string; key: ApiKeyMetadata }>> {
+    return this.call(environment, async () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'API keys are managed by the live service');
+      return createApiKey(this.db, body, Date.now());
+    });
+  }
+
+  async adminListApiKeys(environment: Environment): Promise<RpcResult<{ keys: ApiKeyMetadata[] }>> {
+    return this.call(environment, () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'API keys are managed by the live service');
+      return { keys: listApiKeys(this.db, Date.now()) };
+    });
+  }
+
+  async adminRevokeApiKey(
+    environment: Environment,
+    keyId: string,
+  ): Promise<RpcResult<{ revoked: boolean; keyId: string; revokedAt: string; watchesStopped: number; receiptsRevoked: number }>> {
+    return this.call(environment, async () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'API keys are managed by the live service');
+      if (!API_KEY_ID_RE.test(keyId)) throw new ApiError('NOT_FOUND', 'API key not found');
+      const now = Date.now();
+      const res = this.db.tx(() => {
+        const row = this.db.first<{ revoked_at: number | null }>('SELECT revoked_at FROM api_keys WHERE id = ?', keyId);
+        if (!row) throw new ApiError('NOT_FOUND', 'API key not found');
+        const revokedAt = row.revoked_at ?? now;
+        if (row.revoked_at === null) {
+          this.db.run('UPDATE api_keys SET revoked_at = ? WHERE id = ?', revokedAt, keyId);
+        }
+        const swept = this.store!.revokePrincipalInTx(keyId, 'API_KEY_REVOKED', now);
+        return { revokedAt, ...swept };
+      });
+      await this.kick();
+      return { revoked: true, keyId, revokedAt: toRfc3339(res.revokedAt), watchesStopped: res.watchesStopped, receiptsRevoked: res.receiptsRevoked };
+    });
+  }
+
+  async adminRevokeSession(
+    environment: Environment,
+    sessionId: string,
+  ): Promise<RpcResult<{ revoked: boolean; sessionId: string; watchesStopped: number; receiptsRevoked: number }>> {
+    return this.call(environment, async () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'sessions are managed by the live service');
+      if (!SESSION_ID_RE.test(sessionId)) throw new ApiError('NOT_FOUND', 'session not found');
+      const now = Date.now();
+      const swept = this.db.tx(() => {
+        const row = this.db.first<{ revoked: number }>('SELECT revoked FROM sessions WHERE id = ?', sessionId);
+        if (!row) throw new ApiError('NOT_FOUND', 'session not found');
+        if (!row.revoked) this.db.run('UPDATE sessions SET revoked = 1 WHERE id = ?', sessionId);
+        return this.store!.revokePrincipalInTx(sessionId, 'SESSION_REVOKED', now);
+      });
+      await this.kick();
+      return { revoked: true, sessionId, watchesStopped: swept.watchesStopped, receiptsRevoked: swept.receiptsRevoked };
+    });
+  }
+
+  async adminRevokePrincipal(
+    environment: Environment,
+    principalId: string,
+    reason: 'API_KEY_REVOKED' | 'SESSION_REVOKED',
+  ): Promise<RpcResult<{ watchesStopped: number; receiptsRevoked: number }>> {
+    return this.call(environment, async () => {
+      if (!API_KEY_ID_RE.test(principalId) && !SESSION_ID_RE.test(principalId)) {
+        return { watchesStopped: 0, receiptsRevoked: 0 };
+      }
+      const swept = this.db.tx(() => this.store!.revokePrincipalInTx(principalId, reason, Date.now()));
+      if (swept.watchesStopped > 0) await this.kick();
+      return swept;
+    });
+  }
+
   // ---------- health ----------
   /**
    * Storage guard, coarsely: FULL means new assessments, watch starts and injections are refused (503 BUDGET_EXHAUSTED), so a
@@ -663,7 +759,8 @@ export class SentinelCore extends DurableObject<Env> {
     return this.call(environment, async () => {
       const cfg = this.cfg!;
       const now = Date.now();
-      const ph = (prov: string) => this.db.first<{ last_success_at: number | null; last_failure_at: number | null; last_outcome: string | null }>('SELECT last_success_at, last_failure_at, last_outcome FROM provider_health WHERE provider = ?', prov);
+      const ph = (prov: string) => this.db.first<{ last_success_at: number | null; last_core_success_at: number | null; last_failure_at: number | null; last_core_failure_at: number | null; last_outcome: string | null }>(
+        'SELECT last_success_at, last_core_success_at, last_failure_at, last_core_failure_at, last_outcome FROM provider_health WHERE provider = ?', prov);
       const circuit = (prov: string) => this.db.first<{ open_until: number }>('SELECT open_until FROM circuits WHERE provider = ?', prov);
       const coarse = (t: number | null | undefined) => (t ? new Date(Math.floor(t / 10_000) * 10_000).toISOString() : null);
       const pstate = (prov: 'COINGECKO_REST' | 'SOLANA_RPC' | 'WORKERS_AI') => {
@@ -671,17 +768,30 @@ export class SentinelCore extends DurableObject<Env> {
         const h = ph(prov); const c = circuit(prov);
         if (c && c.open_until > now) return 'DOWN';
         if (!h) return 'UNKNOWN';
-        if (h.last_success_at && (!h.last_failure_at || h.last_success_at >= h.last_failure_at)) return 'OK';
+        // Compare core success against core failure; failure wins same-ms ties (strict `>`, matching cgplan.ts:67).
+        // Non-core OKs (e.g. getTokenLargestAccounts) do not advance last_core_success_at and cannot mask a core outage.
+        // Backward-compat fallback for pre-migration rows (both core timestamps NULL): fall back to last_success_at.
+        const coreFail = h.last_core_failure_at;
+        const coreOk = h.last_core_success_at ?? (coreFail === null ? h.last_success_at : null);
+        if (coreOk !== null && (coreFail === null || coreOk > coreFail)) return 'OK';
         return 'DEGRADED';
       };
       const u = this.budget!.usage();
       const caps = this.budgetCaps();
+      const activeWatches = this.activeCount();
+      const wsState = this.streamState();
+      const wsReason = this.streamReason();
       // CoinGecko plan in use (null without a key): config = COINGECKO_API_PLAN, detected = learned from CoinGecko's own
       // wrong-key-type code and stored, default = 'pro' under auto before any detection.
       const plan: { plan: CgPlan | null; planSource: CgPlanSource | null } = cfg.hasCoingeckoKey ? (({ plan: p, source }) => ({ plan: p, planSource: source }))(this.cgPlan!.current()) : { plan: null, planSource: null };
       const providers = {
         coingeckoRest: { state: pstate('COINGECKO_REST'), lastSuccessAt: coarse(ph('COINGECKO_REST')?.last_success_at), ...plan, reason: this.restReason(now) },
-        coingeckoWs: { state: this.streamState(), lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null), reason: this.streamReason() },
+        coingeckoWs: {
+          state: wsState,
+          lastSuccessAt: coarse(this.stream ? Date.parse(this.stream.diagnostics().lastMessageAt ?? '') || null : null),
+          reason: wsReason,
+          idle: wsState === 'DISCONNECTED' && wsReason === null && activeWatches === 0,
+        },
         solanaRpc: { state: pstate('SOLANA_RPC'), lastSuccessAt: coarse(ph('SOLANA_RPC')?.last_success_at) },
       };
       const ai = { state: pstate('WORKERS_AI'), provider: 'cloudflare-workers-ai', model: cfg.aiModel, lastSuccessAt: coarse(ph('WORKERS_AI')?.last_success_at) };
@@ -695,10 +805,10 @@ export class SentinelCore extends DurableObject<Env> {
       const storage = this.storageState();
       return {
         service: 'meku-sentinel', status: degraded ? 'degraded' : 'ok', buildSha: cfg.buildSha, environment, time: toRfc3339(now),
-        liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: toRfc3339(cfg.accessEndsAtMs),
+        liveEnabled: cfg.liveEnabled && !this.killSwitch(), killSwitch: this.killSwitch(), accessEndsAt: cfg.accessEndsAtMs === null ? null : toRfc3339(cfg.accessEndsAtMs),
         policy: { id: 'demo-conservative-v1', version: 1, hash: await currentPolicyHash() }, ai, providers,
         budget: { restMinuteUsed: u.restMinuteUsed, restMinuteCap: caps.restMinute, restDailyUsed: u.restDailyUsed, restDailyCap: caps.restDaily, aiDailyUnitsUsed: u.aiDailyUsed, aiDailyUnitsCap: cfg.aiDailyCap, wsDailyMessages: u.wsDailyMessages, wsDailyMessagesCap: WS_DAILY_MESSAGES },
-        watches: { active: this.activeCount(), max: cfg.maxWatches }, retention, storage,
+        watches: { active: activeWatches, max: cfg.maxWatches }, retention, storage,
       };
     });
   }
@@ -718,7 +828,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (this.killSwitch()) return 'KILL_SWITCH';
     if (!cfg.liveEnabled) return 'LIVE_DISABLED';
     if (!cfg.hasCoingeckoKey) return 'NO_API_KEY';
-    if (now >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
+    if (cfg.accessEndsAtMs !== null && now >= cfg.accessEndsAtMs) return 'ACCESS_ENDED';
     const auth = this.cgPlan!.lastAuthFailure();
     const lastOk = this.cgRestLastSuccessAt() ?? 0;
     const authCurrent = auth !== null && auth.at >= lastOk ? auth.reason : null;
@@ -915,8 +1025,10 @@ export class SentinelCore extends DurableObject<Env> {
         }
       } catch (err) {
         const code = err instanceof ApiError ? err.code : 'INTERNAL';
-        this.db.run("UPDATE watches SET next_check_at = ?, degraded = 1, degraded_reasons = '[\"RECHECK_FAILED\"]' WHERE id = ? AND lifecycle = 'ACTIVE'", Date.now() + 2 * RECHECK_INTERVAL_MS, w.id);
-        this.store!.appendEvent(w.id, 'BUDGET_DEGRADED', this.store!.subjectRevision(w.subject_key), { reason: code }, Date.now());
+        if (code !== 'UNAUTHORIZED' && this.watchRow(w.id)?.lifecycle === 'ACTIVE') {
+          this.db.run("UPDATE watches SET next_check_at = ?, degraded = 1, degraded_reasons = '[\"RECHECK_FAILED\"]' WHERE id = ? AND lifecycle = 'ACTIVE'", Date.now() + 2 * RECHECK_INTERVAL_MS, w.id);
+          this.store!.appendEvent(w.id, 'BUDGET_DEGRADED', this.store!.subjectRevision(w.subject_key), { reason: code }, Date.now());
+        }
       }
     }
     // Retention runs after the watch work and can never stall it: a failed purge (e.g. a storage limit on a large backlog)
@@ -967,7 +1079,7 @@ export class SentinelCore extends DurableObject<Env> {
     if (!w || w.principal !== principal) return notFound();
     // Concurrent streams: at most SSE_STREAMS_PER_SESSION per session and SSE_STREAMS_PER_CLIENT per client (the Worker forwards
     // the session's keyed client hash; without one the session counts as its own client).
-    const client = bucketOf({ kind: 'session', sessionId: principal, bucket: request.headers.get('x-sentinel-bucket') ?? undefined });
+    const client = bucketOf({ kind: principal.startsWith('key_') ? 'api_key' : 'session', sessionId: principal, bucket: request.headers.get('x-sentinel-bucket') ?? undefined });
     const open = (counts: Map<string, number>, k: string) => counts.get(k) ?? 0;
     if (open(this.streamsBySession, principal) >= SSE_STREAMS_PER_SESSION) {
       return errorResponse(new ApiError('QUOTA_EXCEEDED', `at most ${SSE_STREAMS_PER_SESSION} open event streams per session; close one first`, SSE_RETRY_AFTER_SEC), /^req_[A-Za-z0-9_-]{1,40}$/.test(rid) ? rid : '');

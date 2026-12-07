@@ -13,6 +13,7 @@ const RULES = [
   { id: 'pem-private-key', re: /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g },
   { id: 'jwk-private-d', re: /"d"\s*:\s*"[A-Za-z0-9_-]{40,}"/g },
   { id: 'sentinel-session-token', re: /\bsntl_[A-Za-z0-9_-]{43}\b/g },
+  { id: 'sentinel-api-key', re: /\bsntk_[A-Za-z0-9_-]{43}\b/g },
   { id: 'github-token', re: /\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}\b/g },
   { id: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
   { id: 'openai-key', re: /\bsk-[A-Za-z0-9]{32,}\b/g },

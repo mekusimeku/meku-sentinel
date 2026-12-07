@@ -68,16 +68,31 @@ const alice = { token: FAKE_TOKENS.alice };
 const bob = { token: FAKE_TOKENS.bob };
 
 describe('transport validation', () => {
-  it('GET and DELETE answer 405 with Allow: POST and no session header', async () => {
+  it('GET and DELETE answer 405 with Allow: POST, discovery pointers, and no session header', async () => {
     const { handler } = setup();
     for (const method of ['GET', 'DELETE', 'PUT']) {
       const res = await handler(new Request(URL_, { method, headers: { accept: 'text/event-stream' } }));
       expect(res.status).toBe(405);
       expect(res.headers.get('allow')).toBe('POST');
       expect(res.headers.get('mcp-session-id')).toBeNull();
+      const body = (await res.json()) as J;
+      expect(body.error.code).toBe(-32600);
+      expect(body.error.data).toMatchObject({
+        endpoint: '/mcp',
+        method: 'POST',
+        transport: 'streamable-http',
+        discovery: {
+          mcp: '/.well-known/mcp.json',
+          agentCard: '/.well-known/agent-card.json',
+          llmsTxt: '/llms.txt',
+          sessions: '/api/v1/sessions',
+        },
+      });
     }
     const head = await handler(new Request(URL_, { method: 'HEAD' }));
     expect(head.status).toBe(405);
+    expect(head.headers.get('allow')).toBe('POST');
+    expect(await head.text()).toBe('');
   });
 
   it('rejects a disallowed or malformed Origin with 403 and accepts the allowed one', async () => {

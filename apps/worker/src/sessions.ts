@@ -2,6 +2,7 @@ import { ApiError, base64UrlDecode, base64UrlEncode, sha256Hex, timingSafeEqual,
 import type { Db } from './db';
 import { HOUR, consumeInTx, peek, windowStart } from './counters';
 import type { Principal } from './service';
+import { API_KEY_TOKEN_RE, apiKeyIdFor } from './api-keys';
 
 export const SESSION_TTL_MS = HOUR;
 /** Per client bucket: one IPv6 /64 or one IPv4 address (/32). */
@@ -21,6 +22,7 @@ export const GLOBAL_SESSIONS_PER_HOUR = 600;
 export const SESSION_ROW_RETENTION_MS = 24 * HOUR;
 const TOKEN_RE = /^sntl_[A-Za-z0-9_-]{43}$/;
 const BUCKET_RE = /^[0-9a-f]{32}$/;
+const KEY_BUCKET_RE = /^key:key_[0-9a-f]{40}$/;
 
 export function newSessionToken(): string {
   const b = new Uint8Array(32);
@@ -136,28 +138,48 @@ export async function createSession(db: Db, clientIp: string | null, now: number
 }
 
 export async function authenticateToken(db: Db, token: string | null, now: number): Promise<Principal | null> {
-  if (!token || !TOKEN_RE.test(token)) return null;
-  const id = await sessionIdFor(token);
-  const r = db.first<{ expires_at: number; revoked: number; ip_hash: string; net_hash: string | null }>('SELECT expires_at, revoked, ip_hash, net_hash FROM sessions WHERE id = ?', id);
-  if (!r || r.revoked || r.expires_at <= now) return null;
-  const p: Principal = { kind: 'session', sessionId: id };
-  if (BUCKET_RE.test(r.ip_hash)) p.bucket = r.ip_hash;
-  if (typeof r.net_hash === 'string' && BUCKET_RE.test(r.net_hash)) p.network = r.net_hash;
-  return p;
+  if (!token) return null;
+  if (TOKEN_RE.test(token)) {
+    const id = await sessionIdFor(token);
+    const r = db.first<{ expires_at: number; revoked: number; ip_hash: string; net_hash: string | null }>('SELECT expires_at, revoked, ip_hash, net_hash FROM sessions WHERE id = ?', id);
+    if (!r || r.revoked || r.expires_at <= now) return null;
+    const p: Principal = { kind: 'session', sessionId: id };
+    if (BUCKET_RE.test(r.ip_hash)) p.bucket = r.ip_hash;
+    if (typeof r.net_hash === 'string' && BUCKET_RE.test(r.net_hash)) p.network = r.net_hash;
+    return p;
+  }
+  if (API_KEY_TOKEN_RE.test(token)) {
+    const id = await apiKeyIdFor(token);
+    const r = db.first<{ scope: string; expires_at: number | null; revoked_at: number | null; assessments_per_hour: number; max_watches: number }>(
+      'SELECT scope, expires_at, revoked_at, assessments_per_hour, max_watches FROM api_keys WHERE id = ?', id);
+    if (!r || r.revoked_at !== null || (r.expires_at !== null && r.expires_at <= now)) return null;
+    const bucket = `key:${id}`;
+    return {
+      kind: 'api_key',
+      sessionId: id,
+      bucket,
+      network: bucket,
+      scope: r.scope === 'assess' ? 'assess' : 'full',
+      limits: { assessmentsPerHour: r.assessments_per_hour, maxWatches: r.max_watches },
+    };
+  }
+  return null;
 }
 
-/** Quota bucket of a principal: its session's keyed client bucket, else (older rows, tests) the session itself. */
+/** Quota bucket of a principal: its session's keyed client bucket, its isolated API-key bucket, else the session itself. */
 export function bucketOf(p: Principal): string {
-  return typeof p.bucket === 'string' && BUCKET_RE.test(p.bucket) ? p.bucket : `ses:${p.sessionId}`;
+  if (typeof p.bucket === 'string' && (BUCKET_RE.test(p.bucket) || KEY_BUCKET_RE.test(p.bucket))) return p.bucket;
+  return p.kind === 'api_key' ? `key:${p.sessionId}` : `ses:${p.sessionId}`;
 }
 
 /**
  * Network quota key of a principal: the keyed hash of its session's IPv6 /48 or IPv4 /24, so several /64s (or addresses) of
- * one allocation count together. A session row from before the network hash was stored (at most one session TTL after a
- * deploy) or a principal built without one falls back to its own bucket, i.e. it is its own network.
+ * one allocation count together. Partner API keys use their own isolated `key:<id>` network bucket. A session row from before
+ * the network hash was stored (at most one session TTL after a deploy) or a principal built without one falls back to its own bucket.
  */
 export function networkOf(p: Principal): string {
-  return typeof p.network === 'string' && BUCKET_RE.test(p.network) ? p.network : `own:${bucketOf(p)}`;
+  if (typeof p.network === 'string' && (BUCKET_RE.test(p.network) || KEY_BUCKET_RE.test(p.network))) return p.network;
+  return p.kind === 'api_key' ? `key:${p.sessionId}` : `own:${bucketOf(p)}`;
 }
 
 export function bearer(req: Request): string | null {
@@ -165,6 +187,17 @@ export function bearer(req: Request): string | null {
   if (!h || h.length > 200) return null;
   const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(h);
   return m ? m[1]! : null;
+}
+
+/**
+ * Extracts a caller credential from `Authorization: Bearer <token>` (guest `sntl_` or partner `sntk_`) or, when no
+ * Authorization header is sent, from `X-Sentinel-API-Key: <sntk_...>`. Never falls back past a malformed Authorization header.
+ */
+export function extractCredential(req: Request): string | null {
+  if (req.headers.has('authorization')) return bearer(req);
+  const k = req.headers.get('x-sentinel-api-key');
+  if (!k || k.length > 200) return null;
+  return API_KEY_TOKEN_RE.test(k) ? k : null;
 }
 
 /** Accepted SENTINEL_ADMIN_TOKEN: 24..512 printable ASCII characters without spaces (0x21-0x7E). Anything else disables admin. */
