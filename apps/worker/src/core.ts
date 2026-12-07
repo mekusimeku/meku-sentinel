@@ -515,6 +515,16 @@ export class SentinelCore extends DurableObject<Env> {
       // The start uses one unit of the hourly assessment limits (session, client, network), consumed only once capacity is confirmed.
       const { id, subjectKey } = this.createWatchRow(p, intent, ih, durationSec, null, this.assessmentLimits(p));
       const assessment = await runAssessment(this.engine(bucketOf(p), networkOf(p)), intent, { principal: p.sessionId, requestId: v.value.requestId, watchId: id, priority: 'interactive', nextCheckAt: Date.now() + RECHECK_INTERVAL_MS, subjectKey });
+      const after = this.watchRow(id);
+      if (after && after.lifecycle !== 'ACTIVE') {
+        // Stopped while the initial assessment ran: the new receipt must not stay current (mirrors tickInner).
+        const at = Date.now();
+        this.db.tx(() => {
+          const rev = this.store!.subjectRevision(after.subject_key);
+          const rid = this.store!.revokeSubjectInTx(after.subject_key, 'WATCH_STOPPED', at, id, id);
+          if (rid) this.store!.appendEventInTx(id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason: 'STOPPED_DURING_START' }, at);
+        });
+      }
       await this.kick();
       return { watch: this.state(this.watchRow(id)!), assessment };
     });
@@ -749,8 +759,8 @@ export class SentinelCore extends DurableObject<Env> {
     return this.call(environment, async () => {
       const cfg = this.cfg!;
       const now = Date.now();
-      const ph = (prov: string) => this.db.first<{ last_success_at: number | null; last_failure_at: number | null; last_core_failure_at: number | null; last_outcome: string | null }>(
-        'SELECT last_success_at, last_failure_at, last_core_failure_at, last_outcome FROM provider_health WHERE provider = ?', prov);
+      const ph = (prov: string) => this.db.first<{ last_success_at: number | null; last_core_success_at: number | null; last_failure_at: number | null; last_core_failure_at: number | null; last_outcome: string | null }>(
+        'SELECT last_success_at, last_core_success_at, last_failure_at, last_core_failure_at, last_outcome FROM provider_health WHERE provider = ?', prov);
       const circuit = (prov: string) => this.db.first<{ open_until: number }>('SELECT open_until FROM circuits WHERE provider = ?', prov);
       const coarse = (t: number | null | undefined) => (t ? new Date(Math.floor(t / 10_000) * 10_000).toISOString() : null);
       const pstate = (prov: 'COINGECKO_REST' | 'SOLANA_RPC' | 'WORKERS_AI') => {
@@ -758,10 +768,12 @@ export class SentinelCore extends DurableObject<Env> {
         const h = ph(prov); const c = circuit(prov);
         if (c && c.open_until > now) return 'DOWN';
         if (!h) return 'UNKNOWN';
-        // Compare against last_core_failure_at so non-core heavy reads (getTokenLargestAccounts) and absorbed failover
-        // 403/429 refusals do not stick health in DEGRADED while genuine core outages still degrade honestly.
+        // Compare core success against core failure; failure wins same-ms ties (strict `>`, matching cgplan.ts:67).
+        // Non-core OKs (e.g. getTokenLargestAccounts) do not advance last_core_success_at and cannot mask a core outage.
+        // Backward-compat fallback for pre-migration rows (both core timestamps NULL): fall back to last_success_at.
         const coreFail = h.last_core_failure_at;
-        if (h.last_success_at && (!coreFail || h.last_success_at >= coreFail)) return 'OK';
+        const coreOk = h.last_core_success_at ?? (coreFail === null ? h.last_success_at : null);
+        if (coreOk !== null && (coreFail === null || coreOk > coreFail)) return 'OK';
         return 'DEGRADED';
       };
       const u = this.budget!.usage();
@@ -1013,8 +1025,10 @@ export class SentinelCore extends DurableObject<Env> {
         }
       } catch (err) {
         const code = err instanceof ApiError ? err.code : 'INTERNAL';
-        this.db.run("UPDATE watches SET next_check_at = ?, degraded = 1, degraded_reasons = '[\"RECHECK_FAILED\"]' WHERE id = ? AND lifecycle = 'ACTIVE'", Date.now() + 2 * RECHECK_INTERVAL_MS, w.id);
-        this.store!.appendEvent(w.id, 'BUDGET_DEGRADED', this.store!.subjectRevision(w.subject_key), { reason: code }, Date.now());
+        if (code !== 'UNAUTHORIZED' && this.watchRow(w.id)?.lifecycle === 'ACTIVE') {
+          this.db.run("UPDATE watches SET next_check_at = ?, degraded = 1, degraded_reasons = '[\"RECHECK_FAILED\"]' WHERE id = ? AND lifecycle = 'ACTIVE'", Date.now() + 2 * RECHECK_INTERVAL_MS, w.id);
+          this.store!.appendEvent(w.id, 'BUDGET_DEGRADED', this.store!.subjectRevision(w.subject_key), { reason: code }, Date.now());
+        }
       }
     }
     // Retention runs after the watch work and can never stall it: a failed purge (e.g. a storage limit on a large backlog)

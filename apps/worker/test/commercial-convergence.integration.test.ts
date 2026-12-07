@@ -13,6 +13,8 @@ import worker from '../src/index';
 import type { Env, Settings } from '../src/env';
 import type { Db } from '../src/db';
 import type { SqlBudget } from '../src/budget';
+import type { EngineContext } from '../src/engine';
+import type { Principal } from '../src/service';
 import type { RpcResult, SentinelCore } from '../src/core';
 import { sessionIdFor } from '../src/sessions';
 
@@ -92,18 +94,41 @@ describe('Repair 1: RPC core health & WebSocket idle state (workerd)', () => {
     expect(hOk?.providers.solanaRpc.state).toBe('OK');
     expect(hOk?.status).toBe('ok');
 
-    // Genuine total RPC outage (explicit core health failure) degrades health honestly
+    // Genuine total RPC outage (explicit core health failure) degrades health honestly — even on same-ms tie!
     await runInDurableObject(stub, (raw) => {
       const i = raw as unknown as Inst;
-      // Move last_success_at slightly earlier so now > last_success_at deterministically within same millisecond
-      i.db.run("UPDATE provider_health SET last_success_at = last_success_at - 1000 WHERE provider = 'SOLANA_RPC'");
-      i.budget.report('SOLANA_RPC', 'HTTP_ERROR', 429, { circuit: false, health: true });
+      const t = i.db.first<{ last_core_success_at: number }>("SELECT last_core_success_at FROM provider_health WHERE provider = 'SOLANA_RPC'")!.last_core_success_at;
+      // Same-ms tie (last_core_failure_at === last_core_success_at): failure must win (strict `>`)
+      i.db.run("UPDATE provider_health SET last_core_failure_at = ? WHERE provider = 'SOLANA_RPC'", t);
     });
-    const degRes = await api.health('live');
-    expect(degRes.ok).toBe(true);
-    const hDeg = degRes.ok ? (degRes.value as { status: string; providers: { solanaRpc: { state: string } } }) : null;
-    expect(hDeg?.providers.solanaRpc.state).toBe('DEGRADED');
-    expect(hDeg?.status).toBe('degraded');
+    const tieRes = await api.health('live');
+    expect(tieRes.ok).toBe(true);
+    const hTie = tieRes.ok ? (tieRes.value as { status: string; providers: { solanaRpc: { state: string } } }) : null;
+    expect(hTie?.providers.solanaRpc.state).toBe('DEGRADED');
+    expect(hTie?.status).toBe('degraded');
+
+    // Concurrent non-core OK ({ health: false }) at a strictly newer timestamp MUST NOT clear core DEGRADED!
+    await runInDurableObject(stub, (raw) => {
+      const i = raw as unknown as Inst;
+      i.db.run("UPDATE provider_health SET last_core_success_at = last_core_success_at - 2000, last_core_failure_at = last_core_failure_at - 1000 WHERE provider = 'SOLANA_RPC'");
+      i.budget.report('SOLANA_RPC', 'OK', 200, { health: false });
+    });
+    const stillDeg = await api.health('live');
+    expect(stillDeg.ok).toBe(true);
+    const hStill = stillDeg.ok ? (stillDeg.value as { status: string; providers: { solanaRpc: { state: string } } }) : null;
+    expect(hStill?.providers.solanaRpc.state).toBe('DEGRADED');
+    expect(hStill?.status).toBe('degraded');
+
+    // Genuine core OK at a strictly later timestamp recovers health to OK
+    await runInDurableObject(stub, (raw) => {
+      const i = raw as unknown as Inst;
+      i.budget.report('SOLANA_RPC', 'OK', 200);
+    });
+    const recRes = await api.health('live');
+    expect(recRes.ok).toBe(true);
+    const hRec = recRes.ok ? (recRes.value as { status: string; providers: { solanaRpc: { state: string } } }) : null;
+    expect(hRec?.providers.solanaRpc.state).toBe('OK');
+    expect(hRec?.status).toBe('ok');
   });
 
   it('coingeckoWs reports idle: true when wsEnabled, DISCONNECTED, reason null, and watches.active === 0', async () => {
@@ -380,5 +405,106 @@ describe('Repair 3: fail-closed admin credential lifecycle & partner API keys (w
 
     // Unknown session returns 404
     expect((await call(`/api/v1/admin/sessions/ses_${'f'.repeat(40)}/revoke`, { method: 'POST', headers: { authorization: `Bearer ${ADMIN_TOKEN}` } })).status).toBe(404);
+  });
+
+  it('MEDIUM-1: in-flight assess and startWatch fail with UNAUTHORIZED (401) and persist zero unrevoked CURRENT ALLOW receipts when revoked mid-flight', async () => {
+    interface FlightInst {
+      db: Db;
+      engine(...a: unknown[]): EngineContext;
+      assess(environment: 'live', p: Principal, input: unknown): Promise<RpcResult<{ status: 200 | 201; assessment: Assessment }>>;
+      startWatch(environment: 'live', p: Principal, body: unknown): Promise<RpcResult<{ watch: { watchId: string }; assessment: Assessment }>>;
+      adminRevokeApiKey(environment: 'live', keyId: string): Promise<RpcResult<unknown>>;
+      adminRevokeSession(environment: 'live', sessionId: string): Promise<RpcResult<unknown>>;
+      authenticate(environment: 'live', token: string | null): Promise<RpcResult<Principal | null>>;
+    }
+    const hookBeforeSign = async <T>(
+      stub: DurableObjectStub,
+      beforeSigning: (inst: FlightInst) => Promise<void> | void,
+      run: (inst: FlightInst) => Promise<T>,
+    ): Promise<T> =>
+      runInDurableObject(stub, async (raw) => {
+        const inst = raw as unknown as FlightInst;
+        const original = inst.engine;
+        let fired = false;
+        inst.engine = (...a: unknown[]) => {
+          const ctx = original.apply(inst, a);
+          const keys = new Proxy(ctx.keys, {
+            get(t, k) {
+              if (k === 'signingKey') {
+                return async (now: number) => {
+                  if (!fired) {
+                    fired = true;
+                    await beforeSigning(inst);
+                  }
+                  return t.signingKey(now);
+                };
+              }
+              const v = Reflect.get(t, k, t) as unknown;
+              return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+            },
+          });
+          return { ...ctx, keys } as EngineContext;
+        };
+        try {
+          const res = await run(inst);
+          expect(fired).toBe(true);
+          return res;
+        } finally {
+          inst.engine = original;
+        }
+      });
+
+    // 1. Partner API key revoked while assess() is in flight -> UNAUTHORIZED + zero receipts persisted
+    const stub = env.SENTINEL_CORE.get(env.SENTINEL_CORE.idFromName(`cc-toctou-${Date.now()}-${seq++}`));
+    const api = stub as unknown as Pick<SentinelCore, 'adminCreateApiKey' | 'authenticate' | 'sessionCreate'>;
+    const mk = await api.adminCreateApiKey('live', { label: 'InFlight Key' });
+    expect(mk.ok).toBe(true);
+    const key = mk.ok ? mk.value : null;
+    const kpRes = await api.authenticate('live', key!.apiKey);
+    expect(kpRes.ok && kpRes.value !== null).toBe(true);
+    const kp = kpRes.ok ? kpRes.value! : null;
+
+    const assessRes = await hookBeforeSign(
+      stub,
+      async (inst) => { await inst.adminRevokeApiKey('live', key!.key.keyId); },
+      (inst) => inst.assess('live', kp!, intent()),
+    );
+    expect(assessRes.ok).toBe(false);
+    if (!assessRes.ok) expect(assessRes.error.code).toBe('UNAUTHORIZED');
+    expect(await sql(stub, "SELECT id FROM receipts WHERE decision = 'ALLOW' AND revoked_at IS NULL")).toEqual([]);
+
+    // 2. Guest session revoked while startWatch() is in flight -> UNAUTHORIZED + watch STOPPED + zero receipts / zero ASSESSMENT_ISSUED
+    const sr = await api.sessionCreate('live', ip());
+    expect(sr.ok).toBe(true);
+    const sessToken = sr.ok ? sr.value.sessionToken : '';
+    const spRes = await api.authenticate('live', sessToken);
+    const sp = spRes.ok ? spRes.value! : null;
+    const sid = await sessionIdFor(sessToken);
+
+    const watchRes = await hookBeforeSign(
+      stub,
+      async (inst) => { await inst.adminRevokeSession('live', sid); },
+      (inst) => inst.startWatch('live', sp!, { intent: intent(), durationSec: 120 }),
+    );
+    expect(watchRes.ok).toBe(false);
+    if (!watchRes.ok) expect(watchRes.error.code).toBe('UNAUTHORIZED');
+    expect(await sql(stub, "SELECT id FROM receipts WHERE decision = 'ALLOW' AND revoked_at IS NULL")).toEqual([]);
+    const watches = await sql<{ lifecycle: string }>(stub, 'SELECT lifecycle FROM watches WHERE principal = ?', sid);
+    expect(watches).toHaveLength(1);
+    expect(watches[0]!.lifecycle).toBe('STOPPED');
+    const issuedEvents = await sql(stub, "SELECT type FROM events WHERE type = 'ASSESSMENT_ISSUED'");
+    expect(issuedEvents).toEqual([]);
+
+    // 3. Watch stopped mid-flight (principal NOT revoked) -> startWatch revokes the committed receipt so zero unrevoked ALLOW persists
+    const sr2 = await api.sessionCreate('live', ip());
+    const sp2 = (await api.authenticate('live', sr2.ok ? sr2.value.sessionToken : '')) as RpcResult<Principal | null>;
+    const wStoppedRes = await hookBeforeSign(
+      stub,
+      (inst) => { inst.db.run("UPDATE watches SET lifecycle = 'STOPPED', stopped_at = ?, next_check_at = NULL WHERE principal = ?", Date.now(), sp2.ok ? sp2.value!.sessionId : ''); },
+      (inst) => inst.startWatch('live', sp2.ok ? sp2.value! : kp!, { intent: intent(), durationSec: 120 }),
+    );
+    expect(wStoppedRes.ok).toBe(true);
+    expect(await sql(stub, "SELECT id FROM receipts WHERE decision = 'ALLOW' AND revoked_at IS NULL")).toEqual([]);
+    await runInDurableObject(stub, async (_i, state) => { await state.storage.deleteAlarm(); });
   });
 });

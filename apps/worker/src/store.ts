@@ -68,9 +68,10 @@ export interface CommitInput {
 
 /**
  * A lost revision CAS keeps its original shape `{ ok: false, currentRevision }`; the additive refusals carry `reason`:
- * STALE_EVIDENCE (older evidence than the current decision) and KILL_SWITCH (an ALLOW while the switch is on).
+ * STALE_EVIDENCE (older evidence than the current decision), KILL_SWITCH (an ALLOW while the switch is on), and
+ * PRINCIPAL_REVOKED (the session or API key was revoked while the assessment was in flight).
  */
-export type CommitRefusal = 'STALE_EVIDENCE' | 'KILL_SWITCH';
+export type CommitRefusal = 'STALE_EVIDENCE' | 'KILL_SWITCH' | 'PRINCIPAL_REVOKED';
 export type CommitResult = { ok: true; previousReceiptId: string | null; previousState: 'SUPERSEDED' | 'REVOKED' | null } | { ok: false; currentRevision: number; reason?: CommitRefusal };
 
 /** The subject's revision and the evidence time of its current decision (null: unknown, e.g. a row from before the column). */
@@ -93,6 +94,20 @@ export class Store {
     return this.db.getMeta(KILL_SWITCH_META) === '1';
   }
 
+  /** True on live when the principal's persisted session or API key row has been revoked. */
+  principalRevoked(principal: string): boolean {
+    if (this.environment !== 'live') return false;
+    if (principal.startsWith('key_')) {
+      const r = this.db.first<{ revoked_at: number | null }>('SELECT revoked_at FROM api_keys WHERE id = ?', principal);
+      return r !== null && r.revoked_at !== null;
+    }
+    if (principal.startsWith('ses_')) {
+      const r = this.db.first<{ revoked: number }>('SELECT revoked FROM sessions WHERE id = ?', principal);
+      return r !== null && r.revoked !== 0;
+    }
+    return false;
+  }
+
   /** Watches that report this subject's current receipt (ACTIVE and not logically expired), oldest first. */
   activeWatchIds(subjectKey: string, now: number): string[] {
     return this.db.all<{ id: string }>("SELECT id FROM watches WHERE subject_key = ? AND lifecycle = 'ACTIVE' AND expires_at > ? ORDER BY created_at ASC, id ASC", subjectKey, now).map((r) => r.id);
@@ -110,6 +125,9 @@ export class Store {
       const subj = this.db.first<{ revision: number; current_receipt_id: string | null; evidence_at: number | null }>(
         'SELECT revision, current_receipt_id, evidence_at FROM subjects WHERE subject_key = ?', input.subjectKey);
       const currentRev = subj ? subj.revision : 0;
+      // Principal revocation is re-checked inside the commit transaction: an assessment or watch start that was already in
+      // flight when an admin revoked the API key or session must never persist a CURRENT receipt or event on a stopped watch.
+      if (this.principalRevoked(input.principal)) return { ok: false, reason: 'PRINCIPAL_REVOKED', currentRevision: currentRev };
       if (currentRev !== input.expectedRevision) return { ok: false, currentRevision: currentRev };
       // Evidence order, not commit order: an assessment that collected its evidence before the current decision's
       // evidence (e.g. an interactive assessment that awaited the model while a watch re-check committed) must not

@@ -351,6 +351,9 @@ export async function runAssessment(ctx: EngineContext, intent: NormalizedIntent
     };
     const committed = ctx.store.commit({ subjectKey, principal: opts.principal, intentHash, expectedRevision, receipt, assessment, watchId: opts.watchId, nextCheckAt: opts.nextCheckAt, extraEvents: opts.extraEvents, evidenceAt: col.evidenceAt, compactUnchanged: opts.priority === 'background' && opts.replay !== undefined }, signAt);
     if (committed.ok) return assessment;
+    if (committed.reason === 'PRINCIPAL_REVOKED') {
+      throw new ApiError('UNAUTHORIZED', 'credential was revoked while assessment was in flight');
+    }
     // Lost CAS: re-read the head; STALE_EVIDENCE: re-collect (next iteration); KILL_SWITCH: the next iteration
     // re-reads the conditions, so the decision becomes REVIEW (KILL_SWITCH_ACTIVE). Nothing was written in any case.
   }

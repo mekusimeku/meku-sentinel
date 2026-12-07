@@ -6,12 +6,13 @@
  * Placeholders only: no real keys or literal 43-char session/API key tokens appear in this file.
  */
 import { describe, expect, it } from 'vitest';
-import { fixedClock, type FetchLike } from '@sentinel/contracts';
+import { fixedClock, SOLANA_MAINNET_GENESIS_HASH, type FetchLike } from '@sentinel/contracts';
 import { collectMandatoryEvidence, RPC_FALLBACK_COOLDOWN_MS } from '@sentinel/evidence';
 import { DEMO_CONSERVATIVE_V1 } from '@sentinel/policy';
 import { SqlBudget } from '../../apps/worker/src/budget';
 import { settings, type Env } from '../../apps/worker/src/env';
-import { apiKeyIdFor, createApiKey, listApiKeys, newApiKeyToken } from '../../apps/worker/src/api-keys';
+import { API_KEY_AUDIT_RETENTION_MS, MAX_API_KEYS, apiKeyIdFor, createApiKey, listApiKeys, newApiKeyToken } from '../../apps/worker/src/api-keys';
+import { purgeExpired } from '../../apps/worker/src/retention';
 import { authenticateToken, bucketOf, extractCredential, networkOf } from '../../apps/worker/src/sessions';
 import { baseWorld, fakeEnv, RPC_URL } from '../../packages/evidence/test/fixtures/world';
 import { memoryDb, MINT, NOW_MS } from './worker-harness';
@@ -128,18 +129,165 @@ describe('Repair 1: RPC core failure separation & fallback 403/429 cooldown', ()
     expect(c?.open_until).toBe(now + 30_000);
     expect(c?.reason).toBe('SUSTAINED_FAILURE');
   });
+
+  it('MEDIUM-2: non-core OK ({ health: false }) does NOT advance last_core_success_at or reset circuit failures', () => {
+    const db = memoryDb();
+    let now = NOW_MS;
+    const budget = new SqlBudget(db, CAPS, () => now, () => null);
+    budget.report('SOLANA_RPC', 'OK', 200);
+    now += 1_000;
+    budget.report('SOLANA_RPC', 'HTTP_ERROR', 503);
+    now += 1_000;
+    // Non-core heavy read succeeds later: must NOT mask the core failure or reset consecutive_failures
+    budget.report('SOLANA_RPC', 'OK', 200, { health: false });
+    const ph = db.first<{ last_success_at: number | null; last_core_success_at: number | null; last_core_failure_at: number | null }>(
+      "SELECT last_success_at, last_core_success_at, last_core_failure_at FROM provider_health WHERE provider = 'SOLANA_RPC'",
+    );
+    expect(ph?.last_success_at).toBe(NOW_MS + 2_000);
+    expect(ph?.last_core_success_at).toBe(NOW_MS);
+    expect(ph?.last_core_failure_at).toBe(NOW_MS + 1_000);
+    const c = db.first<{ consecutive_failures: number }>("SELECT consecutive_failures FROM circuits WHERE provider = 'SOLANA_RPC'");
+    expect(c?.consecutive_failures).toBe(1);
+  });
+
+  it('MEDIUM-2: heavyOnly fallback prove failure does NOT mask a core getAccountInfo health failure on the same fallback', async () => {
+    const db = memoryDb();
+    let now = NOW_MS;
+    const budget = new SqlBudget(db, CAPS, () => now, () => null);
+    const f = fakeEnv(baseWorld());
+    // Primary proves mainnet, fails getTokenLargestAccounts immediately, and fails getAccountInfo AFTER heavyOnly has probed fb1.
+    // fb1 returns 503 on getGenesisHash. Even though heavyOnly probed fb1 first (exempt), core getAccountInfo must upgrade
+    // the prove call so fb1's 503 is recorded in last_core_failure_at.
+    let fbProbes = 0;
+    let releaseAccount!: () => void;
+    const accountGate = new Promise<void>((r) => { releaseAccount = r; });
+    const fetch: FetchLike = async (url, init) => {
+      const host = new URL(url).hostname;
+      if (host === 'fb1.fixture.invalid') {
+        fbProbes++;
+        releaseAccount();
+        return new Response('unavailable', { status: 503 });
+      }
+      if (url.startsWith(RPC_URL)) {
+        const body = JSON.parse(String(init?.body)) as { method: string };
+        if (body.method === 'getTokenLargestAccounts') return new Response('err', { status: 503 });
+        if (body.method === 'getAccountInfo') {
+          await accountGate;
+          now += 500;
+          return new Response('refused', { status: 403 });
+        }
+      }
+      return f.fetch(url, init);
+    };
+    const b = await collectMandatoryEvidence(
+      {
+        ...f.deps({ fetch, limits: { maxRetries: 0 }, solana: { rpcUrl: RPC_URL, fallbackRpcUrls: ['https://fb1.fixture.invalid/'] } }),
+        clock: { now: () => now },
+        budget,
+      },
+      MINT,
+      DEMO_CONSERVATIVE_V1,
+    );
+    expect(b.evidence.mintAccount.status).toBe('ERROR');
+    expect(fbProbes).toBe(2); // 1 exempt heavyOnly probe + 1 upgraded core probe
+    const ph = db.first<{ last_core_success_at: number | null; last_core_failure_at: number | null }>(
+      "SELECT last_core_success_at, last_core_failure_at FROM provider_health WHERE provider = 'SOLANA_RPC'",
+    );
+    expect(ph?.last_core_failure_at).not.toBeNull();
+    expect(ph!.last_core_failure_at!).toBeGreaterThanOrEqual(ph!.last_core_success_at!);
+  });
+
+  it('MEDIUM-2: when all fallbacks are cooled down, primary still retries transient 429 on getGenesisHash', async () => {
+    const db = memoryDb();
+    const now = NOW_MS;
+    const budget = new SqlBudget(db, CAPS, () => now, () => null);
+    const f = fakeEnv(baseWorld());
+    const cooldown = new Map<string, number>(FALLBACK_URLS.map((u) => [u, now + RPC_FALLBACK_COOLDOWN_MS]));
+    let primaryGenesisCalls = 0;
+    let fallbackCalls = 0;
+    const fetch: FetchLike = async (url, init) => {
+      const host = new URL(url).hostname;
+      if (host in FALLBACKS) {
+        fallbackCalls++;
+        return new Response('refused', { status: 403 });
+      }
+      if (url.startsWith(RPC_URL) && (JSON.parse(String(init?.body)) as { method: string }).method === 'getGenesisHash') {
+        primaryGenesisCalls++;
+        if (primaryGenesisCalls === 1) return new Response('rate limited', { status: 429 });
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: SOLANA_MAINNET_GENESIS_HASH }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return f.fetch(url, init);
+    };
+    const b = await collectMandatoryEvidence(
+      {
+        ...f.deps({ fetch, solana: { rpcUrl: RPC_URL, fallbackRpcUrls: FALLBACK_URLS, fallbackCooldown: cooldown } }),
+        clock: fixedClock(now),
+        budget,
+      },
+      MINT,
+      DEMO_CONSERVATIVE_V1,
+    );
+    expect(fallbackCalls).toBe(0);
+    expect(primaryGenesisCalls).toBe(2); // transient 429 retried on primary because no non-cooled-down fallback exists
+    expect(b.evidence.network.status).toBe('OK');
+    expect(b.evidence.mintAccount.status).toBe('OK');
+  });
 });
 
-describe('Repair 3: SENTINEL_ACCESS_ENDS_AT="none" and partner API key unit invariants', () => {
+describe('Repair 3: SENTINEL_ACCESS_ENDS_AT="none", strict RFC3339, URL dedup, and partner API key invariants', () => {
   const baseEnv = {} as Env;
   const DEFAULT_CUTOFF = Date.parse('2026-12-31T23:59:59Z');
 
-  it('supports explicit SENTINEL_ACCESS_ENDS_AT="none" while keeping unset/invalid fail-safe to 2026-12-31T23:59:59Z', () => {
+  it('LOW-1: supports explicit "none" and strict RFC3339 while failing safe on bare years like "9999" and invalid dates', () => {
     expect(settings(baseEnv, 'live').accessEndsAtMs).toBe(DEFAULT_CUTOFF);
     expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: 'not-a-date' }, 'live').accessEndsAtMs).toBe(DEFAULT_CUTOFF);
+    expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: '9999' }, 'live').accessEndsAtMs).toBe(DEFAULT_CUTOFF);
+    expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: '2027-01-01' }, 'live').accessEndsAtMs).toBe(DEFAULT_CUTOFF);
     expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: '2026-12-31T23:59:59Z' }, 'live').accessEndsAtMs).toBe(DEFAULT_CUTOFF);
+    expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: '2027-06-01T00:00:00Z' }, 'live').accessEndsAtMs).toBe(Date.parse('2027-06-01T00:00:00Z'));
     expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: 'none' }, 'live').accessEndsAtMs).toBeNull();
     expect(settings({ ...baseEnv, SENTINEL_ACCESS_ENDS_AT: '  NONE  ' }, 'live').accessEndsAtMs).toBeNull();
+  });
+
+  it('LOW-3: deduplicates SOLANA_RPC_FALLBACK_URLS against SOLANA_RPC_URL and each other ignoring trailing slashes', () => {
+    const s = settings(
+      {
+        ...baseEnv,
+        SOLANA_RPC_URL: 'https://rpc-primary.example/',
+        SOLANA_RPC_FALLBACK_URLS:
+          'https://rpc-primary.example,https://fb-a.example/,https://fb-a.example,https://fb-b.example/v1/,https://fb-b.example/v1,https://fb-c.example',
+      },
+      'live',
+    );
+    expect(s.solanaRpcUrl).toBe('https://rpc-primary.example/');
+    expect(s.solanaRpcFallbacks).toEqual(['https://fb-a.example/', 'https://fb-b.example/v1/', 'https://fb-c.example']);
+  });
+
+  it('LOW-2: MAX_API_KEYS counts active keys only and retention prunes old inactive keys without touching active keys', async () => {
+    const db = memoryDb();
+    // Seed MAX_API_KEYS soft-revoked historical keys — must NOT block creating a new active key
+    for (let i = 0; i < MAX_API_KEYS; i++) {
+      const id = `key_${i.toString(16).padStart(40, '0')}`;
+      db.run(
+        "INSERT INTO api_keys (id, prefix, label, scope, tier, created_at, expires_at, revoked_at, assessments_per_hour, max_watches) VALUES (?, 'sntk_000000', 'Old', 'full', 'partner', ?, NULL, ?, 120, 3)",
+        id, NOW_MS - API_KEY_AUDIT_RETENTION_MS - 10_000, NOW_MS - API_KEY_AUDIT_RETENTION_MS - 1_000,
+      );
+    }
+    const created = await createApiKey(db, { label: 'Fresh Active Key' }, NOW_MS);
+    expect(created.key.active).toBe(true);
+
+    // Also add one recently revoked key (< 90 d old) that should survive purgeExpired
+    const recentRevokedId = `key_${'a'.repeat(40)}`;
+    db.run(
+      "INSERT INTO api_keys (id, prefix, label, scope, tier, created_at, expires_at, revoked_at, assessments_per_hour, max_watches) VALUES (?, 'sntk_aaaaaa', 'Recent', 'full', 'partner', ?, NULL, ?, 120, 3)",
+      recentRevokedId, NOW_MS - 10_000, NOW_MS - 5_000,
+    );
+
+    purgeExpired(db, NOW_MS);
+    const remaining = db.all<{ id: string }>('SELECT id FROM api_keys ORDER BY id').map((r) => r.id);
+    expect(remaining.sort()).toEqual([created.key.keyId, recentRevokedId].sort());
   });
 
   it('stores only SHA-256-derived key id + short prefix, isolates buckets, and rejects revoked/expired/malformed tokens', async () => {

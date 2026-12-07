@@ -16,6 +16,7 @@
 import type { Db } from './db';
 import { DAY, HOUR, MINUTE, windowStart } from './counters';
 import { SESSION_ROW_RETENTION_MS } from './sessions';
+import { API_KEY_AUDIT_RETENTION_MS } from './api-keys';
 
 export const RETENTION_DAYS = 7;
 export const RETENTION_MS = RETENTION_DAYS * DAY;
@@ -76,6 +77,9 @@ export function purgeExpired(db: Db, now: number, retentionMs: number = RETENTIO
     c.subjects = count(db, orphan);
     db.run(orphan.replace('SELECT subject_key FROM', 'DELETE FROM'));
     db.run('DELETE FROM sessions WHERE expires_at < ?', now - SESSION_ROW_RETENTION_MS);
+    // Active API keys are never auto-purged; prune soft-revoked or expired rows only after API_KEY_AUDIT_RETENTION_MS (90 d).
+    const keyCutoff = now - API_KEY_AUDIT_RETENTION_MS;
+    db.run('DELETE FROM api_keys WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at < ?)', keyCutoff, keyCutoff);
     db.run('DELETE FROM stream_obs WHERE received_at < ?', now - STREAM_OBS_RETENTION_MS);
     // Counters keyed by a client bucket or session: drop once their fixed window has ended.
     const ended = "(key LIKE 'rl:%' AND window_start < ?) OR (key LIKE 'share:%:minute:%' AND window_start < ?) OR (key LIKE 'share:%:day:%' AND window_start < ?)";

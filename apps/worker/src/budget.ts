@@ -136,16 +136,27 @@ export class SqlBudget implements BudgetGate {
   report(provider: Provider, outcome: ProviderCallRecord['outcome'], httpStatus: number | null, opts?: BudgetReportOptions): void {
     const now = this.now();
     if (outcome === 'OK') {
-      this.db.run(
-        `INSERT INTO circuits (provider, open_until, consecutive_failures, last_status, reason) VALUES (?, 0, 0, ?, NULL)
-         ON CONFLICT(provider) DO UPDATE SET consecutive_failures = 0, last_status = excluded.last_status`,
-        provider, httpStatus,
-      );
-      this.db.run(
-        `INSERT INTO provider_health (provider, last_success_at, last_outcome) VALUES (?, ?, 'OK')
-         ON CONFLICT(provider) DO UPDATE SET last_success_at = excluded.last_success_at, last_outcome = 'OK'`,
-        provider, now,
-      );
+      const coreSuccess = opts?.health !== false && opts?.circuit !== false;
+      if (coreSuccess) {
+        this.db.run(
+          `INSERT INTO circuits (provider, open_until, consecutive_failures, last_status, reason) VALUES (?, 0, 0, ?, NULL)
+           ON CONFLICT(provider) DO UPDATE SET consecutive_failures = 0, last_status = excluded.last_status`,
+          provider, httpStatus,
+        );
+        this.db.run(
+          `INSERT INTO provider_health (provider, last_success_at, last_core_success_at, last_outcome) VALUES (?, ?, ?, 'OK')
+           ON CONFLICT(provider) DO UPDATE SET last_success_at = excluded.last_success_at, last_core_success_at = excluded.last_core_success_at, last_outcome = 'OK'`,
+          provider, now, now,
+        );
+      } else {
+        // Non-core OK (e.g. getTokenLargestAccounts with health: false): update raw last_success_at without clearing
+        // core health degradation or resetting the shared provider circuit.
+        this.db.run(
+          `INSERT INTO provider_health (provider, last_success_at, last_outcome) VALUES (?, ?, 'OK')
+           ON CONFLICT(provider) DO UPDATE SET last_success_at = excluded.last_success_at, last_outcome = 'OK'`,
+          provider, now,
+        );
+      }
       return;
     }
     if (outcome === 'BUDGET_DENIED' || outcome === 'CIRCUIT_OPEN' || outcome === 'DISABLED') return; // nothing was attempted

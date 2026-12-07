@@ -52,6 +52,7 @@ export class Db {
     ['sessions', 'net_hash', 'TEXT'],
     ['watch_owners', 'network', 'TEXT'],
     ['provider_health', 'last_core_failure_at', 'INTEGER'],
+    ['provider_health', 'last_core_success_at', 'INTEGER'],
   ];
 
   /** Indexes on added columns (created after the columns exist). */

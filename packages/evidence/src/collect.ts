@@ -119,7 +119,7 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   // Ordered, per-method failover across endpoints that PROVED mainnet (getGenesisHash) in this collection. Free public RPCs
   // often answer genesis but refuse data methods from serverless egress (403/429), so each method tries the next proven
   // endpoint. An endpoint that cannot prove mainnet is never used for mint data (no devnet / unknown-network fallback).
-  const proven = new Map<string, Promise<boolean>>();
+  const proven = new Map<string, { promise: Promise<boolean>; core: boolean }>();
   const cooldown = ctx.rpcFallbackCooldown;
   const isCooledDown = (idx: number, url: string): boolean => {
     if (idx === 0 || !cooldown) return false;
@@ -133,43 +133,48 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     return false;
   };
   let genesis: Outcome<{ genesisHash: string; matchesMainnet: boolean }> | null = null;
-  const prove = (url: string, heavyOnly: boolean): Promise<boolean> => {
-    let p = proven.get(url);
-    if (!p) {
-      const idx = urls.indexOf(url);
-      if (isCooledDown(idx, url)) {
-        p = Promise.resolve(false);
-        proven.set(url, p);
-        return p;
-      }
-      // Proving an endpoint must not stall the chain: with another endpoint configured, a 429 or a slow answer fails fast.
-      // When a fallback endpoint is proved only for the heavy getTokenLargestAccounts read, its failures do not trip the circuit
-      // or degrade core RPC health while the primary is healthy. On the last available endpoint for a core read, a 403/429
-      // refusal bumps last_core_failure_at directly in the single per-attempt budget.report() call.
-      const exempt = idx > 0 && heavyOnly;
-      const laterAvailable = hasLaterEndpoint(idx);
-      p = rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, {
-        failoverAvailable: idx < urls.length - 1,
-        ...(exempt ? { circuitExempt: true, healthExempt: true } : {}),
-        coreHealthOnRefusal: !heavyOnly && !laterAvailable,
-      }).then((r) => {
-        const ref = rpcRefusalStatus(r);
-        if (ref !== null && idx > 0 && cooldown) {
-          if (cooldown.size >= 32 && !cooldown.has(url)) {
-            const oldest = cooldown.keys().next().value;
-            if (oldest !== undefined) cooldown.delete(oldest);
-          }
-          cooldown.set(url, ctx.env.clock.now() + RPC_FALLBACK_COOLDOWN_MS);
+  const runProve = (url: string, idx: number, heavyOnly: boolean, ignoreCooldown: boolean): Promise<boolean> => {
+    if (!ignoreCooldown && isCooledDown(idx, url)) return Promise.resolve(false);
+    // Proving an endpoint must not stall the chain: with another non-cooled-down endpoint configured, a 429 or slow answer
+    // fails fast. When all fallbacks are cooled down, primary gets normal 429 retries (failoverAvailable: false).
+    // When a fallback endpoint is proved only for heavy getTokenLargestAccounts, its failures do not trip the circuit or
+    // degrade core RPC health while the primary is healthy.
+    const exempt = idx > 0 && heavyOnly;
+    const laterAvailable = hasLaterEndpoint(idx);
+    return rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, {
+      failoverAvailable: laterAvailable,
+      ...(exempt ? { circuitExempt: true, healthExempt: true } : {}),
+      coreHealthOnRefusal: !heavyOnly && !laterAvailable,
+    }).then((r) => {
+      const ref = rpcRefusalStatus(r);
+      if (ref !== null && idx > 0 && cooldown) {
+        if (cooldown.size >= 32 && !cooldown.has(url)) {
+          const oldest = cooldown.keys().next().value;
+          if (oldest !== undefined) cooldown.delete(oldest);
         }
-        const g = fromRpc(r, normalizeGenesis);
-        const ok = g.ok && g.value.matchesMainnet;
-        if (ok && cooldown) cooldown.delete(url);
-        if (ok || genesis === null || !genesis.ok) genesis = g;
-        return ok;
-      });
-      proven.set(url, p);
+        cooldown.set(url, ctx.env.clock.now() + RPC_FALLBACK_COOLDOWN_MS);
+      }
+      const g = fromRpc(r, normalizeGenesis);
+      const ok = g.ok && g.value.matchesMainnet;
+      if (ok && cooldown) cooldown.delete(url);
+      if (ok || genesis === null || !genesis.ok) genesis = g;
+      return ok;
+    });
+  };
+  const prove = (url: string, heavyOnly: boolean): Promise<boolean> => {
+    const idx = urls.indexOf(url);
+    const existing = proven.get(url);
+    if (existing) {
+      if (heavyOnly || existing.core) return existing.promise;
+      // Do not let an exempt heavyOnly=true failure satisfy a core caller: reuse a positive mainnet proof,
+      // otherwise run a real core probe so core health and circuits are updated honestly.
+      const upgraded = existing.promise.then((ok) => (ok ? true : runProve(url, idx, false, true)));
+      proven.set(url, { promise: upgraded, core: true });
+      return upgraded;
     }
-    return p;
+    const promise = runProve(url, idx, heavyOnly, false);
+    proven.set(url, { promise, core: !heavyOnly });
+    return promise;
   };
   const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number, routeVariant?: 'jsonParsed'): Promise<RpcCallResult | null> => {
     let last: RpcCallResult | null = null;
@@ -177,13 +182,12 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     const heavyOnly = method === 'getTokenLargestAccounts';
     for (const [i, url] of urls.entries()) {
       if (!(await prove(url, heavyOnly))) continue;
-      // Fail fast (no 429 retry, short attempt) only while a later endpoint can still be tried.
-      const failoverAvailable = i < urls.length - 1;
-      const laterAvailable = hasLaterEndpoint(i);
+      // Fail fast (no 429 retry, short attempt) only while a later non-cooled-down endpoint can still be tried.
+      const failoverAvailable = hasLaterEndpoint(i);
       const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, {
         failoverAvailable,
         routeVariant,
-        coreHealthOnRefusal: !heavyOnly && !laterAvailable,
+        coreHealthOnRefusal: !heavyOnly && !failoverAvailable,
       });
       if (r.ok) return r;
       last = r;

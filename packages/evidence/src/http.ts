@@ -401,7 +401,7 @@ export async function requestJson(env: HttpEnv, req: HttpRequest, calls: Provide
         r.outcome,
         r.httpStatus,
         req.circuitExempt === true && r.outcome !== 'OK',
-        req.healthExempt === true && r.outcome !== 'OK',
+        req.healthExempt === true,
         req.coreHealthOnRefusal === true && r.outcome !== 'OK',
       );
     }

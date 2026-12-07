@@ -20,7 +20,12 @@ export const DEFAULT_KEY_MAX_WATCHES = 3;
 export const MAX_KEY_MAX_WATCHES = 10;
 export const MIN_KEY_TTL_SEC = 60;
 export const MAX_KEY_TTL_SEC = 365 * 86_400;
+/** Maximum number of concurrently ACTIVE (non-revoked, non-expired) partner API keys. */
 export const MAX_API_KEYS = 500;
+/** Maximum total rows retained in `api_keys` (active + inactive audit history); oldest inactive rows are pruned above this. */
+export const MAX_TOTAL_API_KEY_ROWS = 2000;
+/** Inactive (revoked or expired) API key rows are eligible for retention pruning this long after revocation/expiry. */
+export const API_KEY_AUDIT_RETENTION_MS = 90 * 86_400_000;
 
 const LABEL_RE = /^[\x20-\x7e]{1,64}$/;
 
@@ -138,8 +143,24 @@ export async function createApiKey(db: Db, body: unknown, now: number): Promise<
   const keyId = await apiKeyIdFor(apiKey);
   const prefix = apiKeyPrefixFor(apiKey);
   db.tx(() => {
-    const count = db.first<{ n: number }>('SELECT COUNT(*) AS n FROM api_keys')?.n ?? 0;
-    if (count >= MAX_API_KEYS) throw new ApiError('QUOTA_EXCEEDED', `at most ${MAX_API_KEYS} API keys may exist`);
+    const active = db.first<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM api_keys WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+      now,
+    )?.n ?? 0;
+    if (active >= MAX_API_KEYS) throw new ApiError('QUOTA_EXCEEDED', `at most ${MAX_API_KEYS} active API keys may exist`);
+    const total = db.first<{ n: number }>('SELECT COUNT(*) AS n FROM api_keys')?.n ?? 0;
+    if (total >= MAX_TOTAL_API_KEY_ROWS) {
+      const excess = total - MAX_TOTAL_API_KEY_ROWS + 1;
+      db.run(
+        `DELETE FROM api_keys WHERE id IN (
+           SELECT id FROM api_keys
+           WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?)
+           ORDER BY COALESCE(revoked_at, expires_at) ASC, created_at ASC
+           LIMIT ?
+         )`,
+        now, excess,
+      );
+    }
     db.run(
       `INSERT INTO api_keys (id, prefix, label, scope, tier, created_at, expires_at, revoked_at, assessments_per_hour, max_watches)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,

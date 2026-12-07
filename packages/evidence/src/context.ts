@@ -43,6 +43,15 @@ function rpcHost(url: string): string | null {
   }
 }
 
+function rpcUrlKey(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return url.replace(/\/+$/, '');
+  }
+}
+
 export function buildContext(deps: EvidenceDeps): EvidenceContext {
   const cgBase = normalizeCgBaseUrl(deps.coingecko.baseUrl);
   const host = rpcHost(deps.solana.rpcUrl);
@@ -50,9 +59,11 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
   const allowed = new Set<string>([COINGECKO_PRO_HOST, COINGECKO_DEMO_HOST]);
   if (host !== null) allowed.add(host);
   const rpcUrls: string[] = host === null ? [] : [deps.solana.rpcUrl];
+  const seenRpc = new Set<string>(rpcUrls.map(rpcUrlKey));
   for (const u of (deps.solana.fallbackRpcUrls ?? []).slice(0, 3)) {
     const h = rpcHost(u);
-    if (h !== null && !rpcUrls.includes(u)) { rpcUrls.push(u); allowed.add(h); }
+    const k = rpcUrlKey(u);
+    if (h !== null && !seenRpc.has(k)) { seenRpc.add(k); rpcUrls.push(u); allowed.add(h); }
   }
   const timeoutMs = deps.limits?.timeoutMs !== undefined && deps.limits.timeoutMs > 0 ? Math.min(deps.limits.timeoutMs, 60_000) : DEFAULT_TIMEOUT_MS;
   const budgetMs = deps.limits?.collectionBudgetMs;
