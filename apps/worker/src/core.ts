@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  ApiError, base58Encode, canonicalize, isPlainObject, sha256Hex, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
-  toRfc3339, validateIntent, type ApiErrorCode, type Assessment, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
+  ApiError, DEVNET_TX_MAX_TTL_MS, DEVNET_TX_REASON_CODES, base58Encode, canonicalize, isPlainObject, sha256Hex, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
+  toRfc3339, validateDevnetTxAssessmentDecision, validateIntent, type ApiErrorCode, type Assessment, type DevnetTxAssessmentDecision, type DevnetTxReasonCode, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
   type ReceiptStatus, type SignedReceipt, type StreamStatus, type WatchEvent, type WatchState,
 } from '@sentinel/contracts';
+import { buildDevnetTxReceipt, signDevnetTxReceipt, type SignedDevnetTxReceipt } from '@sentinel/receipts';
+import { parseDevnetStopEpochEnv, resolveDevnetTxPolicyRevision, type DevnetTxGuardState } from './devnet-tx-route';
 import { COINGECKO_DEMO_HOST, COINGECKO_PRO_HOST, cgRequest, cgSession, defaultRandom, defaultSleep, type CgAuthFailure, type CgPlan, type SyntheticParams, type EvidenceBundle } from '@sentinel/evidence';
 import { Db } from './db';
 import { settings, type Env, type Settings } from './env';
@@ -1135,5 +1137,94 @@ export class SentinelCore extends DurableObject<Env> {
     };
     this.ctx.waitUntil(loop());
     return new Response(readable, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
+  }
+
+  // ---------- additive: Solana devnet tx assessment guard & Ed25519 signing (WS-3A) ----------
+  private devnetActiveStopEpoch(callerStopEpoch = 0): number {
+    const envEpoch = parseDevnetStopEpochEnv(this.env.SENTINEL_DEVNET_STOP_EPOCH);
+    const rawMeta = this.db.getMeta('devnet_stop_epoch');
+    const metaEpoch = rawMeta !== null && /^\d{1,12}$/.test(rawMeta) ? Number(rawMeta) : 0;
+    const safeCaller = typeof callerStopEpoch === 'number' && Number.isSafeInteger(callerStopEpoch) && callerStopEpoch >= 0 ? callerStopEpoch : 0;
+    return Math.max(envEpoch, Number.isSafeInteger(metaEpoch) && metaEpoch >= 0 ? metaEpoch : 0, safeCaller);
+  }
+
+  private devnetTxLimits(p: Principal): Limit[] {
+    if (p.kind === 'api_key' && p.limits) {
+      return [{ key: `rl:devnet_tx:${p.sessionId}`, cap: p.limits.assessmentsPerHour, message: 'API key devnet tx assessment quota reached' }];
+    }
+    return [
+      { key: `rl:devnet_tx:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session devnet tx assessment quota reached' },
+      { key: `rl:devnet_tx:cli:${bucketOf(p)}`, cap: ASSESSMENTS_PER_CLIENT_PER_HOUR, message: 'devnet tx assessment quota for this client address (IPv6 /64 or IPv4 address) reached' },
+      { key: `rl:devnet_tx:net:${networkOf(p)}`, cap: ASSESSMENTS_PER_NETWORK_PER_HOUR, message: 'devnet tx assessment quota for this network (IPv6 /48 or IPv4 /24) reached' },
+    ];
+  }
+
+  async devnetTxGuardState(
+    environment: Environment,
+    p: Principal,
+    opts?: { envStopEpoch?: number; envPolicyRevision?: string },
+  ): Promise<RpcResult<DevnetTxGuardState>> {
+    return this.call(environment, () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
+      if (this.store!.principalRevoked(p.sessionId)) {
+        throw new ApiError('UNAUTHORIZED', 'credential was revoked');
+      }
+      const refused = this.db.tx(() => consumeAllInTx(this.db, this.devnetTxLimits(p), 1, Date.now(), HOUR));
+      if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
+      return {
+        killSwitchActive: this.killSwitch(),
+        activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
+        policyRevision: opts?.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env),
+      };
+    });
+  }
+
+  async signDevnetTxDecision(
+    environment: Environment,
+    p: Principal,
+    decisionInput: DevnetTxAssessmentDecision,
+    opts?: { envStopEpoch?: number },
+  ): Promise<RpcResult<SignedDevnetTxReceipt>> {
+    return this.call(environment, async () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
+      if (this.store!.principalRevoked(p.sessionId)) {
+        throw new ApiError('UNAUTHORIZED', 'credential was revoked while assessment was in flight');
+      }
+      const checked = validateDevnetTxAssessmentDecision(decisionInput);
+      if (!checked.ok) {
+        throw new ApiError('INTERNAL', 'invalid devnet tx decision');
+      }
+      const now = Date.now();
+      const killSwitchActive = this.killSwitch();
+      const activeStopEpoch = this.devnetActiveStopEpoch(opts?.envStopEpoch);
+      const base = checked.value;
+      const reasonOrder = new Map(DEVNET_TX_REASON_CODES.map((c, idx) => [c, idx] as const));
+      const reasons = new Set<DevnetTxReasonCode>(base.reasonCodes);
+
+      if (killSwitchActive) reasons.add('KILL_SWITCH_ACTIVE');
+      if (base.decision === 'ALLOW') {
+        if (base.stopEpoch !== activeStopEpoch) reasons.add('STALE_STOP_EPOCH');
+        if (now >= base.expiresAtMs || base.expiresAtMs - now > DEVNET_TX_MAX_TTL_MS) {
+          reasons.add('ASSESSMENT_EXPIRED_OR_TTL_EXCEEDED');
+        }
+      }
+
+      const sortedReasons = [...reasons].sort(
+        (a, b) => (reasonOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (reasonOrder.get(b) ?? Number.MAX_SAFE_INTEGER),
+      );
+      const finalDecision: DevnetTxAssessmentDecision = {
+        ...base,
+        decision: sortedReasons.length === 0 ? 'ALLOW' : 'DENY',
+        reasonCodes: sortedReasons,
+        stopEpoch: activeStopEpoch,
+        evaluatedAtMs: now,
+        coinGeckoUsed: false,
+      };
+
+      const key = await this.keys!.signingKey(now);
+      const receiptId = randomId('dtx_', 16);
+      const receipt = buildDevnetTxReceipt(finalDecision, { receiptId, keyId: key.kid });
+      return signDevnetTxReceipt(receipt, key);
+    });
   }
 }

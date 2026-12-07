@@ -426,7 +426,7 @@ describe('package hygiene: the consumer has no trading, transaction, wallet or s
   const files = readdirSync(dir).filter((n) => n.endsWith('.ts'));
 
   it('scans every client source file', () => {
-    expect(files.sort()).toEqual(['cli.ts', 'http.ts', 'index.ts', 'parse.ts', 'run.ts', 'verify.ts']);
+    expect(files.sort()).toEqual(['cli.ts', 'devnet-tx-verify.ts', 'http.ts', 'index.ts', 'parse.ts', 'run.ts', 'verify.ts']);
   });
   for (const f of files) {
     it(`${f} contains no forbidden identifiers`, () => {

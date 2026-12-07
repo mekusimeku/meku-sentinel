@@ -50,3 +50,20 @@ export {
 // Additive (ops review fix SECURITY-4): the hardened helper, so Worker-side catalog reads use the same allowlist, budget,
 // circuit accounting, redirect refusal and streamed body cap as evidence collection.
 export { requestJson, defaultRandom, defaultSleep, CG_API_KEY_HEADER, type HttpEnv, type HttpRequest, type HttpResult } from './http';
+// Additive (Operation Eternal WS-3A): pure Web-Standards Solana devnet genesis + simulateTransaction verifier (zero CoinGecko).
+export {
+  DEVNET_RPC_DEFAULT_MAX_BODY_BYTES,
+  DEVNET_RPC_DEFAULT_TIMEOUT_MS,
+  DEVNET_RPC_MAX_BODY_BYTES_CAP,
+  DEVNET_RPC_MAX_TIMEOUT_MS,
+  DEVNET_RPC_MAX_URL_CHARS,
+  DEVNET_RPC_MIN_TIMEOUT_MS,
+  validateDevnetRpcUrl,
+  verifyDevnetGenesisAndSimulateTx,
+  wrapUnsignedSolanaTransaction,
+  type DevnetTxRpcErrorCode,
+  type ValidateDevnetRpcUrlOptions,
+  type ValidateDevnetRpcUrlResult,
+  type VerifyDevnetGenesisAndSimulateTxInput,
+  type VerifyDevnetTxRpcResult,
+} from './devnet-tx-rpc';

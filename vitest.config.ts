@@ -17,7 +17,7 @@ export default defineConfig({
     // Stamps the verification-matrix run (run id + git HEAD) and, for a run with both matrix projects, clears old reports.
     globalSetup: ['./tests/matrix/global-setup.ts'],
     projects: [
-      { resolve: { alias }, test: { name: 'unit', environment: 'node', include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts', 'apps/worker/test/stream.test.ts', 'tests/live/**/*.test.ts'] } },
+      { resolve: { alias }, test: { name: 'unit', environment: 'node', include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts', 'apps/worker/test/stream.test.ts', 'apps/worker/test/devnet-tx-route.test.ts', 'tests/live/**/*.test.ts'] } },
       { resolve: { alias }, test: { name: 'matrix', environment: 'node', include: ['tests/matrix/**/*.test.ts'] } },
       { resolve: { alias }, test: { name: 'integration', environment: 'node', include: ['apps/worker/test/mcp*.test.ts', 'tests/integration/**/*.test.ts'], testTimeout: 60_000 } },
       './apps/worker/vitest.config.ts',
