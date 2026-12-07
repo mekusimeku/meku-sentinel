@@ -5,6 +5,7 @@ const POOL1 = 'C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg';
 const POOL2 = 'C1MgLojNLWBKADvu9BHdtgzz1oZX4dZ5zGdGcgvvW8Wz';
 const SOL = 'So11111111111111111111111111111111111111112';
 const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
 const LONGTAIL = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'; // synthetic long-tail base token for the demo catalog test
 
 const ALPH = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -12,7 +13,7 @@ function b58(bytes) { let n = 0n; for (const x of bytes) n = (n << 8n) | BigInt(
 const HOLDERS = Array.from({ length: 20 }, (_, i) => b58(Uint8Array.from({ length: 32 }, (_, j) => (j * 31 + i * 7 + 11) % 256 || 1)));
 // keyPlan: which CoinGecko plan the test key behaves as ('pro' = a paid key, 'demo' = a Demo key); auth: '<host> <header kinds>'
 // per CoinGecko request (header NAMES only, never values), so tests can check which key header went to which host.
-const state = { scenario: 'healthy', calls: [], reserve1: '1646298.18', reserve2: '498020.30', keyPlan: 'pro', auth: [] };
+const state = { scenario: 'healthy', devnetScenario: 'healthy', calls: [], reserve1: '1646298.18', reserve2: '498020.30', keyPlan: 'pro', auth: [] };
 
 function mintAccountBase64({ decimals = 6, supply = 6861485400285268n, mintAuthority = false, freezeAuthority = false } = {}) {
   const b = Buffer.alloc(82);
@@ -95,6 +96,23 @@ async function rpc(req) {
   }
 }
 
+async function devnetRpc(req) {
+  if (state.devnetScenario === 'down') return new Response('upstream unavailable (synthetic)', { status: 503 });
+  const body = await req.json();
+  const r = (result) => json({ jsonrpc: '2.0', id: body.id, result });
+  switch (body.method) {
+    case 'getGenesisHash':
+      return r(state.devnetScenario === 'mainnet_genesis' ? GENESIS : DEVNET_GENESIS);
+    case 'simulateTransaction':
+      if (state.devnetScenario === 'sim_fail') {
+        return r({ context: { slot: 350000100 }, value: { err: { InstructionError: [0, 'InsufficientFunds'] }, unitsConsumed: 150 } });
+      }
+      return r({ context: { slot: 350000100 }, value: { err: null, logs: ['Program 11111111111111111111111111111111 success'], unitsConsumed: 450 } });
+    default:
+      return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'method not found (synthetic)' } });
+  }
+}
+
 // Every Solana RPC host the Worker is configured with (env.ts default primary + wrangler.jsonc SOLANA_RPC_FALLBACK_URLS). Serving
 // only one of them made the others answer 400, which opened the SOLANA_RPC circuit before the served fallback was reached.
 const RPC_HOSTS = new Set(['solana-rpc.publicnode.com', 'solana.api.onfinality.io', 'endpoints.omniatech.io', 'api.mainnet-beta.solana.com']);
@@ -103,11 +121,12 @@ export async function outbound(req) {
   const url = new URL(req.url);
   const now = Date.now();
   if (url.hostname === 'fake-control.test') {
-    if (url.pathname === '/scenario') { const b = await req.json(); Object.assign(state, { keyPlan: 'pro' }, b); state.calls = []; state.auth = []; return json({ ok: true }); }
+    if (url.pathname === '/scenario') { const b = await req.json(); Object.assign(state, { keyPlan: 'pro', devnetScenario: 'healthy' }, b); state.calls = []; state.auth = []; return json({ ok: true }); }
     if (url.pathname === '/calls') return json({ calls: state.calls, auth: state.auth });
   }
   state.calls.push(`${req.method} ${url.hostname}${url.pathname}`);
   if (url.hostname === 'pro-api.coingecko.com' || url.hostname === 'api.coingecko.com') return coingecko(url, now, req);
+  if (url.hostname === 'devnet-rpc.test') return devnetRpc(req);
   if (RPC_HOSTS.has(url.hostname)) return rpc(req);
   return new Response('blocked by test outbound (synthetic)', { status: 400 });
 }

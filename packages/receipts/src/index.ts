@@ -4,3 +4,4 @@
  */
 export * from './keys';
 export * from './receipt';
+export * from './devnet-tx-receipt';

@@ -10,6 +10,7 @@ import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
 import { verifyForAction } from '@sentinel/client';
 import type { Principal, SentinelService } from './service';
+import { handleDevnetTxAssessmentRoute, parseDevnetStopEpochEnv, resolveDevnetTxPolicyRevision } from './devnet-tx-route';
 
 export { SentinelCore };
 
@@ -126,6 +127,19 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     const body = await readJson(req);
     const r = await service(env).assess(p, body);
     return json({ assessment: r.assessment }, r.status, r.status === 200 ? { 'idempotent-replay': 'true' } : {});
+  }],
+  ['POST', /^\/api\/v1\/tx-assessments$/, async (env, req) => {
+    checkOrigin(env, req);
+    const p = await requireAuth(env, req);
+    const body = await readJson(req);
+    const envStopEpoch = parseDevnetStopEpochEnv(env.SENTINEL_DEVNET_STOP_EPOCH);
+    const envPolicyRevision = resolveDevnetTxPolicyRevision(env);
+    return handleDevnetTxAssessmentRoute({
+      env,
+      body,
+      getGuardState: () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision })),
+      signDecision: (decision) => unwrap(core(env, 'live').signDevnetTxDecision('live', p, decision, { envStopEpoch })),
+    });
   }],
   ['GET', new RegExp(`^/api/v1/assessments/${ID}$`), async (env, req, m) => json(await service(env).getAssessment(await requireAuth(env, req), m[1]!))],
   ['POST', /^\/api\/v1\/watches$/, async (env, req) => {

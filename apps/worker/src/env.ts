@@ -29,6 +29,10 @@ export interface Env {
   COINGECKO_API_KEY?: string;
   SENTINEL_SIGNING_KEY?: string; // optional private JWK JSON for the live issuer
   SENTINEL_ADMIN_TOKEN?: string;
+  // additive (Operation Eternal WS-3A): Solana devnet serialized tx assessment config (strictly isolated from mainnet)
+  SOLANA_DEVNET_RPC_URL?: string;
+  SENTINEL_DEVNET_TX_POLICY_REVISION?: string;
+  SENTINEL_DEVNET_STOP_EPOCH?: string;
 }
 
 export interface Settings {
