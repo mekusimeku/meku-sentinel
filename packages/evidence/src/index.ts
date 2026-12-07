@@ -8,7 +8,7 @@ export type {
   ToolRunResult,
   SyntheticParams,
 } from './types';
-export { collectMandatoryEvidence } from './collect';
+export { collectMandatoryEvidence, RPC_FALLBACK_COOLDOWN_MS } from './collect';
 export { OPTIONAL_TOOLS, runOptionalTool, EvidenceToolError, type EvidenceToolErrorCode, POOL_PRICE_MAX_DIVERGENCE, POOL_PRICE_MAX_GAP_SEC } from './tools';
 export {
   buildSyntheticBundle,

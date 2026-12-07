@@ -3,7 +3,7 @@ import type { AppCtx } from '../context';
 import type { El } from '../dom';
 import type { Health } from '../guards';
 // Runtime values that live in app.js come through the first-paint ABI (shared.ts -> "./app.js").
-import { copyButton, fmtUtc, fromTemplate, kv, mono, tag } from '../shared';
+import { copyButton, fmtUtc, fromTemplate, h, kv, mono, tag } from '../shared';
 import type { Scope } from '../ui';
 
 const st = (s: string): El => tag(s, s === 'OK' || s === 'ok' || s === 'CONNECTED' ? 'ok' : 'REVIEW');
@@ -31,8 +31,10 @@ export function developersView(ctx: AppCtx, scope: Scope): El {
   const build = root.querySelector('#dev-build');
   const render = (hl: Health | null): void => {
     const cg = hl?.providers.coingeckoRest;
+    const ws = hl?.providers.coingeckoWs;
+    const wsIdle = !!hl && !!ws && (ws.idle === true || (ws.state === 'DISCONNECTED' && !ws.reason && hl.watches.active === 0));
     build?.replaceChildren(
-      hl && cg
+      hl && cg && ws
         ? kv([
             ['Build SHA', mono(hl.buildSha, 'break')],
             ['Policy', `${hl.policy.id} v${hl.policy.version}`],
@@ -42,7 +44,7 @@ export function developersView(ctx: AppCtx, scope: Scope): El {
             ['CoinGecko REST', st(cg.state)],
             // CoinGecko plan support (additive health fields; absent on older servers)
             ...(cg.plan === undefined ? [] : [['CoinGecko plan', `${cg.plan === 'demo' ? 'Demo (REST only, no price stream)' : cg.plan === 'pro' ? 'paid' : 'no key'}${cg.reason ? ` · ${cg.reason}` : ''}`] as [string, string]]),
-            ['CoinGecko WebSocket', st(hl.providers.coingeckoWs.state)],
+            ['CoinGecko WebSocket', wsIdle ? [tag('IDLE', 'neutral'), h('span.muted.small', ' connects during active watches')] : st(ws.state)],
             ['Solana RPC', st(hl.providers.solanaRpc.state)],
             ['AI', `${hl.ai.state}${hl.ai.model ? ` · ${hl.ai.model}` : ''}`],
             ['Watches', `${hl.watches.active} active of ${hl.watches.max}`],

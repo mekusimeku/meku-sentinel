@@ -4,13 +4,24 @@
  */
 import type { Assessment, KeySet, ReceiptStatus, SignedReceipt, WatchEvent, WatchState } from '@sentinel/contracts';
 
+export type ApiKeyScope = 'full' | 'assess';
+export type ApiKeyTier = 'preview' | 'partner' | 'founding';
+
+export interface PrincipalLimits {
+  assessmentsPerHour: number;
+  maxWatches: number;
+}
+
 export interface Principal {
-  kind: 'session';
-  sessionId: string; // opaque id derived from the hashed bearer token; never the token itself
+  kind: 'session' | 'api_key';
+  sessionId: string; // opaque id derived from the hashed credential ('ses_...' or 'key_...'); never the token itself
   /** Additive (ops review fix): keyed, daily-rotated hash of the session's client bucket (/64 or IPv4); quota key only. */
   bucket?: string;
   /** Additive: keyed, daily-rotated hash of the client's network (IPv6 /48 or IPv4 /24); quota key for network totals only. */
   network?: string;
+  /** Additive (partner API keys): key scope and per-key limits; absent on guest sessions. */
+  scope?: ApiKeyScope;
+  limits?: PrincipalLimits;
 }
 
 export interface SentinelService {

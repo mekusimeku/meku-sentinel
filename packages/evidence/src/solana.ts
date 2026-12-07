@@ -101,8 +101,9 @@ export async function rpcCall(
   id: number,
   maxBodyBytes: number,
   calls: ProviderCallRecord[],
-  opts: { failoverAvailable?: boolean; routeVariant?: 'jsonParsed' } = {},
+  opts: { failoverAvailable?: boolean; routeVariant?: 'jsonParsed'; circuitExempt?: boolean; healthExempt?: boolean; coreHealthOnRefusal?: boolean } = {},
 ): Promise<RpcCallResult> {
+  const isHeavy = method === 'getTokenLargestAccounts';
   const r = await requestJson(
     env,
     {
@@ -116,9 +117,11 @@ export async function rpcCall(
       noRetryOn429: opts.failoverAvailable === true,
       // With a fallback endpoint available, a slow endpoint must not consume the whole collection budget. The heavy
       // largest-accounts read gets one longer attempt instead (RPC_HEAVY_ATTEMPT_MS).
-      timeoutMs: method === 'getTokenLargestAccounts' ? RPC_HEAVY_ATTEMPT_MS : opts.failoverAvailable === true ? RPC_FAILOVER_ATTEMPT_MS : undefined,
-      noRetryOnTimeout: method === 'getTokenLargestAccounts',
-      circuitExempt: method === 'getTokenLargestAccounts',
+      timeoutMs: isHeavy ? RPC_HEAVY_ATTEMPT_MS : opts.failoverAvailable === true ? RPC_FAILOVER_ATTEMPT_MS : undefined,
+      noRetryOnTimeout: isHeavy,
+      circuitExempt: opts.circuitExempt ?? isHeavy,
+      healthExempt: opts.healthExempt ?? isHeavy,
+      coreHealthOnRefusal: opts.coreHealthOnRefusal === true && !isHeavy,
     },
     calls,
   );

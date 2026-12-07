@@ -3,7 +3,8 @@ import { SentinelCore, type RpcResult, type StorageState } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
-import { adminAuthorized, bearer, bucketOf } from './sessions';
+import { ADMIN_TOKEN_RE, adminAuthorized, bucketOf, extractCredential } from './sessions';
+import { buildAgentCard, buildLlmsTxt, buildMcpDiscovery, DISCOVERY_CACHE_CONTROL, safeBuildSha } from './discovery';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
@@ -31,13 +32,23 @@ function clientIp(req: Request): string | null {
 }
 
 async function authenticate(env: Env, req: Request): Promise<Principal | null> {
-  return unwrap(core(env, 'live').authenticate('live', bearer(req)));
+  return unwrap(core(env, 'live').authenticate('live', extractCredential(req)));
 }
 
 async function requireAuth(env: Env, req: Request): Promise<Principal> {
   const p = await authenticate(env, req);
   if (!p) throw new ApiError('UNAUTHORIZED', 'missing, invalid or expired session token (POST /api/v1/sessions)');
   return p;
+}
+
+/** Fail-closed admin verification for credential lifecycle routes: 503 when SENTINEL_ADMIN_TOKEN is unset/malformed, 401 when bearer is missing/wrong. */
+async function requireAdmin(req: Request, secret: string | undefined): Promise<void> {
+  if (typeof secret !== 'string' || !ADMIN_TOKEN_RE.test(secret)) {
+    throw new ApiError('PROVIDER_UNAVAILABLE', 'admin API is disabled');
+  }
+  if (!(await adminAuthorized(req, secret))) {
+    throw new ApiError('UNAUTHORIZED', 'missing or invalid admin bearer token');
+  }
 }
 
 function service(env: Env): SentinelService {
@@ -137,6 +148,10 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
   ['GET', new RegExp(`^/api/v1/receipts/${ID}/status$`), async (env, _req, m) => json(await service(env).receiptStatus(m[1]!))],
   ['GET', /^\/\.well-known\/sentinel-keys\.json$/, async (env) => json(await unwrap(core(env, 'live').keyset('live')), 200, { 'cache-control': 'public, max-age=60' })],
   ['GET', /^\/\.well-known\/sentinel-verifier\.json$/, async (env) => json(await unwrap(core(env, 'live').verifierInfo('live')))],
+  // public machine discovery (non-financial, cacheable; inherits HEAD, OPTIONS, 405, x-request-id and security headers)
+  ['GET', /^\/llms\.txt$/, async (env) => new Response(buildLlmsTxt(originOf(env), safeBuildSha(env.BUILD_SHA)), { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': DISCOVERY_CACHE_CONTROL } })],
+  ['GET', /^\/\.well-known\/mcp\.json$/, async (env) => json(buildMcpDiscovery(originOf(env), safeBuildSha(env.BUILD_SHA)), 200, { 'cache-control': DISCOVERY_CACHE_CONTROL })],
+  ['GET', /^\/\.well-known\/agent-card\.json$/, async (env) => json(buildAgentCard(originOf(env), safeBuildSha(env.BUILD_SHA)), 200, { 'cache-control': DISCOVERY_CACHE_CONTROL })],
   // replay / challenge lab (separate DO instance, storage and key namespace)
   ['GET', /^\/replay\/\.well-known\/sentinel-keys\.json$/, async (env) => json(await unwrap(core(env, 'replay').keyset('replay')), 200, { 'cache-control': 'public, max-age=60' })],
   ['POST', /^\/api\/v1\/replay\/watches$/, async (env, req) => { checkOrigin(env, req); const p = await requireAuth(env, req); return json(await unwrap(core(env, 'replay').replayStart('replay', p, await readJson(req))), 201); }],
@@ -154,6 +169,31 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     const enabled = (body as { enabled: boolean }).enabled;
     const live = await unwrap(core(env, 'live').adminKillSwitch('live', enabled));
     return json({ live });
+  }],
+  ['POST', /^\/api\/v1\/admin\/keys$/, async (env, req) => {
+    await requireAdmin(req, env.SENTINEL_ADMIN_TOKEN);
+    checkOrigin(env, req);
+    const body = await readJson(req, 1024);
+    return json(await unwrap(core(env, 'live').adminCreateApiKey('live', body)), 201);
+  }],
+  ['GET', /^\/api\/v1\/admin\/keys$/, async (env, req) => {
+    await requireAdmin(req, env.SENTINEL_ADMIN_TOKEN);
+    return json(await unwrap(core(env, 'live').adminListApiKeys('live')));
+  }],
+  ['DELETE', new RegExp(`^/api/v1/admin/keys/${ID}$`), async (env, req, m) => {
+    await requireAdmin(req, env.SENTINEL_ADMIN_TOKEN);
+    checkOrigin(env, req);
+    const live = await unwrap(core(env, 'live').adminRevokeApiKey('live', m[1]!));
+    const replay = await unwrap(core(env, 'replay').adminRevokePrincipal('replay', m[1]!, 'API_KEY_REVOKED'));
+    return json({ ...live, replayWatchesStopped: replay.watchesStopped, replayReceiptsRevoked: replay.receiptsRevoked });
+  }],
+  ['POST', new RegExp(`^/api/v1/admin/sessions/${ID}/revoke$`), async (env, req, m) => {
+    await requireAdmin(req, env.SENTINEL_ADMIN_TOKEN);
+    checkOrigin(env, req);
+    await readEmptyObject(req, 64);
+    const live = await unwrap(core(env, 'live').adminRevokeSession('live', m[1]!));
+    const replay = await unwrap(core(env, 'replay').adminRevokePrincipal('replay', m[1]!, 'SESSION_REVOKED'));
+    return json({ ...live, replayWatchesStopped: replay.watchesStopped, replayReceiptsRevoked: replay.receiptsRevoked });
   }],
 ];
 

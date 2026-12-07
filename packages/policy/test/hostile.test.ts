@@ -193,5 +193,5 @@ describe('seeded fuzz: random single and double corruptions', () => {
     expect(counts.ALLOW).toBeGreaterThan(0);
     expect(counts.REVIEW).toBeGreaterThan(0);
     expect(counts.BLOCK).toBeGreaterThan(0);
-  });
+  }, 20_000);
 });

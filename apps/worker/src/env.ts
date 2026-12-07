@@ -10,7 +10,7 @@ export interface Env {
   SENTINEL_PUBLIC_ORIGIN?: string; // e.g. https://meku-sentinel.mekusi-team.workers.dev
   SENTINEL_AUDIENCE?: string;
   SENTINEL_LIVE_ENABLED?: string; // 'true' to allow live provider calls
-  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339, end of the sponsored CoinGecko API access
+  SENTINEL_ACCESS_ENDS_AT?: string; // RFC3339 end of sponsored CoinGecko API access, or explicit 'none' for a Founder-owned key
   /** 'auto' (default: detected from CoinGecko's error codes) | 'pro' (any paid plan) | 'demo'; anything else means 'auto'. */
   COINGECKO_API_PLAN?: string;
   COINGECKO_REST_DAILY_CAP?: string;
@@ -38,7 +38,8 @@ export interface Settings {
   audience: string;
   buildSha: string;
   liveEnabled: boolean;
-  accessEndsAtMs: number;
+  /** Epoch ms when sponsored CoinGecko API access ends, or null when explicitly disabled via SENTINEL_ACCESS_ENDS_AT="none". */
+  accessEndsAtMs: number | null;
   restDailyCap: number;
   restRpmCap: number;
   rpcRpmCap: number;
@@ -74,7 +75,15 @@ export const DEFAULT_ORIGIN = 'https://meku-sentinel.mekusi-team.workers.dev';
 
 export function settings(env: Env, environment: Environment): Settings {
   const origin = (env.SENTINEL_PUBLIC_ORIGIN && /^https:\/\/[a-z0-9.-]+$/.test(env.SENTINEL_PUBLIC_ORIGIN) ? env.SENTINEL_PUBLIC_ORIGIN : DEFAULT_ORIGIN);
-  const ends = env.SENTINEL_ACCESS_ENDS_AT ? Date.parse(env.SENTINEL_ACCESS_ENDS_AT) : Date.parse('2026-12-31T23:59:59Z');
+  const rawEnds = env.SENTINEL_ACCESS_ENDS_AT?.trim();
+  const defaultEndsMs = Date.parse('2026-12-31T23:59:59Z');
+  const accessEndsAtMs =
+    rawEnds && rawEnds.toLowerCase() === 'none'
+      ? null
+      : (() => {
+          const parsed = rawEnds ? Date.parse(rawEnds) : defaultEndsMs;
+          return Number.isFinite(parsed) ? parsed : defaultEndsMs;
+        })();
   return {
     environment,
     origin,
@@ -82,7 +91,7 @@ export function settings(env: Env, environment: Environment): Settings {
     audience: env.SENTINEL_AUDIENCE && /^[a-z0-9:._-]{1,64}$/.test(env.SENTINEL_AUDIENCE) ? env.SENTINEL_AUDIENCE : 'sentinel-consumer-v1',
     buildSha: env.BUILD_SHA && /^[0-9a-f]{7,40}$/.test(env.BUILD_SHA) ? env.BUILD_SHA : 'unknown',
     liveEnabled: env.SENTINEL_LIVE_ENABLED === 'true',
-    accessEndsAtMs: Number.isFinite(ends) ? ends : Date.parse('2026-12-31T23:59:59Z'),
+    accessEndsAtMs,
     restDailyCap: int(env.COINGECKO_REST_DAILY_CAP, 5000, 0, 20000),
     restRpmCap: int(env.COINGECKO_REST_RPM_CAP, 60, 0, 400),
     rpcRpmCap: int(env.SOLANA_RPC_RPM_CAP, 120, 0, 600),

@@ -39,6 +39,8 @@ export interface EngineContext {
    * detected under COINGECKO_API_PLAN=auto or a refused key is recorded. Absent: the configured plan, 'pro' under 'auto'.
    */
   cgPlan?: CgPlanPort;
+  /** Optional negative-cache map (fallback RPC URL -> cooldown expiry ms) shared across collections in one Durable Object. */
+  rpcFallbackCooldown?: Map<string, number>;
 }
 
 export interface AssessOptions {
@@ -92,7 +94,11 @@ function evidenceDeps(ctx: EngineContext, priority: 'interactive' | 'background'
       onPlanDetected: port ? (p) => port.detected(p) : undefined,
       onAuthFailure: port ? (f) => port.authFailed(f) : undefined,
     },
-    solana: { rpcUrl: ctx.settings.solanaRpcUrl, fallbackRpcUrls: ctx.settings.solanaRpcFallbacks },
+    solana: {
+      rpcUrl: ctx.settings.solanaRpcUrl,
+      fallbackRpcUrls: ctx.settings.solanaRpcFallbacks,
+      ...(ctx.rpcFallbackCooldown ? { fallbackCooldown: ctx.rpcFallbackCooldown } : {}),
+    },
     // Bounds the worst case (per request: 3 x timeout + backoff; token lookup then trades/OHLCV); calls not started
     // in time become ERROR fields, never favourable evidence.
     limits: { collectionBudgetMs: EVIDENCE_BUDGET_MS[priority] },

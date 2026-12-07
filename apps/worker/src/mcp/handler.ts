@@ -320,7 +320,7 @@ export function createMcpHttpHandler(service: SentinelService, authenticate: Aut
     const principal = await ctx.principal();
     if (principal === null) {
       const r = rpcError(401, id, RPC.UNAUTHORIZED, 'Unauthorized: tools/call requires "Authorization: Bearer <sessionToken>" (create one with POST /api/v1/sessions)');
-      const challenge = ctx.req.headers.has('authorization') ? 'Bearer realm="sentinel", error="invalid_token"' : 'Bearer realm="sentinel"';
+      const challenge = ctx.req.headers.has('authorization') || ctx.req.headers.has('x-sentinel-api-key') ? 'Bearer realm="sentinel", error="invalid_token"' : 'Bearer realm="sentinel"';
       return { ...r, headers: { 'www-authenticate': challenge } };
     }
     if (!isPlainObject(params) || typeof params.name !== 'string') return rpcError(200, id, RPC.INVALID_PARAMS, 'tools/call requires params.name');
@@ -463,7 +463,20 @@ export function createMcpHttpHandler(service: SentinelService, authenticate: Aut
       if (o === null || !allowed.has(o)) return toResponse(rpcError(403, null, RPC.INVALID_REQUEST, 'Forbidden: Origin not allowed'));
     }
     if (req.method !== 'POST') {
-      const r = req.method === 'HEAD' ? jsonReply(405, null) : rpcError(405, null, RPC.INVALID_REQUEST, 'Method Not Allowed: this MCP endpoint accepts POST only (no SSE stream, no sessions)');
+      const r = req.method === 'HEAD'
+        ? jsonReply(405, null)
+        : rpcError(405, null, RPC.INVALID_REQUEST, 'Method Not Allowed: this MCP endpoint accepts POST only (no SSE stream, no sessions)', {
+            endpoint: '/mcp',
+            method: 'POST',
+            transport: 'streamable-http',
+            protocolVersions: SUPPORTED_VERSIONS,
+            discovery: {
+              mcp: '/.well-known/mcp.json',
+              agentCard: '/.well-known/agent-card.json',
+              llmsTxt: '/llms.txt',
+              sessions: '/api/v1/sessions',
+            },
+          });
       return toResponse({ ...r, headers: { allow: 'POST' } });
     }
     if (!isJsonContentType(req.headers.get('content-type'))) {

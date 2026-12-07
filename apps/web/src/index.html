@@ -21,7 +21,7 @@
 <nav class="nav" aria-label="Primary"><a href="#/" data-route="judge">Assess</a><a href="#/watch" data-route="watch">Watch</a><a href="#/lab" data-route="lab">Challenge Lab</a><a href="#/developers" data-route="developers">Developers</a></nav>
 <div class="badge-wrap" role="status" aria-live="polite"><span class="badge badge-UNKNOWN" id="live-badge" title="Health not confirmed"><span class="badge-dot" aria-hidden="true"></span><span class="badge-text">UNKNOWN</span></span></div>
 </div></header>
-<main id="main" tabindex="-1"><div class="view" id="boot-note"><p class="muted">Starting the interface… If this message stays, the interface did not start: JavaScript is off, or a file failed its integrity check and nothing was executed.</p></div><noscript><div class="view"><p>The SENTINEL interface needs JavaScript. The REST API is documented in docs/API.md of the project repository (publication pending); service health is at /api/v1/health.</p></div></noscript></main>
+<main id="main" tabindex="-1"><div class="view" id="boot-note"><p class="muted">Starting the interface… If this message stays, the interface did not start: JavaScript is off, or a file failed its integrity check and nothing was executed.</p></div><noscript><div class="view"><p>The SENTINEL interface needs JavaScript. The REST API is documented in docs/API.md of the <a href="https://github.com/mekusimeku/meku-sentinel" rel="noopener noreferrer external" target="_blank">project repository</a>; service health is at /api/v1/health.</p></div></noscript></main>
 <footer class="site-footer"><div class="wrap footer-inner">
 <p><strong>MEKU SI · SENTINEL</strong> — a decision firewall. It never trades, holds keys, signs transactions or moves funds. Not financial advice.</p>
 <p class="small">On-chain data provided by GeckoTerminal · Powered by CoinGecko API. Chain data: Solana mainnet RPC. Not affiliated with or endorsed by CoinGecko, Superteam or Solana Foundation.</p>
@@ -100,7 +100,7 @@
   -H 'authorization: Bearer &lt;SESSION_TOKEN&gt;' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1.0.0"}}}'</code></pre></div>
 <p>Tools: <span class="mono">sentinel_assess</span> · <span class="mono">sentinel_get_assessment</span> · <span class="mono">sentinel_watch_start</span> · <span class="mono">sentinel_watch_status</span> · <span class="mono">sentinel_watch_stop</span> · <span class="mono">sentinel_receipt_verify</span></p>
-<p>Local agents: the stdio server in <span class="mono">packages/mcp-stdio</span> (official MCP TypeScript SDK) bridges the same tools to this REST API. Launch instructions are in the repository README (publication pending).</p>
+<p>Local agents: the stdio server in <span class="mono">packages/mcp-stdio</span> (official MCP TypeScript SDK) bridges the same tools to this REST API. Launch instructions are in the <a href="https://github.com/mekusimeku/meku-sentinel#readme" rel="noopener noreferrer external" target="_blank">repository README</a>.</p>
 <p class="small muted">No signing, wallet or trading tool exists. Tool results carry structuredContent, a text summary and provider provenance.</p>
 </section>
 <section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">03</span><h2>Verify a receipt yourself</h2><p class="section-sub">Do not trust this page: verify independently.</p></header>
@@ -112,8 +112,7 @@
 <li>Check issuedAt, expiresAt and the maximum TTL against trusted time, then ask <span class="mono">/api/v1/receipts/:id/status</span>: state must be CURRENT at the latest revision with the policy still current.</li>
 <li>Refuse on any failure, including network errors. Only ALLOW permits the hypothetical action.</li>
 </ol>
-<div class="code"><pre tabindex="0"><code># repository publication pending
-git clone https://github.com/mekusimeku/meku-sentinel
+<div class="code"><pre tabindex="0"><code>git clone https://github.com/mekusimeku/meku-sentinel
 cd meku-sentinel &amp;&amp; pnpm install --frozen-lockfile
 # reference consumer CLI (see packages/client for arguments)
 node packages/client/src/cli.ts verify</code></pre></div>
@@ -127,7 +126,7 @@ node packages/client/src/cli.ts verify</code></pre></div>
 </dl></section>
 <section class="block"><header class="section-head"><span class="section-index" aria-hidden="true">05</span><h2>Links, privacy and terms</h2></header>
 <ul class="plain">
-<li>Source code: github.com/mekusimeku/meku-sentinel (publication pending)</li>
+<li>Source code: <a href="https://github.com/mekusimeku/meku-sentinel" rel="noopener noreferrer external" target="_blank">github.com/mekusimeku/meku-sentinel</a></li>
 <li>Market data: <a href="https://www.coingecko.com/en/api" rel="noopener noreferrer external" target="_blank">CoinGecko API</a> (GeckoTerminal onchain DEX data), shown with attribution.</li>
 <li>Model Context Protocol: <a href="https://modelcontextprotocol.io" rel="noopener noreferrer external" target="_blank">modelcontextprotocol.io</a></li>
 <li>Demo video: not yet published.</li>

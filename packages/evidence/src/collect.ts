@@ -91,6 +91,14 @@ interface RpcOutcomes {
   supplyViaParsed?: boolean;
 }
 
+/** Cooldown after a fallback RPC endpoint refuses getGenesisHash with HTTP 403 or 429 (stops repeated fallback thrashing). */
+export const RPC_FALLBACK_COOLDOWN_MS = 5 * 60_000;
+
+function rpcRefusalStatus(r: RpcCallResult | null | undefined): 403 | 429 | null {
+  if (!r || r.ok || r.transport?.outcome !== 'HTTP_ERROR') return null;
+  return r.transport.httpStatus === 403 || r.transport.httpStatus === 429 ? r.transport.httpStatus : null;
+}
+
 async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCallRecord[]): Promise<RpcOutcomes> {
   if (ctx.rpcUrl === null) {
     const refused = { ok: false as const, status: 'ERROR' as const, note: 'refused: Solana RPC URL must be an https URL without credentials', fetchedAtMs: null };
@@ -101,9 +109,9 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   if (urls.length === 1) {
     const url = urls[0]!;
     const [g, a, s, l] = await Promise.all([
-      rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls),
-      rpcCall(ctx.env, url, 'getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2, ctx.rpcMaxBody, calls),
-      rpcCall(ctx.env, url, 'getTokenSupply', [mint, cfg], 3, ctx.rpcMaxBody, calls),
+      rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, { coreHealthOnRefusal: true }),
+      rpcCall(ctx.env, url, 'getAccountInfo', [mint, { encoding: 'base64', commitment: RPC_COMMITMENT }], 2, ctx.rpcMaxBody, calls, { coreHealthOnRefusal: true }),
+      rpcCall(ctx.env, url, 'getTokenSupply', [mint, cfg], 3, ctx.rpcMaxBody, calls, { coreHealthOnRefusal: true }),
       rpcCall(ctx.env, url, 'getTokenLargestAccounts', [mint, cfg], 4, ctx.rpcMaxBody, calls),
     ]);
     return { genesis: fromRpc(g, normalizeGenesis), account: fromRpc(a, normalizeAccountInfo), supply: fromRpc(s, normalizeTokenSupply), largest: fromRpc(l, normalizeLargestAccounts) };
@@ -112,14 +120,50 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   // often answer genesis but refuse data methods from serverless egress (403/429), so each method tries the next proven
   // endpoint. An endpoint that cannot prove mainnet is never used for mint data (no devnet / unknown-network fallback).
   const proven = new Map<string, Promise<boolean>>();
+  const cooldown = ctx.rpcFallbackCooldown;
+  const isCooledDown = (idx: number, url: string): boolean => {
+    if (idx === 0 || !cooldown) return false;
+    const until = cooldown.get(url);
+    return until !== undefined && ctx.env.clock.now() < until;
+  };
+  const hasLaterEndpoint = (idx: number): boolean => {
+    for (let j = idx + 1; j < urls.length; j++) {
+      if (!isCooledDown(j, urls[j]!)) return true;
+    }
+    return false;
+  };
   let genesis: Outcome<{ genesisHash: string; matchesMainnet: boolean }> | null = null;
-  const prove = (url: string): Promise<boolean> => {
+  const prove = (url: string, heavyOnly: boolean): Promise<boolean> => {
     let p = proven.get(url);
     if (!p) {
+      const idx = urls.indexOf(url);
+      if (isCooledDown(idx, url)) {
+        p = Promise.resolve(false);
+        proven.set(url, p);
+        return p;
+      }
       // Proving an endpoint must not stall the chain: with another endpoint configured, a 429 or a slow answer fails fast.
-      p = rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, { failoverAvailable: urls.indexOf(url) < urls.length - 1 }).then((r) => {
+      // When a fallback endpoint is proved only for the heavy getTokenLargestAccounts read, its failures do not trip the circuit
+      // or degrade core RPC health while the primary is healthy. On the last available endpoint for a core read, a 403/429
+      // refusal bumps last_core_failure_at directly in the single per-attempt budget.report() call.
+      const exempt = idx > 0 && heavyOnly;
+      const laterAvailable = hasLaterEndpoint(idx);
+      p = rpcCall(ctx.env, url, 'getGenesisHash', [], 1, ctx.rpcMaxBody, calls, {
+        failoverAvailable: idx < urls.length - 1,
+        ...(exempt ? { circuitExempt: true, healthExempt: true } : {}),
+        coreHealthOnRefusal: !heavyOnly && !laterAvailable,
+      }).then((r) => {
+        const ref = rpcRefusalStatus(r);
+        if (ref !== null && idx > 0 && cooldown) {
+          if (cooldown.size >= 32 && !cooldown.has(url)) {
+            const oldest = cooldown.keys().next().value;
+            if (oldest !== undefined) cooldown.delete(oldest);
+          }
+          cooldown.set(url, ctx.env.clock.now() + RPC_FALLBACK_COOLDOWN_MS);
+        }
         const g = fromRpc(r, normalizeGenesis);
         const ok = g.ok && g.value.matchesMainnet;
+        if (ok && cooldown) cooldown.delete(url);
         if (ok || genesis === null || !genesis.ok) genesis = g;
         return ok;
       });
@@ -130,11 +174,17 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
   const withFailover = async (method: 'getAccountInfo' | 'getTokenSupply' | 'getTokenLargestAccounts', params: unknown[], id: number, routeVariant?: 'jsonParsed'): Promise<RpcCallResult | null> => {
     let last: RpcCallResult | null = null;
     let rateLimited: string | null = null;
+    const heavyOnly = method === 'getTokenLargestAccounts';
     for (const [i, url] of urls.entries()) {
-      if (!(await prove(url))) continue;
+      if (!(await prove(url, heavyOnly))) continue;
       // Fail fast (no 429 retry, short attempt) only while a later endpoint can still be tried.
       const failoverAvailable = i < urls.length - 1;
-      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable, routeVariant });
+      const laterAvailable = hasLaterEndpoint(i);
+      const r = await rpcCall(ctx.env, url, method, params, id, ctx.rpcMaxBody, calls, {
+        failoverAvailable,
+        routeVariant,
+        coreHealthOnRefusal: !heavyOnly && !laterAvailable,
+      });
       if (r.ok) return r;
       last = r;
       if (failoverAvailable && rateLimited === null && r.transport?.httpStatus === 429) rateLimited = url;
@@ -144,7 +194,11 @@ async function collectRpc(ctx: EvidenceContext, mint: string, calls: ProviderCal
     // three fallbacks could not prove mainnet). The first proven endpoint that only rate-limited gets one ordinary attempt with
     // the normal 429 backoff, bounded by the collection deadline like every other request.
     if (rateLimited !== null) {
-      const r = await rpcCall(ctx.env, rateLimited, method, params, id, ctx.rpcMaxBody, calls, { failoverAvailable: false, routeVariant });
+      const r = await rpcCall(ctx.env, rateLimited, method, params, id, ctx.rpcMaxBody, calls, {
+        failoverAvailable: false,
+        routeVariant,
+        coreHealthOnRefusal: !heavyOnly,
+      });
       if (r.ok) return r;
       last = r;
     }

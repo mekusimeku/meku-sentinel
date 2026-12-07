@@ -229,6 +229,39 @@ export class Store {
     return n;
   }
 
+  /**
+   * Principal revocation sweep, in the caller's transaction: stops every ACTIVE watch owned by `principal` (cleaning up
+   * `watch_owners` and announcing WATCH_STOPPED / RECEIPT_REVOKED) and revokes every current unexpired ALLOW receipt (plus
+   * active watch receipts) owned by `principal`. Idempotent.
+   */
+  revokePrincipalInTx(principal: string, reason: string, now: number): { watchesStopped: number; receiptsRevoked: number } {
+    let watchesStopped = 0;
+    let receiptsRevoked = 0;
+    const active = this.db.all<{ id: string; subject_key: string }>(
+      "SELECT id, subject_key FROM watches WHERE principal = ? AND lifecycle = 'ACTIVE'", principal);
+    for (const w of active) {
+      const n = this.db.run("UPDATE watches SET lifecycle = 'STOPPED', stopped_at = ?, next_check_at = NULL WHERE id = ? AND lifecycle = 'ACTIVE'", now, w.id);
+      this.db.run('DELETE FROM watch_owners WHERE watch_id = ?', w.id);
+      if (n === 0) continue;
+      watchesStopped++;
+      const rev = this.subjectRevision(w.subject_key);
+      const rid = this.revokeSubjectInTx(w.subject_key, reason, now, w.id);
+      if (rid) {
+        receiptsRevoked++;
+        this.appendEventInTx(w.id, 'RECEIPT_REVOKED', rev, { receiptId: rid, reason }, now);
+      }
+      this.appendEventInTx(w.id, 'WATCH_STOPPED', rev, { at: new Date(now).toISOString(), reason }, now);
+    }
+    const subjects = this.db.all<{ subject_key: string }>(
+      `SELECT s.subject_key AS subject_key FROM subjects s JOIN receipts r ON r.id = s.current_receipt_id
+       WHERE s.principal = ? AND r.revoked_at IS NULL AND r.decision = 'ALLOW' AND r.expires_at > ?`,
+      principal, now);
+    for (const s of subjects) {
+      if (this.revokeSubjectInTx(s.subject_key, reason, now, null)) receiptsRevoked++;
+    }
+    return { watchesStopped, receiptsRevoked };
+  }
+
   receiptStatus(receiptId: string, now: number, currentPolicyHash: string): ReceiptStatus | null {
     const r = this.db.first<{ subject_key: string; revision: number; decision: Decision; issued_at: number; expires_at: number; policy_hash: string; revoked_at: number | null; revoked_reason: string | null; superseded_by: string | null }>(
       'SELECT subject_key, revision, decision, issued_at, expires_at, policy_hash, revoked_at, revoked_reason, superseded_by FROM receipts WHERE id = ?', receiptId);

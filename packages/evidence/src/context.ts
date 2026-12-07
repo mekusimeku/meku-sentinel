@@ -26,6 +26,8 @@ export interface EvidenceContext {
   cg: CgSession;
   rpcUrl: string | null; // null => refused configuration
   rpcUrls: string[]; // validated ordered endpoints (primary first); empty => refused configuration
+  /** Optional negative-cache map (fallback URL -> cooldown expiry ms) supplied by long-lived callers. */
+  rpcFallbackCooldown?: Map<string, number>;
   cgMaxBody: number;
   rpcMaxBody: number;
   iso(ms?: number | null): string;
@@ -84,6 +86,7 @@ export function buildContext(deps: EvidenceDeps): EvidenceContext {
     cg,
     rpcUrl: rpcUrls[0] ?? null,
     rpcUrls,
+    ...(deps.solana.fallbackCooldown ? { rpcFallbackCooldown: deps.solana.fallbackCooldown } : {}),
     cgMaxBody: cap !== undefined && cap > 0 ? cap : DEFAULT_CG_MAX_BODY_BYTES,
     rpcMaxBody: cap !== undefined && cap > 0 ? cap : DEFAULT_RPC_MAX_BODY_BYTES,
     iso: (ms) => toRfc3339(ms ?? deps.clock.now()),
