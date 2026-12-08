@@ -45,6 +45,11 @@ export interface Env {
   SOLANA_DEVNET_RPC_API_KEY?: string;
   /** Plain var, not a secret: the header name the provider expects for that key (default `x-api-key`). */
   SOLANA_DEVNET_RPC_API_KEY_HEADER?: string;
+  /**
+   * Plain var: devnet tx assessments per hour for ALL guest sessions together (0..3600, default 120; `0` = API key
+   * required). Bounds the devnet RPC calls anonymous callers can cause; partner API keys keep their own per-key cap.
+   */
+  SENTINEL_DEVNET_TX_GUEST_PER_HOUR?: string;
 }
 
 export interface Settings {

@@ -211,7 +211,7 @@ describe('devnet tx signer: live guard at the moment of signing', () => {
     // The receipt carries the revision the decision was evaluated under; a malformed revision is never signed.
     const other = await signDevnetTxDecisionGuarded({ ...decision, policyRevision: 'sentinel-devnet-tx-v2' }, w.deps);
     expect(other.receipt.policyRevision).toBe('sentinel-devnet-tx-v2');
-    for (const bad of ['bad revision with spaces', 'revé', 'x'.repeat(129), '']) {
+    for (const bad of ['bad revision with spaces', 'rev\u00e9', 'x'.repeat(129), '']) {
       let threw = false;
       try {
         await signDevnetTxDecisionGuarded({ ...decision, policyRevision: bad }, w.deps);

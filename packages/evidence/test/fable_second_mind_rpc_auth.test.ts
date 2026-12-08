@@ -192,7 +192,7 @@ describe('D-07 provider key: host binding', () => {
       `https://${RPC_HOST}./`, // trailing-dot variant
       `https://${RPC_HOST}:8443/`, // other port
       `https://${RPC_HOST.replace('provider', 'prov1der')}/`, // typo-squat
-      `https://${RPC_HOST.replace('e', 'е')}/`, // Cyrillic homoglyph (punycode host)
+      `https://${RPC_HOST.replace('e', '\u0435')}/`, // Cyrillic homoglyph (punycode host)
       `wss://${RPC_HOST}/`,
       'https://api.devnet.solana.com/',
       'not a url',
@@ -255,7 +255,7 @@ describe('D-07 provider key: host binding', () => {
       'has space in the middle 0123456789',
       'line\nbreak-in-the-middle-0123456789',
       'tab\tin-the-middle-0123456789',
-      'non-ascii-é-0123456789abcdef',
+      'non-ascii-\u00e9-0123456789abcdef',
       'x'.repeat(513),
       12345678901234,
       { key: RPC_KEY },

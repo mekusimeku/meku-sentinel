@@ -6,6 +6,7 @@ import {
 } from '@sentinel/contracts';
 import type { SignedDevnetTxReceipt } from '@sentinel/receipts';
 import { signDevnetTxDecisionGuarded } from './devnet-tx-signing';
+import { devnetTxLimitsFor, resolveDevnetTxGuestCap } from './devnet-tx-limits';
 import {
   MAX_DEVNET_STOP_EPOCH_STEP,
   MAX_DEVNET_STOP_EPOCH_VALUE,
@@ -1166,14 +1167,8 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   private devnetTxLimits(p: Principal): Limit[] {
-    if (p.kind === 'api_key' && p.limits) {
-      return [{ key: `rl:devnet_tx:${p.sessionId}`, cap: p.limits.assessmentsPerHour, message: 'API key devnet tx assessment quota reached' }];
-    }
-    return [
-      { key: `rl:devnet_tx:${p.sessionId}`, cap: ASSESSMENTS_PER_SESSION_PER_HOUR, message: 'session devnet tx assessment quota reached' },
-      { key: `rl:devnet_tx:cli:${bucketOf(p)}`, cap: ASSESSMENTS_PER_CLIENT_PER_HOUR, message: 'devnet tx assessment quota for this client address (IPv6 /64 or IPv4 address) reached' },
-      { key: `rl:devnet_tx:net:${networkOf(p)}`, cap: ASSESSMENTS_PER_NETWORK_PER_HOUR, message: 'devnet tx assessment quota for this network (IPv6 /48 or IPv4 /24) reached' },
-    ];
+    // S2-02: guest sessions additionally share one hourly ceiling (devnet-tx-limits.ts); API keys keep their own cap.
+    return devnetTxLimitsFor(p, resolveDevnetTxGuestCap(this.env.SENTINEL_DEVNET_TX_GUEST_PER_HOUR));
   }
 
   async devnetTxGuardState(
