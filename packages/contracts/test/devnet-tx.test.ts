@@ -3,7 +3,10 @@ import {
   DEVNET_TX_DEFAULT_ALLOWED_PROGRAMS,
   DEVNET_TX_MAX_MEMO_BYTES,
   DEVNET_TX_MAX_MESSAGE_BYTES,
+  DEVNET_TX_MAX_PRIORITY_FEE_LAMPORTS,
+  PHANTOM_LIGHTHOUSE_PROGRAM_ID,
   SENTINEL_DEVNET_TX_SCHEMA_VERSION,
+  SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
   SOLANA_DEVNET_GENESIS_HASH,
   SOLANA_MEMO_PROGRAM_ID,
   SOLANA_MEMO_V1_PROGRAM_ID,
@@ -657,5 +660,155 @@ describe('validateDevnetTxAssessmentRequest & validateDevnetTxAssessmentDecision
     expect(
       validateDevnetTxAssessmentDecision({ ...goodAllow, decision: 'DENY', reasonCodes: ['KILL_SWITCH_ACTIVE'] }).ok,
     ).toBe(true);
+  });
+});
+
+describe('Phantom iOS wallet guardrail wire decoders (V34: +52-byte Lighthouse & ComputeBudget)', () => {
+  function cbSetCuLimit(units: number): Uint8Array {
+    const b = new Uint8Array(5);
+    b[0] = 2;
+    new DataView(b.buffer).setUint32(1, units, true);
+    return b;
+  }
+
+  function cbSetCuPrice(microLamports: bigint): Uint8Array {
+    const b = new Uint8Array(9);
+    b[0] = 3;
+    new DataView(b.buffer).setBigUint64(1, microLamports, true);
+    return b;
+  }
+
+  function lhAssertAccountInfoMultiLamportsAndOwner(minLamports: bigint): Uint8Array {
+    // Exact 16-byte Lighthouse AssertAccountInfoMulti([Lamports >= minLamports, KnownOwner == System])
+    const b = new Uint8Array(16);
+    b[0] = 6; // AssertAccountInfoMulti
+    b[1] = 0; // LogLevel::Silent
+    b[2] = 2; // LEB128Vec len = 2
+    b[3] = 0; // AccountInfoAssertion::Lamports
+    new DataView(b.buffer).setBigUint64(4, minLamports, true);
+    b[12] = 4; // IntegerOperator::GreaterThanOrEqual
+    b[13] = 3; // AccountInfoAssertion::KnownOwner
+    b[14] = 0; // KnownProgram::System
+    b[15] = 0; // EquatableOperator::Equal
+    return b;
+  }
+
+  it('decodes exact +52-byte (304 -> 356 msg / 369 -> 421 wire) Phantom Lighthouse AssertAccountInfoMulti and ComputeBudget pairs', () => {
+    const memoBytes = new TextEncoder().encode('task:task-ios-devnet-1796744699381|corr:corr-ios-devnet-1796744699381');
+    const baseMsg = buildMessageBytes({
+      version: 'legacy',
+      header: [1, 0, 2],
+      accountKeys: [FEE_PAYER, HUMAN_WALLET, FEE_TREASURY, SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID],
+      instructions: [
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemTransferData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemTransferData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: memoBytes },
+      ],
+    });
+    expect(baseMsg.length).toBe(304); // 1 + 64 + 304 = 369 wire bytes
+
+    const lhMsg = buildMessageBytes({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemTransferData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemTransferData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: memoBytes },
+        { programIdIndex: 5, accountIndices: [0], data: lhAssertAccountInfoMultiLamportsAndOwner(479_995_000n) },
+      ],
+    });
+    expect(lhMsg.length).toBe(356); // 1 + 64 + 356 = 421 wire bytes (+52 bytes exact!)
+    const parsedLh = parseSolanaTransactionMessage(lhMsg);
+    expect(parsedLh.ok).toBe(true);
+    if (parsedLh.ok) {
+      expect(parsedLh.value.lighthouseAssertions).toEqual([
+        { instructionIndex: 3, discriminator: 6, logLevel: 0, accounts: [FEE_PAYER], dataLength: 16 },
+      ]);
+      expect(parsedLh.value.writableAccounts).toEqual([FEE_PAYER, HUMAN_WALLET, FEE_TREASURY]);
+    }
+
+    const cbMsg = buildMessageBytes({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 5, accountIndices: [], data: cbSetCuLimit(200_000) },
+        { programIdIndex: 5, accountIndices: [], data: cbSetCuPrice(1_000n) },
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemTransferData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemTransferData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: memoBytes },
+      ],
+    });
+    expect(cbMsg.length).toBe(356); // 1 + 64 + 356 = 421 wire bytes (+52 bytes exact!)
+    const parsedCb = parseSolanaTransactionMessage(cbMsg);
+    expect(parsedCb.ok).toBe(true);
+    if (parsedCb.ok) {
+      expect(parsedCb.value.computeBudgetInstructions).toHaveLength(2);
+      expect(parsedCb.value.estimatedPriorityFeeLamports).toBe(200n);
+      expect(parsedCb.value.estimatedPriorityFeeLamports <= DEVNET_TX_MAX_PRIORITY_FEE_LAMPORTS).toBe(true);
+    }
+  });
+
+  it('rejects Lighthouse MemoryWrite (0), MemoryClose (1), writable guardrail programs, and priority-fee drains', () => {
+    for (const forbiddenDisc of [0, 1, 18]) {
+      const badLh = buildMessageBytes({
+        version: 'legacy',
+        header: [1, 0, 3],
+        accountKeys: [
+          FEE_PAYER,
+          HUMAN_WALLET,
+          FEE_TREASURY,
+          SOLANA_SYSTEM_PROGRAM_ID,
+          SOLANA_MEMO_PROGRAM_ID,
+          PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+        ],
+        instructions: [
+          { programIdIndex: 3, accountIndices: [0, 1], data: systemTransferData(950n) },
+          { programIdIndex: 3, accountIndices: [0, 2], data: systemTransferData(50n) },
+          { programIdIndex: 5, accountIndices: [0], data: new Uint8Array([forbiddenDisc, 0, 1, 0]) },
+        ],
+      });
+      const r = parseSolanaTransactionMessage(badLh);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe('UNSUPPORTED_LIGHTHOUSE_INSTRUCTION');
+    }
+
+    // Priority fee drain: 1,400,000 CU * 1,000,000 microLamports/CU = 1,400,000 lamports > 1,000,000 cap
+    const drainCb = buildMessageBytes({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 5, accountIndices: [], data: cbSetCuLimit(1_400_000) },
+        { programIdIndex: 5, accountIndices: [], data: cbSetCuPrice(1_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemTransferData(950n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemTransferData(50n) },
+      ],
+    });
+    const rDrain = parseSolanaTransactionMessage(drainCb);
+    expect(rDrain.ok).toBe(false);
+    if (!rDrain.ok) expect(rDrain.code).toBe('COMPUTE_BUDGET_FEE_CAP_EXCEEDED');
   });
 });
