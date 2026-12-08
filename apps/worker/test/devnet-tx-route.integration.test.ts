@@ -422,4 +422,183 @@ describe('POST /api/v1/tx-assessments (real workerd + SentinelCore DO)', () => {
     expect(revRes.ok).toBe(false);
     expect(revRes.error?.code).toBe('UNAUTHORIZED');
   });
+
+  it('synchronizes devnet STOP epoch monotonically via least-privilege sync token, exposes read-only guard, blocks downgrades & preserves kill-switch supremacy', async () => {
+    // Dynamic assembly keeps literal 43-char tokens out of tracked source (secret-scan hygiene)
+    const SYNC_TOKEN = ['sntsync', 'testSyncTokenNotReal00000000000000000000001'].join('_');
+    const createKey = await callWorker('/api/v1/admin/keys', jsonInit('POST', { label: 'neura-devnet-sync-test', scope: 'assess', tier: 'partner' }, ADMIN_TOKEN));
+    expect(createKey.status).toBe(201);
+    const { apiKey } = (await createKey.json()) as { apiKey: string };
+
+    const syncEnv: Partial<Env> = {
+      SOLANA_DEVNET_RPC_URL: DEVNET_RPC_URL,
+      SENTINEL_DEVNET_STOP_EPOCH: '1',
+      SENTINEL_DEVNET_STOP_SYNC_TOKEN: SYNC_TOKEN,
+      SENTINEL_LIVE_ENABLED: 'false',
+    };
+
+    // 1. Read-only guard rejects unauthenticated (401) and reports activeStopEpoch=1 for partner API key
+    const rUnauthGuard = await callWorker('/api/v1/tx-assessments/guard', { method: 'GET' }, syncEnv);
+    expect(rUnauthGuard.status).toBe(401);
+
+    const rGuard1 = await callWorker('/api/v1/tx-assessments/guard', {
+      method: 'GET',
+      headers: { 'x-sentinel-api-key': apiKey },
+    }, syncEnv);
+    expect(rGuard1.status).toBe(200);
+    expect(rGuard1.headers.get('cache-control')).toBe('no-store');
+    expect(await rGuard1.json()).toMatchObject({
+      ok: true,
+      cluster: 'devnet',
+      activeStopEpoch: 1,
+      killSwitchActive: false,
+    });
+
+    // 2. Reproduce exact iPhone V29 mismatch: NEURA sends stopEpoch=7 while SENTINEL is at 1 -> DENY STALE_STOP_EPOCH
+    const { request: reqEpoch7, messageBytes: msg7 } = buildTxRequest({ mode: 'STANDARD_95_5', stopEpoch: 7 });
+    const rBeforeSync = await callWorker('/api/v1/tx-assessments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sentinel-api-key': apiKey },
+      body: JSON.stringify(reqEpoch7),
+    }, syncEnv);
+    expect(rBeforeSync.status).toBe(200);
+    const dBeforeSync = (await rBeforeSync.json()) as TxAssessmentPayload;
+    expect(dBeforeSync.ok).toBe(false);
+    expect(dBeforeSync.receipt.decision).toBe('DENY');
+    expect(dBeforeSync.receipt.reasonCodes).toEqual(['STALE_STOP_EPOCH']);
+    expect(dBeforeSync.receipt.stopEpoch).toBe(1);
+
+    // 3. Least-privilege enforcement on POST /api/v1/tx-assessments/stop-epoch
+    const rSyncUnauth = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 7 }), syncEnv);
+    expect(rSyncUnauth.status).toBe(401);
+    const rSyncApiKeyDenied = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 7 }, apiKey), syncEnv);
+    expect(rSyncApiKeyDenied.status).toBe(401);
+    const rSyncDisabled = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 7 }, SYNC_TOKEN), {
+      ...syncEnv,
+      SENTINEL_DEVNET_STOP_SYNC_TOKEN: undefined,
+      SENTINEL_ADMIN_TOKEN: undefined,
+    });
+    expect(rSyncDisabled.status).toBe(503);
+
+    // Dedicated sync token CANNOT call admin kill-switch or admin key management
+    const rSyncCannotKill = await callWorker('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: true }, SYNC_TOKEN), syncEnv);
+    expect(rSyncCannotKill.status).toBe(403);
+    const rSyncCannotKeys = await callWorker('/api/v1/admin/keys', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${SYNC_TOKEN}` },
+    }, syncEnv);
+    expect(rSyncCannotKeys.status).toBe(401);
+
+    // 4. Authorized monotonic advance 1 -> 7 persists in DO SQLite (even with env floor='1')
+    const rAdvance7 = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 7, reason: 'neura-sync-7' }, SYNC_TOKEN), syncEnv);
+    expect(rAdvance7.status).toBe(200);
+    expect(await rAdvance7.json()).toMatchObject({
+      ok: true,
+      cluster: 'devnet',
+      advanced: true,
+      previousStopEpoch: 1,
+      activeStopEpoch: 7,
+      killSwitchActive: false,
+    });
+
+    // Idempotent repeat at 7
+    const rRepeat7 = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 7 }, SYNC_TOKEN), syncEnv);
+    expect(rRepeat7.status).toBe(200);
+    expect(await rRepeat7.json()).toMatchObject({ ok: true, advanced: false, activeStopEpoch: 7 });
+
+    // Read-only guard reflects persistent activeStopEpoch=7
+    const rGuard7 = await callWorker('/api/v1/tx-assessments/guard', {
+      method: 'GET',
+      headers: { 'x-sentinel-api-key': apiKey },
+    }, syncEnv);
+    expect(rGuard7.status).toBe(200);
+    expect(await rGuard7.json()).toMatchObject({ ok: true, activeStopEpoch: 7, killSwitchActive: false });
+
+    // Now stopEpoch=7 -> signed Ed25519 ALLOW verifiable at expectedStopEpoch=7
+    const rAllow7 = await callWorker('/api/v1/tx-assessments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sentinel-api-key': apiKey },
+      body: JSON.stringify(reqEpoch7),
+    }, syncEnv);
+    expect(rAllow7.status).toBe(200);
+    const dAllow7 = (await rAllow7.json()) as TxAssessmentPayload;
+    expect(dAllow7.ok).toBe(true);
+    expect(dAllow7.receipt.decision).toBe('ALLOW');
+    expect(dAllow7.receipt.stopEpoch).toBe(7);
+    expect(dAllow7.receipt.coinGeckoUsed).toBe(false);
+
+    const keySet = (await (await callWorker('/.well-known/sentinel-keys.json')).json()) as KeySet;
+    const v7 = await verifyDevnetTxReceiptForAction({
+      receipt: dAllow7.receipt,
+      signatureBase64: dAllow7.signature,
+      publicKeyJwkOrBytes: keySet,
+      expectedTxMessageBytes: msg7,
+      expectedStopEpoch: 7,
+      nowMs: Date.now(),
+    });
+    expect(v7.ok).toBe(true);
+
+    // Stale stopEpoch=6 is rejected fail-closed with STALE_STOP_EPOCH (activeStopEpoch=7)
+    const { request: reqEpoch6 } = buildTxRequest({ mode: 'STANDARD_95_5', stopEpoch: 6 });
+    const rStale6 = await callWorker('/api/v1/tx-assessments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sentinel-api-key': apiKey },
+      body: JSON.stringify(reqEpoch6),
+    }, syncEnv);
+    const dStale6 = (await rStale6.json()) as TxAssessmentPayload;
+    expect(dStale6.ok).toBe(false);
+    expect(dStale6.receipt.reasonCodes).toEqual(['STALE_STOP_EPOCH']);
+    expect(dStale6.receipt.stopEpoch).toBe(7);
+
+    // 5. Downgrade strictly forbidden (409 STALE_STOP_EPOCH) & huge step DoS rejected (400)
+    const rDowngrade = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 6 }, SYNC_TOKEN), syncEnv);
+    expect(rDowngrade.status).toBe(409);
+    expect(await rDowngrade.json()).toMatchObject({
+      ok: false,
+      error: { code: 'STALE_STOP_EPOCH' },
+      activeStopEpoch: 7,
+      requestedStopEpoch: 6,
+    });
+    const rHugeJump = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 50_000 }, SYNC_TOKEN), syncEnv);
+    expect(rHugeJump.status).toBe(400);
+
+    // 6. Kill-switch supremacy: engaging adminKillSwitch bumps devnet_stop_epoch 7 -> 8 atomically,
+    //    sync CANNOT clear killSwitch, and post-release epoch 7 stays permanently invalidated!
+    const ksOn = await callWorker('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: true }, ADMIN_TOKEN), syncEnv);
+    expect(ksOn.status).toBe(200);
+
+    const rGuardKs = await callWorker('/api/v1/tx-assessments/guard', {
+      method: 'GET',
+      headers: { 'x-sentinel-api-key': apiKey },
+    }, syncEnv);
+    expect(await rGuardKs.json()).toMatchObject({ ok: true, activeStopEpoch: 8, killSwitchActive: true });
+
+    // Advancing floor to 9 while kill switch is ON keeps killSwitchActive=true and still DENYs assessment
+    const rAdvance9Ks = await callWorker('/api/v1/tx-assessments/stop-epoch', jsonInit('POST', { stopEpoch: 9 }, SYNC_TOKEN), syncEnv);
+    expect(rAdvance9Ks.status).toBe(200);
+    expect(await rAdvance9Ks.json()).toMatchObject({ ok: true, activeStopEpoch: 9, killSwitchActive: true });
+
+    const { request: reqEpoch9 } = buildTxRequest({ mode: 'STANDARD_95_5', stopEpoch: 9 });
+    const rDeniedKs = await callWorker('/api/v1/tx-assessments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sentinel-api-key': apiKey },
+      body: JSON.stringify(reqEpoch9),
+    }, syncEnv);
+    const dDeniedKs = (await rDeniedKs.json()) as TxAssessmentPayload;
+    expect(dDeniedKs.ok).toBe(false);
+    expect(dDeniedKs.receipt.reasonCodes).toEqual(['KILL_SWITCH_ACTIVE']);
+
+    // Release kill switch -> activeStopEpoch stays 9, old epoch 7 remains rejected
+    const ksOff = await callWorker('/api/v1/admin/kill-switch', jsonInit('POST', { enabled: false }, ADMIN_TOKEN), syncEnv);
+    expect(ksOff.status).toBe(200);
+    const rOld7AfterKs = await callWorker('/api/v1/tx-assessments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sentinel-api-key': apiKey },
+      body: JSON.stringify(reqEpoch7),
+    }, syncEnv);
+    const dOld7AfterKs = (await rOld7AfterKs.json()) as TxAssessmentPayload;
+    expect(dOld7AfterKs.ok).toBe(false);
+    expect(dOld7AfterKs.receipt.reasonCodes).toEqual(['STALE_STOP_EPOCH']);
+    expect(dOld7AfterKs.receipt.stopEpoch).toBe(9);
+  });
 });

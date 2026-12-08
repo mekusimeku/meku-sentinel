@@ -5,7 +5,14 @@ import {
   type ReceiptStatus, type SignedReceipt, type StreamStatus, type WatchEvent, type WatchState,
 } from '@sentinel/contracts';
 import { buildDevnetTxReceipt, signDevnetTxReceipt, type SignedDevnetTxReceipt } from '@sentinel/receipts';
-import { parseDevnetStopEpochEnv, resolveDevnetTxPolicyRevision, type DevnetTxGuardState } from './devnet-tx-route';
+import {
+  MAX_DEVNET_STOP_EPOCH_STEP,
+  MAX_DEVNET_STOP_EPOCH_VALUE,
+  parseDevnetStopEpochEnv,
+  resolveDevnetTxPolicyRevision,
+  type DevnetStopEpochSyncResult,
+  type DevnetTxGuardState,
+} from './devnet-tx-route';
 import { COINGECKO_DEMO_HOST, COINGECKO_PRO_HOST, cgRequest, cgSession, defaultRandom, defaultSleep, type CgAuthFailure, type CgPlan, type SyntheticParams, type EvidenceBundle } from '@sentinel/evidence';
 import { Db } from './db';
 import { settings, type Env, type Settings } from './env';
@@ -662,6 +669,15 @@ export class SentinelCore extends DurableObject<Env> {
       const now = Date.now();
       const revoked = this.db.tx(() => {
         this.db.setMeta(KILL_SWITCH_META, enabled ? '1' : '0');
+        if (enabled) {
+          // When devnet STOP epoch tracking is active (>= 1), engaging SENTINEL's kill switch atomically
+          // advances `devnet_stop_epoch` by +1 so pre-kill-switch ALLOW receipts are permanently invalidated
+          // even after kill-switch release.
+          const currentDevnetEpoch = this.devnetActiveStopEpoch();
+          if (currentDevnetEpoch >= 1) {
+            this.db.setMeta('devnet_stop_epoch', String(currentDevnetEpoch + 1));
+          }
+        }
         return enabled ? this.store!.killSwitchSweepInTx(now) : 0;
       });
       if (enabled) this.stream?.close('kill switch');
@@ -1176,6 +1192,96 @@ export class SentinelCore extends DurableObject<Env> {
         activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
         policyRevision: opts?.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env),
       };
+    });
+  }
+
+  /** Read-only devnet STOP-epoch & kill-switch guard inspection (authenticated, zero quota consumption). */
+  async devnetTxGuardReadOnly(
+    environment: Environment,
+    p: Principal,
+    opts?: { envStopEpoch?: number; envPolicyRevision?: string },
+  ): Promise<RpcResult<DevnetTxGuardState>> {
+    return this.call(environment, () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx guard requires live issuer');
+      if (this.store!.principalRevoked(p.sessionId)) {
+        throw new ApiError('UNAUTHORIZED', 'credential was revoked');
+      }
+      return {
+        killSwitchActive: this.killSwitch(),
+        activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
+        policyRevision: opts?.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env),
+      };
+    });
+  }
+
+  /**
+   * Monotonically advances `meta['devnet_stop_epoch']` inside an atomic SQLite transaction.
+   * Strictly fail-closed:
+   *  - NEVER downgrades below activeStopEpoch (`stale: true` -> HTTP 409 STALE_STOP_EPOCH).
+   *  - NEVER clears or alters `kill_switch` (kill-switch supremacy preserved).
+   *  - Enforces bounded single-step advance (`<= MAX_DEVNET_STOP_EPOCH_STEP`) to prevent epoch-exhaustion DoS.
+   */
+  async syncDevnetStopEpoch(
+    environment: Environment,
+    opts: { requestedStopEpoch: number; envStopEpoch?: number; envPolicyRevision?: string },
+  ): Promise<RpcResult<DevnetStopEpochSyncResult>> {
+    return this.call(environment, () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet stop epoch sync requires live issuer');
+      const requested = opts?.requestedStopEpoch;
+      if (
+        typeof requested !== 'number' ||
+        !Number.isSafeInteger(requested) ||
+        requested < 1 ||
+        requested > MAX_DEVNET_STOP_EPOCH_VALUE
+      ) {
+        throw new ApiError('INVALID_REQUEST', `stopEpoch must be an integer 1..${MAX_DEVNET_STOP_EPOCH_VALUE}`);
+      }
+      const policyRevision = opts.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env);
+      return this.db.tx(() => {
+        const previousStopEpoch = this.devnetActiveStopEpoch(opts.envStopEpoch);
+        const killSwitchActive = this.killSwitch();
+        if (requested < previousStopEpoch) {
+          return {
+            ok: false,
+            stale: true,
+            advanced: false,
+            previousStopEpoch,
+            activeStopEpoch: previousStopEpoch,
+            requestedStopEpoch: requested,
+            killSwitchActive,
+            policyRevision,
+          };
+        }
+        if (requested - previousStopEpoch > MAX_DEVNET_STOP_EPOCH_STEP) {
+          throw new ApiError('INVALID_REQUEST', `devnet stopEpoch advance exceeds single-step safety bound (${MAX_DEVNET_STOP_EPOCH_STEP})`);
+        }
+        if (requested === previousStopEpoch) {
+          if (this.db.getMeta('devnet_stop_epoch') === null && previousStopEpoch > 0) {
+            this.db.setMeta('devnet_stop_epoch', String(previousStopEpoch));
+          }
+          return {
+            ok: true,
+            stale: false,
+            advanced: false,
+            previousStopEpoch,
+            activeStopEpoch: previousStopEpoch,
+            requestedStopEpoch: requested,
+            killSwitchActive,
+            policyRevision,
+          };
+        }
+        this.db.setMeta('devnet_stop_epoch', String(requested));
+        return {
+          ok: true,
+          stale: false,
+          advanced: true,
+          previousStopEpoch,
+          activeStopEpoch: requested,
+          requestedStopEpoch: requested,
+          killSwitchActive,
+          policyRevision,
+        };
+      });
     });
   }
 

@@ -203,6 +203,9 @@ export function extractCredential(req: Request): string | null {
 /** Accepted SENTINEL_ADMIN_TOKEN: 24..512 printable ASCII characters without spaces (0x21-0x7E). Anything else disables admin. */
 export const ADMIN_TOKEN_RE = /^[\x21-\x7e]{24,512}$/;
 
+/** Accepted SENTINEL_DEVNET_STOP_SYNC_TOKEN: least-privilege bearer token for monotonic devnet STOP-epoch sync (`sntsync_<43 base64url>`). */
+export const DEVNET_STOP_SYNC_TOKEN_RE = /^sntsync_[A-Za-z0-9_-]{43}$/;
+
 /**
  * Admin credential check. The admin bearer has its own parser (any printable ASCII, so `openssl rand -base64 32` or a
  * password-manager token works), and both sides are compared as SHA-256 digests in constant time (equal length, so the
@@ -215,4 +218,42 @@ export async function adminAuthorized(req: Request, secret: string | undefined):
   const given = m ? m[1]! : '';
   const [a, b] = await Promise.all([sha256Hex(`sentinel-admin:${given}`), sha256Hex(`sentinel-admin:${secret}`)]);
   return timingSafeEqual(a, b) && given.length > 0;
+}
+
+/**
+ * Least-privilege authorization for `POST /api/v1/tx-assessments/stop-epoch`.
+ * Accepts either the dedicated `SENTINEL_DEVNET_STOP_SYNC_TOKEN` (cannot touch kill-switch or API keys)
+ * or `SENTINEL_ADMIN_TOKEN` (operator fallback), compared in constant time via domain-separated SHA-256.
+ */
+export async function devnetStopSyncAuthorized(
+  req: Request,
+  syncSecret: string | undefined,
+  adminSecret: string | undefined,
+): Promise<{ configured: boolean; authorized: boolean }> {
+  const syncConfigured = typeof syncSecret === 'string' && DEVNET_STOP_SYNC_TOKEN_RE.test(syncSecret);
+  const adminConfigured = typeof adminSecret === 'string' && ADMIN_TOKEN_RE.test(adminSecret);
+  if (!syncConfigured && !adminConfigured) {
+    return { configured: false, authorized: false };
+  }
+  const h = req.headers.get('authorization');
+  const m = h && h.length <= 600 ? /^Bearer ([\x21-\x7e]{1,512})$/.exec(h) : null;
+  const given = m ? m[1]! : '';
+  if (!given) return { configured: true, authorized: false };
+
+  let ok = false;
+  if (syncConfigured) {
+    const [a, b] = await Promise.all([
+      sha256Hex(`sentinel-devnet-stop-sync:${given}`),
+      sha256Hex(`sentinel-devnet-stop-sync:${syncSecret}`),
+    ]);
+    if (timingSafeEqual(a, b)) ok = true;
+  }
+  if (adminConfigured) {
+    const [a, b] = await Promise.all([
+      sha256Hex(`sentinel-admin:${given}`),
+      sha256Hex(`sentinel-admin:${adminSecret}`),
+    ]);
+    if (timingSafeEqual(a, b)) ok = true;
+  }
+  return { configured: true, authorized: ok };
 }
