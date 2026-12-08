@@ -11,6 +11,8 @@
 import {
   ApiError,
   SOLANA_DEVNET_GENESIS_HASH,
+  exactKeys,
+  isPlainObject,
   validateDevnetTxAssessmentRequest,
   type DevnetTxAssessmentDecision,
   type FetchLike,
@@ -22,13 +24,50 @@ import type { Env } from './env';
 import { json } from './http';
 
 export const DEFAULT_DEVNET_TX_POLICY_REVISION = 'devnet-tx-policy-v1' as const;
+export const MAX_DEVNET_STOP_EPOCH_VALUE = 1_000_000_000;
+export const MAX_DEVNET_STOP_EPOCH_STEP = 1_000;
 const POLICY_REVISION_RE = /^[A-Za-z0-9._:/+-]{1,128}$/;
 const STOP_EPOCH_RE = /^\d{1,12}$/;
+const SYNC_REASON_RE = /^[\x20-\x7e]{1,128}$/;
 
 export interface DevnetTxGuardState {
   killSwitchActive: boolean;
   activeStopEpoch: number;
   policyRevision: string;
+}
+
+export interface DevnetStopEpochSyncResult {
+  ok: boolean;
+  stale: boolean;
+  advanced: boolean;
+  previousStopEpoch: number;
+  activeStopEpoch: number;
+  requestedStopEpoch: number;
+  killSwitchActive: boolean;
+  policyRevision: string;
+}
+
+/** Validates request body for `POST /api/v1/tx-assessments/stop-epoch`. */
+export function parseDevnetStopEpochSyncBody(body: unknown): { stopEpoch: number; reason: string | null } {
+  if (!isPlainObject(body)) {
+    throw new ApiError('INVALID_REQUEST', 'body must be a JSON object');
+  }
+  const errs = exactKeys(body, ['stopEpoch'], ['reason']);
+  if (errs.length > 0) {
+    throw new ApiError('INVALID_REQUEST', errs.join('; '));
+  }
+  const stopEpoch = body.stopEpoch;
+  if (typeof stopEpoch !== 'number' || !Number.isSafeInteger(stopEpoch) || stopEpoch < 1 || stopEpoch > MAX_DEVNET_STOP_EPOCH_VALUE) {
+    throw new ApiError('INVALID_REQUEST', `stopEpoch must be an integer 1..${MAX_DEVNET_STOP_EPOCH_VALUE}`);
+  }
+  let reason: string | null = null;
+  if (body.reason !== undefined) {
+    if (typeof body.reason !== 'string' || !SYNC_REASON_RE.test(body.reason.trim())) {
+      throw new ApiError('INVALID_REQUEST', 'reason must be 1..128 printable ASCII characters');
+    }
+    reason = body.reason.trim();
+  }
+  return { stopEpoch, reason };
 }
 
 export interface DevnetTxRouteInput {

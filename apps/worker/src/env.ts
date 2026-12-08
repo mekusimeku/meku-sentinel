@@ -33,6 +33,8 @@ export interface Env {
   SOLANA_DEVNET_RPC_URL?: string;
   SENTINEL_DEVNET_TX_POLICY_REVISION?: string;
   SENTINEL_DEVNET_STOP_EPOCH?: string;
+  /** Least-privilege bearer secret (`sntsync_<43 base64url>`) for monotonic devnet STOP-epoch sync from NEURA #2500. */
+  SENTINEL_DEVNET_STOP_SYNC_TOKEN?: string;
 }
 
 export interface Settings {

@@ -3,14 +3,19 @@ import { SentinelCore, type RpcResult, type StorageState } from './core';
 import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
-import { ADMIN_TOKEN_RE, adminAuthorized, bucketOf, extractCredential } from './sessions';
+import { ADMIN_TOKEN_RE, adminAuthorized, bucketOf, devnetStopSyncAuthorized, extractCredential } from './sessions';
 import { buildAgentCard, buildLlmsTxt, buildMcpDiscovery, DISCOVERY_CACHE_CONTROL, safeBuildSha } from './discovery';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
 import { stageChunk } from './staging';
 import { verifyForAction } from '@sentinel/client';
 import type { Principal, SentinelService } from './service';
-import { handleDevnetTxAssessmentRoute, parseDevnetStopEpochEnv, resolveDevnetTxPolicyRevision } from './devnet-tx-route';
+import {
+  handleDevnetTxAssessmentRoute,
+  parseDevnetStopEpochEnv,
+  parseDevnetStopEpochSyncBody,
+  resolveDevnetTxPolicyRevision,
+} from './devnet-tx-route';
 
 export { SentinelCore };
 
@@ -140,6 +145,63 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
       getGuardState: () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision })),
       signDecision: (decision) => unwrap(core(env, 'live').signDevnetTxDecision('live', p, decision, { envStopEpoch })),
     });
+  }],
+  ['GET', /^\/api\/v1\/tx-assessments\/guard$/, async (env, req) => {
+    const p = await requireAuth(env, req);
+    const envStopEpoch = parseDevnetStopEpochEnv(env.SENTINEL_DEVNET_STOP_EPOCH);
+    const envPolicyRevision = resolveDevnetTxPolicyRevision(env);
+    const guard = await unwrap(core(env, 'live').devnetTxGuardReadOnly('live', p, { envStopEpoch, envPolicyRevision }));
+    return json({ ok: true, cluster: 'devnet', ...guard }, 200);
+  }],
+  ['POST', /^\/api\/v1\/tx-assessments\/stop-epoch$/, async (env, req, _m, requestId) => {
+    checkOrigin(env, req);
+    const auth = await devnetStopSyncAuthorized(req, env.SENTINEL_DEVNET_STOP_SYNC_TOKEN, env.SENTINEL_ADMIN_TOKEN);
+    if (!auth.configured) {
+      throw new ApiError('PROVIDER_UNAVAILABLE', 'devnet stop epoch sync is disabled');
+    }
+    if (!auth.authorized) {
+      throw new ApiError('UNAUTHORIZED', 'missing or invalid devnet stop epoch sync bearer token');
+    }
+    const parsed = parseDevnetStopEpochSyncBody(await readJson(req, 256));
+    const envStopEpoch = parseDevnetStopEpochEnv(env.SENTINEL_DEVNET_STOP_EPOCH);
+    const envPolicyRevision = resolveDevnetTxPolicyRevision(env);
+    const res = await unwrap(
+      core(env, 'live').syncDevnetStopEpoch('live', {
+        requestedStopEpoch: parsed.stopEpoch,
+        envStopEpoch,
+        envPolicyRevision,
+      }),
+    );
+    if (res.stale) {
+      return json(
+        {
+          ok: false,
+          error: {
+            code: 'STALE_STOP_EPOCH',
+            message: 'cannot downgrade devnet stopEpoch below active epoch',
+            requestId,
+            retryable: false,
+          },
+          activeStopEpoch: res.activeStopEpoch,
+          requestedStopEpoch: res.requestedStopEpoch,
+          killSwitchActive: res.killSwitchActive,
+          policyRevision: res.policyRevision,
+        },
+        409,
+      );
+    }
+    return json(
+      {
+        ok: true,
+        cluster: 'devnet',
+        advanced: res.advanced,
+        previousStopEpoch: res.previousStopEpoch,
+        activeStopEpoch: res.activeStopEpoch,
+        killSwitchActive: res.killSwitchActive,
+        policyRevision: res.policyRevision,
+      },
+      200,
+    );
   }],
   ['GET', new RegExp(`^/api/v1/assessments/${ID}$`), async (env, req, m) => json(await service(env).getAssessment(await requireAuth(env, req), m[1]!))],
   ['POST', /^\/api\/v1\/watches$/, async (env, req) => {

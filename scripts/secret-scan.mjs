@@ -14,13 +14,14 @@ const RULES = [
   { id: 'jwk-private-d', re: /"d"\s*:\s*"[A-Za-z0-9_-]{40,}"/g },
   { id: 'sentinel-session-token', re: /\bsntl_[A-Za-z0-9_-]{43}\b/g },
   { id: 'sentinel-api-key', re: /\bsntk_[A-Za-z0-9_-]{43}\b/g },
+  { id: 'sentinel-devnet-stop-sync-token', re: /\bsntsync_[A-Za-z0-9_-]{43}\b/g },
   { id: 'github-token', re: /\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}\b/g },
   { id: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
   { id: 'openai-key', re: /\bsk-[A-Za-z0-9]{32,}\b/g },
   { id: 'aws-access-key', re: /\bAKIA[0-9A-Z]{16}\b/g },
   { id: 'slack-token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g },
   { id: 'solana-secret-key-array', re: /\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g },
-  { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
+  { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|SENTINEL_DEVNET_STOP_SYNC_TOKEN|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
   // Keyed provider URLs (e.g. a keyed Solana RPC: https://host/?api-key=<uuid>); the documented "…" placeholder never matches.
   { id: 'keyed-url', re: /https:\/\/[^\s"'<>]+[?&](?:api[-_]?key|apikey|token|key)=[A-Za-z0-9_-]{16,}/gi },
 ];
