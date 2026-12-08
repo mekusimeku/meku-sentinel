@@ -1,0 +1,43 @@
+// Isolated private-staging Cloudflare Worker config for Operation Eternal Solana devnet transaction assessments.
+// Strictly separate Worker name (`meku-sentinel-devnet-staging`) and isolated Durable Object SQLite storage.
+// Production `meku-sentinel` (apps/worker/wrangler.jsonc), its KV namespace, Workers AI binding, and mainnet ACQUIRE routes are untouched.
+// Build `dist/worker.js` first with `node scripts/build.mjs`, then deploy with `-c apps/worker/wrangler.devnet-staging.jsonc`.
+{
+  "name": "meku-sentinel-devnet-staging",
+  "main": "../../dist/worker.js",
+  "no_bundle": true,
+  "find_additional_modules": false,
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": [],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SENTINEL_CORE",
+        "class_name": "SentinelCore"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SentinelCore"]
+    }
+  ],
+  "vars": {
+    "SENTINEL_PUBLIC_ORIGIN": "https://meku-sentinel-devnet-staging.mekusi-team.workers.dev",
+    "SENTINEL_AUDIENCE": "sentinel-devnet-staging-v1",
+    "SENTINEL_LIVE_ENABLED": "false",
+    "SENTINEL_ACCESS_ENDS_AT": "none",
+    "COINGECKO_WS_ENABLED": "false",
+    "SOLANA_DEVNET_RPC_URL": "https://solana-devnet.gateway.tatum.io",
+    "SENTINEL_DEVNET_TX_POLICY_REVISION": "sentinel-devnet-tx-v1",
+    "SENTINEL_DEVNET_STOP_EPOCH": "1",
+    "BUILD_SHA": "9a77837e6c740c18a8f2f23441bd7ebcebd87b84"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}
