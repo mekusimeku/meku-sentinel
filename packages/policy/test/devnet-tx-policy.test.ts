@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEVNET_TX_MAX_TTL_MS,
+  PHANTOM_LIGHTHOUSE_PROGRAM_ID,
   SENTINEL_DEVNET_TX_SCHEMA_VERSION,
+  SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
   SOLANA_DEVNET_GENESIS_HASH,
   SOLANA_MAINNET_GENESIS_HASH,
   SOLANA_MEMO_PROGRAM_ID,
@@ -1034,5 +1036,228 @@ describe('evaluateDevnetTxPolicy — adversarial fail-closed DENY checks', () =>
     });
     expect(rNulMemo.decision).toBe('DENY');
     expect(rNulMemo.reasonCodes).toEqual(['MALFORMED_OR_UNSUPPORTED_TX_MESSAGE']);
+  });
+
+  it('V34: ALLOWs bounded +52-byte Phantom Lighthouse & ComputeBudget guardrails ONLY when allowlisted and DENYs privilege/fee/mutation abuses', () => {
+    const base = makeStandard95_5Case({ grossLamports: 20_000_000n });
+    const lhData = new Uint8Array(16);
+    lhData[0] = 6; // AssertAccountInfoMulti
+    lhData[1] = 0;
+    lhData[2] = 2;
+    lhData[3] = 0;
+    new DataView(lhData.buffer).setBigUint64(4, 479_995_000n, true);
+    lhData[12] = 4;
+    lhData[13] = 3;
+
+    const lhMsgBytes = buildSolanaMessage({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+        { programIdIndex: 5, accountIndices: [0], data: lhData },
+      ],
+    });
+
+    // Without PHANTOM_LIGHTHOUSE_PROGRAM_ID in allowedPrograms -> DENY PROGRAM_NOT_ALLOWLISTED
+    const rLhDefault = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(lhMsgBytes),
+        txMessageSha256: sha256HexSync(lhMsgBytes),
+      },
+    });
+    expect(rLhDefault.decision).toBe('DENY');
+    expect(rLhDefault.reasonCodes).toEqual(['PROGRAM_NOT_ALLOWLISTED']);
+
+    // With PHANTOM_LIGHTHOUSE_PROGRAM_ID in allowedPrograms -> ALLOW
+    const rLhAllow = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(lhMsgBytes),
+        txMessageSha256: sha256HexSync(lhMsgBytes),
+        allowedPrograms: [SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID, PHANTOM_LIGHTHOUSE_PROGRAM_ID],
+      },
+    });
+    expect(rLhAllow.decision).toBe('ALLOW');
+    expect(rLhAllow.reasonCodes).toEqual([]);
+
+    // Extra writable account smuggled alongside Lighthouse assertion -> DENY TRANSFER_INTENT_MISMATCH
+    const smuggledWritableMsg = buildSolanaMessage({
+      version: 'legacy',
+      header: [1, 0, 3], // idx 3 = ATTACKER_WALLET is writable!
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        ATTACKER_WALLET,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 4, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 4, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 5, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+        { programIdIndex: 6, accountIndices: [3], data: lhData },
+      ],
+    });
+    const rSmuggled = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(smuggledWritableMsg),
+        txMessageSha256: sha256HexSync(smuggledWritableMsg),
+        allowedPrograms: [SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID, PHANTOM_LIGHTHOUSE_PROGRAM_ID],
+      },
+    });
+    expect(rSmuggled.decision).toBe('DENY');
+    expect(rSmuggled.reasonCodes).toEqual(['TRANSFER_INTENT_MISMATCH']);
+
+    // ComputeBudget bounded pair + Versioned v0 (0 ALTs) -> ALLOW
+    const cbLimit = new Uint8Array(5);
+    cbLimit[0] = 2;
+    new DataView(cbLimit.buffer).setUint32(1, 200_000, true);
+    const cbPrice = new Uint8Array(9);
+    cbPrice[0] = 3;
+    new DataView(cbPrice.buffer).setBigUint64(1, 2_500n, true);
+
+    const v0CbLhMsg = buildSolanaMessage({
+      version: 0,
+      header: [1, 0, 4],
+      accountKeys: [
+        FEE_PAYER,
+        HUMAN_WALLET,
+        FEE_TREASURY,
+        SOLANA_SYSTEM_PROGRAM_ID,
+        SOLANA_MEMO_PROGRAM_ID,
+        SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
+        PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+      ],
+      instructions: [
+        { programIdIndex: 5, accountIndices: [], data: cbLimit },
+        { programIdIndex: 5, accountIndices: [], data: cbPrice },
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+        { programIdIndex: 6, accountIndices: [0], data: lhData },
+      ],
+      addressTableLookups: [],
+    });
+    const rV0Allow = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(v0CbLhMsg),
+        txMessageSha256: sha256HexSync(v0CbLhMsg),
+        allowedPrograms: [
+          SOLANA_SYSTEM_PROGRAM_ID,
+          SOLANA_MEMO_PROGRAM_ID,
+          SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
+          PHANTOM_LIGHTHOUSE_PROGRAM_ID,
+        ],
+      },
+    });
+    expect(rV0Allow.decision).toBe('ALLOW');
+    expect(rV0Allow.reasonCodes).toEqual([]);
+
+    // [HIGH-01] Even WITHOUT guardrail instructions, co-signer headers [2, 0, *], unapproved writable/readonly
+    // third-party static accounts, writable System/Memo program keys, 0-byte Memo, and Lighthouse disc=16 MUST DENY!
+    const coSignerNoGuardrailMsg = buildSolanaMessage({
+      version: 'legacy',
+      header: [2, 0, 2],
+      accountKeys: [FEE_PAYER, OTHER_SIGNER, HUMAN_WALLET, FEE_TREASURY, SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID],
+      instructions: [
+        { programIdIndex: 4, accountIndices: [0, 2], data: systemIxData(19_000_000n) },
+        { programIdIndex: 4, accountIndices: [0, 3], data: systemIxData(1_000_000n) },
+        { programIdIndex: 5, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+      ],
+    });
+    const rCoSigner = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(coSignerNoGuardrailMsg),
+        txMessageSha256: sha256HexSync(coSignerNoGuardrailMsg),
+      },
+    });
+    expect(rCoSigner.decision).toBe('DENY');
+    expect(rCoSigner.reasonCodes).toEqual(['FEE_PAYER_MISMATCH']);
+
+    const extraReadonlyNoGuardrailMsg = buildSolanaMessage({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [FEE_PAYER, HUMAN_WALLET, FEE_TREASURY, ATTACKER_WALLET, SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID],
+      instructions: [
+        { programIdIndex: 4, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 4, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 5, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+      ],
+    });
+    const rExtraReadonly = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(extraReadonlyNoGuardrailMsg),
+        txMessageSha256: sha256HexSync(extraReadonlyNoGuardrailMsg),
+      },
+    });
+    expect(rExtraReadonly.decision).toBe('DENY');
+    expect(rExtraReadonly.reasonCodes).toEqual(['TRANSFER_INTENT_MISMATCH']);
+
+    const writableMemoProgMsg = buildSolanaMessage({
+      version: 'legacy',
+      header: [1, 0, 1], // MemoProgram at index 3 is marked writable!
+      accountKeys: [FEE_PAYER, HUMAN_WALLET, FEE_TREASURY, SOLANA_MEMO_PROGRAM_ID, SOLANA_SYSTEM_PROGRAM_ID],
+      instructions: [
+        { programIdIndex: 4, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 4, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 3, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+      ],
+    });
+    const rWritableMemoProg = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(writableMemoProgMsg),
+        txMessageSha256: sha256HexSync(writableMemoProgMsg),
+      },
+    });
+    expect(rWritableMemoProg.decision).toBe('DENY');
+    expect(rWritableMemoProg.reasonCodes).toContain('MALFORMED_OR_UNSUPPORTED_TX_MESSAGE');
+
+    const disc16LhMsg = buildSolanaMessage({
+      version: 'legacy',
+      header: [1, 0, 3],
+      accountKeys: [FEE_PAYER, HUMAN_WALLET, FEE_TREASURY, SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID, PHANTOM_LIGHTHOUSE_PROGRAM_ID],
+      instructions: [
+        { programIdIndex: 3, accountIndices: [0, 1], data: systemIxData(19_000_000n) },
+        { programIdIndex: 3, accountIndices: [0, 2], data: systemIxData(1_000_000n) },
+        { programIdIndex: 4, accountIndices: [0], data: utf8.encode(base.request.expectedMemo!) },
+        { programIdIndex: 5, accountIndices: [0], data: new Uint8Array([16, 0, 1, 2]) },
+      ],
+    });
+    const rDisc16 = evaluateDevnetTxPolicy({
+      ...base,
+      request: {
+        ...base.request,
+        serializedMessageBase64: encodeBase64(disc16LhMsg),
+        txMessageSha256: sha256HexSync(disc16LhMsg),
+        allowedPrograms: [SOLANA_SYSTEM_PROGRAM_ID, SOLANA_MEMO_PROGRAM_ID, PHANTOM_LIGHTHOUSE_PROGRAM_ID],
+      },
+    });
+    expect(rDisc16.decision).toBe('DENY');
+    expect(rDisc16.reasonCodes).toContain('MALFORMED_OR_UNSUPPORTED_TX_MESSAGE');
   });
 });

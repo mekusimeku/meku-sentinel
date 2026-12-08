@@ -14,6 +14,8 @@ import {
   HASH_RE,
   SENTINEL_DEVNET_TX_SCHEMA_VERSION,
   SOLANA_DEVNET_GENESIS_HASH,
+  SOLANA_SYSVAR_CLOCK_ID,
+  SOLANA_SYSVAR_RENT_ID,
   computeDevnetCanonicalSplit,
   decodeBase64Strict,
   isPlainObject,
@@ -257,12 +259,16 @@ export function evaluateDevnetTxPolicy(input: EvaluateDevnetTxPolicyInput): Devn
     }
   }
 
-  // 8. Fee payer match & all transfer sources must be feePayer
+  // 8. Single-signer [1, 0, *] header, fee payer match & all transfer sources must be feePayer
   const reqFeePayer = rawReq !== null && isSolanaAddress(rawReq.feePayer) ? rawReq.feePayer : null;
   if (reqFeePayer === null) {
     add('FEE_PAYER_MISMATCH');
   } else if (parsedMsg !== null) {
-    if (parsedMsg.feePayer !== reqFeePayer) {
+    if (
+      parsedMsg.header.numRequiredSignatures !== 1 ||
+      parsedMsg.header.numReadonlySignedAccounts !== 0 ||
+      parsedMsg.feePayer !== reqFeePayer
+    ) {
       add('FEE_PAYER_MISMATCH');
     }
     for (const t of parsedMsg.transfers) {
@@ -326,6 +332,43 @@ export function evaluateDevnetTxPolicy(input: EvaluateDevnetTxPolicyInput): Devn
         }
         if (decodedTotal !== grossLamports) {
           add('TRANSFER_INTENT_MISMATCH');
+        }
+      }
+
+      // Unconditional account containment invariant across ALL transactions:
+      // 1. Every unsigned writable account MUST belong strictly to expectedTransfers.recipient.
+      // 2. Every non-invoked unsigned static account key MUST belong strictly to
+      //    { feePayer, ...expectedTransfers.recipient, ...effectiveAllowedPrograms, SysvarClock, SysvarRent }.
+      // 3. Every Lighthouse assertion target account MUST belong strictly to
+      //    { feePayer, ...expectedTransfers.recipient, SysvarClock, SysvarRent }.
+      const permittedTargetAccounts = new Set<string>([
+        parsedMsg.feePayer,
+        SOLANA_SYSVAR_CLOCK_ID,
+        SOLANA_SYSVAR_RENT_ID,
+      ]);
+      const permittedWritable = new Set<string>([parsedMsg.feePayer]);
+      for (const et of expectedTransfers) {
+        permittedWritable.add(et.recipient);
+        permittedTargetAccounts.add(et.recipient);
+      }
+      const signerAccounts = new Set<string>(parsedMsg.accountKeys.slice(0, parsedMsg.header.numRequiredSignatures));
+      for (const wAcct of parsedMsg.writableAccounts) {
+        if (!signerAccounts.has(wAcct) && !permittedWritable.has(wAcct)) {
+          add('TRANSFER_INTENT_MISMATCH');
+        }
+      }
+      const invokedPrograms = new Set<string>(parsedMsg.instructions.map((ix) => ix.programId));
+      for (let idx = parsedMsg.header.numRequiredSignatures; idx < parsedMsg.accountKeys.length; idx++) {
+        const acct = parsedMsg.accountKeys[idx]!;
+        if (!invokedPrograms.has(acct) && !permittedTargetAccounts.has(acct) && !effectiveAllowedPrograms.has(acct)) {
+          add('TRANSFER_INTENT_MISMATCH');
+        }
+      }
+      for (const lh of parsedMsg.lighthouseAssertions) {
+        for (const targetAcct of lh.accounts) {
+          if (!permittedTargetAccounts.has(targetAcct)) {
+            add('TRANSFER_INTENT_MISMATCH');
+          }
         }
       }
     }

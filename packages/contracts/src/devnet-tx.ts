@@ -17,6 +17,10 @@ export const SENTINEL_DEVNET_TX_SCHEMA_VERSION = 'sentinel.devnet_tx_assessment.
 export const SOLANA_SYSTEM_PROGRAM_ID = '11111111111111111111111111111111' as const;
 export const SOLANA_MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr' as const;
 export const SOLANA_MEMO_V1_PROGRAM_ID = 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo' as const;
+export const SOLANA_COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111' as const;
+export const PHANTOM_LIGHTHOUSE_PROGRAM_ID = 'L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95' as const;
+export const SOLANA_SYSVAR_CLOCK_ID = 'SysvarC1ock11111111111111111111111111111111' as const;
+export const SOLANA_SYSVAR_RENT_ID = 'SysvarRent111111111111111111111111111111111' as const;
 
 export const DEVNET_TX_DEFAULT_ALLOWED_PROGRAMS = Object.freeze([
   SOLANA_SYSTEM_PROGRAM_ID,
@@ -27,11 +31,16 @@ export const DEVNET_TX_PERMITTED_PROGRAMS = Object.freeze([
   SOLANA_SYSTEM_PROGRAM_ID,
   SOLANA_MEMO_PROGRAM_ID,
   SOLANA_MEMO_V1_PROGRAM_ID,
+  SOLANA_COMPUTE_BUDGET_PROGRAM_ID,
+  PHANTOM_LIGHTHOUSE_PROGRAM_ID,
 ] as const);
 
 export const DEVNET_TX_MAX_MESSAGE_BYTES = 1232 as const;
 export const DEVNET_TX_MAX_MEMO_BYTES = 566 as const;
 export const DEVNET_TX_MAX_TTL_MS = 300_000 as const;
+export const DEVNET_TX_MAX_COMPUTE_UNIT_LIMIT = 1_400_000 as const;
+export const DEVNET_TX_DEFAULT_CU_PER_INSTRUCTION = 200_000n;
+export const DEVNET_TX_MAX_PRIORITY_FEE_LAMPORTS = 1_000_000n; // Hard 0.001 SOL ceiling against priority-fee drain
 export const DEVNET_TX_FEE_BPS = 500n;
 export const DEVNET_TX_BPS_DENOMINATOR = 10_000n;
 
@@ -39,6 +48,13 @@ const DEVNET_TX_MAX_EXPECTED_TRANSFERS = 16;
 const DEVNET_TX_MAX_BASE64_CHARS = 8192;
 const SYSTEM_TRANSFER_OPCODE = 2;
 const SYSTEM_TRANSFER_DATA_LEN = 12;
+const COMPUTE_BUDGET_MIN_HEAP_BYTES = 32 * 1024;
+const COMPUTE_BUDGET_MAX_HEAP_BYTES = 256 * 1024;
+const COMPUTE_BUDGET_MAX_LOADED_DATA_BYTES = 64 * 1024 * 1024;
+const LIGHTHOUSE_MIN_ASSERT_DISCRIMINATOR = 2;
+const LIGHTHOUSE_MAX_ASSERT_DISCRIMINATOR = 15; // Excludes MemoryWrite(0), MemoryClose(1), MerkleTree(16), Bubblegum(17)
+const LIGHTHOUSE_MAX_ASSERT_DATA_BYTES = 256;
+const LIGHTHOUSE_MAX_LOG_LEVEL = 7;
 
 export const DEVNET_TX_ID_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
 
@@ -329,7 +345,10 @@ export type SolanaMessageParseErrorCode =
   | 'INVALID_SYSTEM_TRANSFER_PRIVILEGES'
   | 'INVALID_SYSTEM_TRANSFER_SELF'
   | 'INVALID_MEMO'
-  | 'INVALID_MEMO_UTF8';
+  | 'INVALID_MEMO_UTF8'
+  | 'INVALID_COMPUTE_BUDGET_INSTRUCTION'
+  | 'COMPUTE_BUDGET_FEE_CAP_EXCEEDED'
+  | 'UNSUPPORTED_LIGHTHOUSE_INSTRUCTION';
 
 export interface SolanaMessageHeader {
   numRequiredSignatures: number;
@@ -359,15 +378,34 @@ export interface DecodedMemoInstruction {
   text: string;
 }
 
+export interface DecodedComputeBudgetInstruction {
+  instructionIndex: number;
+  opcode: 1 | 2 | 3 | 4;
+  kind: 'RequestHeapFrame' | 'SetComputeUnitLimit' | 'SetComputeUnitPrice' | 'SetLoadedAccountsDataSizeLimit';
+  value: bigint;
+}
+
+export interface DecodedLighthouseAssertion {
+  instructionIndex: number;
+  discriminator: number;
+  logLevel: number;
+  accounts: string[];
+  dataLength: number;
+}
+
 export interface ParsedSolanaTransactionMessage {
   version: 'legacy' | 0;
   header: SolanaMessageHeader;
   accountKeys: string[];
+  writableAccounts: string[];
   feePayer: string;
   recentBlockhash: string;
   instructions: DecodedCompiledInstruction[];
   transfers: DecodedSystemTransfer[];
   memos: DecodedMemoInstruction[];
+  computeBudgetInstructions: DecodedComputeBudgetInstruction[];
+  lighthouseAssertions: DecodedLighthouseAssertion[];
+  estimatedPriorityFeeLamports: bigint;
   addressTableLookupsCount: 0;
   byteLength: number;
 }
@@ -506,6 +544,11 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
   const instructions: DecodedCompiledInstruction[] = [];
   const transfers: DecodedSystemTransfer[] = [];
   const memos: DecodedMemoInstruction[] = [];
+  const computeBudgetInstructions: DecodedComputeBudgetInstruction[] = [];
+  const lighthouseAssertions: DecodedLighthouseAssertion[] = [];
+  const seenComputeBudgetOpcodes = new Set<number>();
+  let explicitComputeUnitLimit: bigint | null = null;
+  let computeUnitPriceMicroLamports = 0n;
 
   // Exact Solana message header account privilege partitions
   const numWritableSigned = numRequiredSignatures - numReadonlySignedAccounts;
@@ -513,6 +556,13 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
   const isSigner = (idx: number): boolean => idx < numRequiredSignatures;
   const isWritable = (idx: number): boolean =>
     idx < numWritableSigned || (idx >= numRequiredSignatures && idx < numUnsignedWritableEnd);
+
+  const writableAccounts: string[] = [];
+  for (let idx = 0; idx < accountKeys.length; idx++) {
+    if (isWritable(idx)) {
+      writableAccounts.push(accountKeys[idx]!);
+    }
+  }
 
   for (let i = 0; i < numInstructions; i++) {
     if (offset >= len) {
@@ -569,6 +619,13 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
     });
 
     if (programId === SOLANA_SYSTEM_PROGRAM_ID) {
+      if (isWritable(programIdIndex)) {
+        return {
+          ok: false,
+          code: 'INVALID_PROGRAM_PRIVILEGE',
+          message: `instruction ${i} SystemProgram account cannot be writable`,
+        };
+      }
       if (data.length < 4) {
         return { ok: false, code: 'UNSUPPORTED_SYSTEM_INSTRUCTION', message: `instruction ${i} SystemProgram data shorter than 4-byte opcode` };
       }
@@ -602,8 +659,15 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
         lamports,
       });
     } else if (programId === SOLANA_MEMO_PROGRAM_ID || programId === SOLANA_MEMO_V1_PROGRAM_ID) {
-      if (data.length > DEVNET_TX_MAX_MEMO_BYTES) {
-        return { ok: false, code: 'INVALID_MEMO', message: `instruction ${i} Memo byte length ${data.length} exceeds max ${DEVNET_TX_MAX_MEMO_BYTES} bytes` };
+      if (isWritable(programIdIndex)) {
+        return {
+          ok: false,
+          code: 'INVALID_PROGRAM_PRIVILEGE',
+          message: `instruction ${i} Memo program account cannot be writable`,
+        };
+      }
+      if (data.length === 0 || data.length > DEVNET_TX_MAX_MEMO_BYTES) {
+        return { ok: false, code: 'INVALID_MEMO', message: `instruction ${i} Memo byte length ${data.length} must be in 1..${DEVNET_TX_MAX_MEMO_BYTES} bytes` };
       }
       for (let k = 0; k < data.length; k++) {
         if (data[k] === 0) {
@@ -617,6 +681,195 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
         return { ok: false, code: 'INVALID_MEMO_UTF8', message: `instruction ${i} Memo data is not valid UTF-8` };
       }
       memos.push({ instructionIndex: i, programId, text });
+    } else if (programId === SOLANA_COMPUTE_BUDGET_PROGRAM_ID) {
+      if (isWritable(programIdIndex)) {
+        return {
+          ok: false,
+          code: 'INVALID_PROGRAM_PRIVILEGE',
+          message: `instruction ${i} ComputeBudget program account cannot be writable`,
+        };
+      }
+      if (accountIndices.length !== 0) {
+        return {
+          ok: false,
+          code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+          message: `instruction ${i} ComputeBudget instruction must specify 0 accounts`,
+        };
+      }
+      if (data.length < 1) {
+        return {
+          ok: false,
+          code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+          message: `instruction ${i} ComputeBudget data is empty`,
+        };
+      }
+      const cbOpcode = data[0]!;
+      if (seenComputeBudgetOpcodes.has(cbOpcode)) {
+        return {
+          ok: false,
+          code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+          message: `instruction ${i} duplicate ComputeBudget opcode ${cbOpcode}`,
+        };
+      }
+      seenComputeBudgetOpcodes.add(cbOpcode);
+      const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (cbOpcode === 1) {
+        if (data.length !== 5) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} RequestHeapFrame must be 5 bytes`,
+          };
+        }
+        const heapBytes = dv.getUint32(1, true);
+        if (
+          heapBytes < COMPUTE_BUDGET_MIN_HEAP_BYTES ||
+          heapBytes > COMPUTE_BUDGET_MAX_HEAP_BYTES ||
+          heapBytes % 1024 !== 0
+        ) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} RequestHeapFrame ${heapBytes} outside 32KiB..256KiB 1KiB-aligned bounds`,
+          };
+        }
+        computeBudgetInstructions.push({
+          instructionIndex: i,
+          opcode: 1,
+          kind: 'RequestHeapFrame',
+          value: BigInt(heapBytes),
+        });
+      } else if (cbOpcode === 2) {
+        if (data.length !== 5) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} SetComputeUnitLimit must be 5 bytes`,
+          };
+        }
+        const units = dv.getUint32(1, true);
+        if (units < 1 || units > DEVNET_TX_MAX_COMPUTE_UNIT_LIMIT) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} SetComputeUnitLimit ${units} outside 1..${DEVNET_TX_MAX_COMPUTE_UNIT_LIMIT}`,
+          };
+        }
+        explicitComputeUnitLimit = BigInt(units);
+        computeBudgetInstructions.push({
+          instructionIndex: i,
+          opcode: 2,
+          kind: 'SetComputeUnitLimit',
+          value: explicitComputeUnitLimit,
+        });
+      } else if (cbOpcode === 3) {
+        if (data.length !== 9) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} SetComputeUnitPrice must be 9 bytes`,
+          };
+        }
+        computeUnitPriceMicroLamports = dv.getBigUint64(1, true);
+        computeBudgetInstructions.push({
+          instructionIndex: i,
+          opcode: 3,
+          kind: 'SetComputeUnitPrice',
+          value: computeUnitPriceMicroLamports,
+        });
+      } else if (cbOpcode === 4) {
+        if (data.length !== 5) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} SetLoadedAccountsDataSizeLimit must be 5 bytes`,
+          };
+        }
+        const loadedBytes = dv.getUint32(1, true);
+        if (loadedBytes < 1 || loadedBytes > COMPUTE_BUDGET_MAX_LOADED_DATA_BYTES) {
+          return {
+            ok: false,
+            code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+            message: `instruction ${i} SetLoadedAccountsDataSizeLimit ${loadedBytes} out of bounds`,
+          };
+        }
+        computeBudgetInstructions.push({
+          instructionIndex: i,
+          opcode: 4,
+          kind: 'SetLoadedAccountsDataSizeLimit',
+          value: BigInt(loadedBytes),
+        });
+      } else {
+        return {
+          ok: false,
+          code: 'INVALID_COMPUTE_BUDGET_INSTRUCTION',
+          message: `instruction ${i} unsupported ComputeBudget opcode ${cbOpcode}`,
+        };
+      }
+    } else if (programId === PHANTOM_LIGHTHOUSE_PROGRAM_ID) {
+      if (isWritable(programIdIndex)) {
+        return {
+          ok: false,
+          code: 'INVALID_PROGRAM_PRIVILEGE',
+          message: `instruction ${i} Lighthouse program account cannot be writable`,
+        };
+      }
+      if (data.length < 3 || data.length > LIGHTHOUSE_MAX_ASSERT_DATA_BYTES) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_LIGHTHOUSE_INSTRUCTION',
+          message: `instruction ${i} Lighthouse instruction data length ${data.length} outside 3..${LIGHTHOUSE_MAX_ASSERT_DATA_BYTES}`,
+        };
+      }
+      const disc = data[0]!;
+      const logLevel = data[1]!;
+      // Strictly forbid MemoryWrite (0), MemoryClose (1), Merkle/Bubblegum (16..17), and unknown discriminators (>15).
+      if (disc < LIGHTHOUSE_MIN_ASSERT_DISCRIMINATOR || disc > LIGHTHOUSE_MAX_ASSERT_DISCRIMINATOR) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_LIGHTHOUSE_INSTRUCTION',
+          message: `instruction ${i} Lighthouse discriminator ${disc} is forbidden (only read-only account/clock assertions 2..15 allowed)`,
+        };
+      }
+      if (logLevel > LIGHTHOUSE_MAX_LOG_LEVEL) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_LIGHTHOUSE_INSTRUCTION',
+          message: `instruction ${i} Lighthouse logLevel ${logLevel} exceeds max ${LIGHTHOUSE_MAX_LOG_LEVEL}`,
+        };
+      }
+      const expectedAcctLen = disc === 15 ? 0 : disc === 4 ? 2 : 1;
+      if (accountIndices.length !== expectedAcctLen) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_LIGHTHOUSE_INSTRUCTION',
+          message: `instruction ${i} Lighthouse assertion discriminator ${disc} must reference exactly ${expectedAcctLen} account(s)`,
+        };
+      }
+      lighthouseAssertions.push({
+        instructionIndex: i,
+        discriminator: disc,
+        logLevel,
+        accounts,
+        dataLength: data.length,
+      });
+    }
+  }
+
+  let estimatedPriorityFeeLamports = 0n;
+  if (computeUnitPriceMicroLamports > 0n) {
+    const nonComputeBudgetCount = BigInt(Math.max(1, instructions.length - computeBudgetInstructions.length));
+    const effectiveUnits =
+      explicitComputeUnitLimit !== null
+        ? explicitComputeUnitLimit
+        : nonComputeBudgetCount * DEVNET_TX_DEFAULT_CU_PER_INSTRUCTION;
+    estimatedPriorityFeeLamports = (effectiveUnits * computeUnitPriceMicroLamports + 999_999n) / 1_000_000n;
+    if (estimatedPriorityFeeLamports > DEVNET_TX_MAX_PRIORITY_FEE_LAMPORTS) {
+      return {
+        ok: false,
+        code: 'COMPUTE_BUDGET_FEE_CAP_EXCEEDED',
+        message: `priority fee ${estimatedPriorityFeeLamports.toString()} lamports exceeds cap ${DEVNET_TX_MAX_PRIORITY_FEE_LAMPORTS.toString()}`,
+      };
     }
   }
 
@@ -645,11 +898,15 @@ export function parseSolanaTransactionMessage(messageBytes: Uint8Array): ParseSo
         numReadonlyUnsignedAccounts,
       },
       accountKeys,
+      writableAccounts,
       feePayer: accountKeys[0]!,
       recentBlockhash,
       instructions,
       transfers,
       memos,
+      computeBudgetInstructions,
+      lighthouseAssertions,
+      estimatedPriorityFeeLamports,
       addressTableLookupsCount: 0,
       byteLength: len,
     },
@@ -807,7 +1064,7 @@ export function validateDevnetTxAssessmentRequest(input: unknown): Result<Devnet
         if (!isSolanaAddress(p)) {
           errors.push(`allowedPrograms[${i}] must be a canonical Solana address`);
         } else if (!PERMITTED_PROGRAM_SET.has(p)) {
-          errors.push(`allowedPrograms[${i}] is not in the permitted System/Memo program set: ${p}`);
+          errors.push(`allowedPrograms[${i}] is not in the permitted Devnet settlement/guardrail program set: ${p}`);
         } else if (seen.has(p)) {
           errors.push(`allowedPrograms contains duplicate program: ${p}`);
         } else {
