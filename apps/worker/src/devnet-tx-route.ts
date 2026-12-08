@@ -91,6 +91,26 @@ export interface DevnetTxRouteInput {
   rpcSleepFn?: (ms: number) => Promise<void>;
 }
 
+/**
+ * Guard reader for ONE request: the first read is the quota-consuming admission (`admit`), every later read of the same
+ * request is the read-only one (`reread`).
+ *
+ * S2-05: a route that reads the guard again after the RPC await (to see a kill switch or STOP-epoch change) must not pay
+ * the hourly quota a second time for the same assessment, and must not be refused by the quota after the RPC calls were
+ * already spent. Both readers refuse a revoked credential.
+ */
+export function guardReaderForRequest(
+  admit: () => Promise<DevnetTxGuardState>,
+  reread: () => Promise<DevnetTxGuardState>,
+): () => Promise<DevnetTxGuardState> {
+  let admitted = false;
+  return () => {
+    if (admitted) return reread();
+    admitted = true;
+    return admit();
+  };
+}
+
 /** Resolves the configured devnet tx policy revision or falls back to the pinned default. */
 export function resolveDevnetTxPolicyRevision(env: Pick<Env, 'SENTINEL_DEVNET_TX_POLICY_REVISION'>): string {
   const raw = typeof env.SENTINEL_DEVNET_TX_POLICY_REVISION === 'string'

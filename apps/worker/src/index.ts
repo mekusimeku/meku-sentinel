@@ -11,6 +11,7 @@ import { stageChunk } from './staging';
 import { verifyForAction } from '@sentinel/client';
 import type { Principal, SentinelService } from './service';
 import {
+  guardReaderForRequest,
   handleDevnetTxAssessmentRoute,
   parseDevnetStopEpochEnv,
   parseDevnetStopEpochSyncBody,
@@ -142,7 +143,12 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     return handleDevnetTxAssessmentRoute({
       env,
       body,
-      getGuardState: () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision })),
+      // S2-05: one quota unit per assessment. The first guard read admits the request (and consumes the quota); any later
+      // read by the same request is the read-only guard, which still refuses a revoked credential.
+      getGuardState: guardReaderForRequest(
+        () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision })),
+        () => unwrap(core(env, 'live').devnetTxGuardReadOnly('live', p, { envStopEpoch, envPolicyRevision })),
+      ),
       signDecision: (decision) => unwrap(core(env, 'live').signDevnetTxDecision('live', p, decision, { envStopEpoch })),
     });
   }],

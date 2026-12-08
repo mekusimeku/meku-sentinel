@@ -6,6 +6,7 @@
  *  - LIMIT-02: partner API keys are not counted against that ceiling and guests cannot use up a key's share.
  *  - LIMIT-03: the existing per-session, per-client and per-network caps are unchanged.
  *  - LIMIT-04: the configured ceiling is parsed strictly; `0` refuses guests.
+ *  - LIMIT-05: defect S2-05. One request consumes one quota unit, however often its route reads the guard.
  */
 import { describe, expect, it } from 'vitest';
 import { HOUR, consumeAllInTx, peek } from '../../apps/worker/src/counters';
@@ -17,6 +18,7 @@ import {
   devnetTxLimitsFor,
   resolveDevnetTxGuestCap,
 } from '../../apps/worker/src/devnet-tx-limits';
+import { guardReaderForRequest, type DevnetTxGuardState } from '../../apps/worker/src/devnet-tx-route';
 import type { Principal } from '../../apps/worker/src/service';
 import { ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR } from '../../apps/worker/src/sessions';
 import { memoryDb } from './worker-harness';
@@ -114,5 +116,47 @@ describe('devnet tx assessment limits', () => {
     const db = memoryDb();
     expect(admit(db, guest(1, 1, 1), 0)).toContain('capacity for guest sessions');
     expect(admit(db, partner(1, 3), 0)).toBeNull();
+  });
+
+  it('LIMIT-05 (S2-05) one request = one quota unit: the first guard read admits, later reads of the same request are read-only', async () => {
+    const db = memoryDb();
+    const key = partner(1, 3); // an odd cap: with two units per request the 2nd request would be refused AFTER its RPC calls
+    const guardNow: DevnetTxGuardState = { killSwitchActive: false, activeStopEpoch: 1, policyRevision: 'sentinel-devnet-tx-v1' };
+    let consumingReads = 0;
+    let readOnlyReads = 0;
+    const admitRead = async (): Promise<DevnetTxGuardState> => {
+      const refused = admit(db, key, 120);
+      if (refused !== null) throw new Error(refused);
+      consumingReads++;
+      return { ...guardNow };
+    };
+    const reread = async (): Promise<DevnetTxGuardState> => {
+      readOnlyReads++;
+      return { ...guardNow };
+    };
+
+    for (let request = 1; request <= 3; request++) {
+      const getGuardState = guardReaderForRequest(admitRead, reread);
+      await getGuardState(); // admission, before the RPC await
+      guardNow.killSwitchActive = request === 2; // a change that lands during the RPC await ...
+      const second = await getGuardState(); // ... is seen by the re-read
+      expect(second.killSwitchActive).toBe(request === 2);
+      await getGuardState();
+    }
+    expect(consumingReads).toBe(3);
+    expect(readOnlyReads).toBe(6);
+    expect(peek(db, `rl:devnet_tx:${key.sessionId}`, NOW, HOUR)).toBe(3);
+    // The 4th request is refused at admission, before any re-read (and so before any RPC call).
+    const fourth = guardReaderForRequest(admitRead, reread);
+    let refusedAt = '';
+    try {
+      await fourth();
+    } catch (e) {
+      refusedAt = (e as Error).message;
+    }
+    expect(refusedAt).toBe('API key devnet tx assessment quota reached');
+    expect(readOnlyReads).toBe(6);
+    // Each request gets its own reader: admission is never skipped for a new request.
+    expect(consumingReads).toBe(3);
   });
 });
