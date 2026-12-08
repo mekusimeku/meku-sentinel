@@ -284,14 +284,20 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
       : (rpcRes.simulationError ?? 'DEVNET_SIMULATION_FAILED');
 
   // 5. Final deterministic policy evaluation with live devnet genesis & simulation verdict.
+  // SENTINEL-3: the guard above was read BEFORE the RPC await. A kill switch, a STOP-epoch sync or a
+  // policy-revision change that lands while genesis verification / simulation is in flight must be
+  // reflected in the decision that gets signed. Re-read it now and evaluate with the live values
+  // only; if the re-read fails the route throws and no receipt is issued (fail closed).
+  const liveGuard = await input.getGuardState();
+  const liveKillSwitchActive = liveGuard.killSwitchActive !== false;
   const t1 = clockNow();
   const finalDecision = evaluateDevnetTxPolicy({
     request,
     observedGenesisHash,
     nowMs: t1,
-    killSwitchActive: false,
-    activeStopEpoch: guard.activeStopEpoch,
-    policyRevision: guard.policyRevision,
+    killSwitchActive: liveKillSwitchActive,
+    activeStopEpoch: liveGuard.activeStopEpoch,
+    policyRevision: liveGuard.policyRevision,
     ...(simulatedOk !== undefined ? { simulatedOk } : {}),
     ...(simulationError !== null ? { simulationError } : {}),
   });
@@ -302,9 +308,9 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
       request,
       observedGenesisHash: '',
       nowMs: t1,
-      killSwitchActive: false,
-      activeStopEpoch: guard.activeStopEpoch,
-      policyRevision: guard.policyRevision,
+      killSwitchActive: liveKillSwitchActive,
+      activeStopEpoch: liveGuard.activeStopEpoch,
+      policyRevision: liveGuard.policyRevision,
       simulatedOk: false,
       simulationError: 'DEVNET_SIMULATION_FAILED',
     });
