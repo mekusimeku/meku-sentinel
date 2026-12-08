@@ -18,7 +18,7 @@ import {
   type FetchLike,
 } from '@sentinel/contracts';
 import { evaluateDevnetTxPolicy } from '@sentinel/policy';
-import { validateDevnetRpcUrl, verifyDevnetGenesisAndSimulateTx } from '@sentinel/evidence';
+import { formatDevnetRpcFailureDetail, validateDevnetRpcUrl, verifyDevnetGenesisAndSimulateTx } from '@sentinel/evidence';
 import type { SignedDevnetTxReceipt } from '@sentinel/receipts';
 import type { Env } from './env';
 import { json } from './http';
@@ -29,6 +29,13 @@ export const MAX_DEVNET_STOP_EPOCH_STEP = 1_000;
 const POLICY_REVISION_RE = /^[A-Za-z0-9._:/+-]{1,128}$/;
 const STOP_EPOCH_RE = /^\d{1,12}$/;
 const SYNC_REASON_RE = /^[\x20-\x7e]{1,128}$/;
+/**
+ * Response header that names a failed devnet RPC step on a signed DENY (D-07 diagnostics): fixed vocabulary, the HTTP
+ * status, the configured RPC host name and the JSON-RPC method. Never a URL path or query, a provider key or provider text.
+ * It is not part of the signed receipt and never changes a decision.
+ */
+export const DEVNET_RPC_FAILURE_HEADER = 'x-sentinel-rpc-failure' as const;
+const RPC_FAILURE_HEADER_VALUE_RE = /^[A-Za-z0-9_.=\- ]{1,400}$/;
 
 export interface DevnetTxGuardState {
   killSwitchActive: boolean;
@@ -79,6 +86,8 @@ export interface DevnetTxRouteInput {
   nowMs?: () => number;
   rpcTimeoutMs?: number;
   allowInsecureLocalhost?: boolean;
+  /** Test seam: the wait before a retried HTTP 429. */
+  rpcSleepFn?: (ms: number) => Promise<void>;
 }
 
 /** Resolves the configured devnet tx policy revision or falls back to the pinned default. */
@@ -107,7 +116,12 @@ export function parseDevnetStopEpochEnv(raw: string | undefined): number {
   return n;
 }
 
-function receiptResponse(signed: SignedDevnetTxReceipt): Response {
+function receiptResponse(signed: SignedDevnetTxReceipt, rpcFailure: string | null = null): Response {
+  // The diagnostic header is attached to a DENY only, and only when it is plain header-safe text.
+  const extra: Record<string, string> =
+    rpcFailure !== null && signed.receipt.decision !== 'ALLOW' && RPC_FAILURE_HEADER_VALUE_RE.test(rpcFailure)
+      ? { [DEVNET_RPC_FAILURE_HEADER]: rpcFailure }
+      : {};
   return json(
     {
       ok: signed.receipt.decision === 'ALLOW',
@@ -116,6 +130,7 @@ function receiptResponse(signed: SignedDevnetTxReceipt): Response {
       keyId: signed.keyId,
     },
     200,
+    extra,
   );
 }
 
@@ -210,7 +225,13 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
     fetchFn: input.fetchFn,
     timeoutMs: input.rpcTimeoutMs,
     allowInsecureLocalhost,
+    // D-07: optional provider key (Worker SECRET). The evidence layer attaches it as one header only to the exact
+    // https host of the validated SOLANA_DEVNET_RPC_URL; it never reaches a result, a receipt, a response or an error.
+    rpcApiKey: input.env.SOLANA_DEVNET_RPC_API_KEY,
+    rpcApiKeyHeader: input.env.SOLANA_DEVNET_RPC_API_KEY_HEADER,
+    sleepFn: input.rpcSleepFn,
   });
+  const rpcFailureNote = rpcRes.rpcFailure ? formatDevnetRpcFailureDetail(rpcRes.rpcFailure) : null;
 
   const observedGenesisHash = rpcRes.observedGenesisHash ?? '';
   const clusterRejected = rpcRes.errorCode === 'NON_DEVNET_CLUSTER_FORBIDDEN';
@@ -248,10 +269,10 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
       simulationError: 'DEVNET_SIMULATION_FAILED',
     });
     const signed = await input.signDecision(forcedDeny);
-    return receiptResponse(signed);
+    return receiptResponse(signed, rpcFailureNote);
   }
 
   // 6. Sign canonical domain-separated Ed25519 receipt inside SentinelCore DO (re-checks kill switch/epoch/revocation).
   const signed = await input.signDecision(finalDecision);
-  return receiptResponse(signed);
+  return receiptResponse(signed, rpcFailureNote);
 }

@@ -21,7 +21,8 @@ const RULES = [
   { id: 'aws-access-key', re: /\bAKIA[0-9A-Z]{16}\b/g },
   { id: 'slack-token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g },
   { id: 'solana-secret-key-array', re: /\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g },
-  { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|SENTINEL_DEVNET_STOP_SYNC_TOKEN|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
+  // The optional closing quote after the name also catches the JSON form used by wrangler "vars" ("NAME": "value").
+  { id: 'assigned-secret', re: /\b(?:COINGECKO_API_KEY|SENTINEL_SIGNING_KEY|SENTINEL_ADMIN_TOKEN|SENTINEL_DEVNET_STOP_SYNC_TOKEN|SOLANA_DEVNET_RPC_API_KEY|AI_PROVIDER_API_KEY|CLOUDFLARE_API_TOKEN)["']?[ \t]*[:=][ \t]*["']?[A-Za-z0-9_\-+/]{16,}/g },
   // Keyed provider URLs (e.g. a keyed Solana RPC: https://host/?api-key=<uuid>); the documented "…" placeholder never matches.
   { id: 'keyed-url', re: /https:\/\/[^\s"'<>]+[?&](?:api[-_]?key|apikey|token|key)=[A-Za-z0-9_-]{16,}/gi },
 ];
