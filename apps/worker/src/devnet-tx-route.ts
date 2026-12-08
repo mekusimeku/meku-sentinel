@@ -61,7 +61,8 @@ export function parseDevnetStopEpochSyncBody(body: unknown): { stopEpoch: number
   }
   const errs = exactKeys(body, ['stopEpoch'], ['reason']);
   if (errs.length > 0) {
-    throw new ApiError('INVALID_REQUEST', errs.join('; '));
+    // S2-03: fixed text only. exactKeys names the unknown field, which is caller-supplied text; it is not repeated here.
+    throw new ApiError('INVALID_REQUEST', 'body must be {"stopEpoch": integer} with an optional "reason" and no other field');
   }
   const stopEpoch = body.stopEpoch;
   if (typeof stopEpoch !== 'number' || !Number.isSafeInteger(stopEpoch) || stopEpoch < 1 || stopEpoch > MAX_DEVNET_STOP_EPOCH_VALUE) {
