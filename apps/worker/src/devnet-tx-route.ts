@@ -117,6 +117,25 @@ export function parseDevnetStopEpochEnv(raw: string | undefined): number {
   return n;
 }
 
+/**
+ * The devnet STOP epoch to store when the operator kill switch is engaged, or null when nothing is to be written
+ * (epoch tracking is off: the value is 0).
+ *
+ * S2-04: `readActive` throws when SENTINEL_DEVNET_STOP_EPOCH is malformed. That must never stop the kill switch from
+ * engaging (it runs in the same transaction), so the stored value alone is used then. The devnet route itself already
+ * fails closed on a malformed variable.
+ */
+export function devnetStopEpochAfterKillSwitch(readActive: () => number, storedStopEpoch: number): number | null {
+  let current: number;
+  try {
+    current = readActive();
+  } catch {
+    current = storedStopEpoch;
+  }
+  if (typeof current !== 'number' || !Number.isSafeInteger(current) || current < 1) return null;
+  return current + 1;
+}
+
 function receiptResponse(signed: SignedDevnetTxReceipt, rpcFailure: string | null = null): Response {
   // The diagnostic header is attached to a DENY only, and only when it is plain header-safe text.
   const extra: Record<string, string> =

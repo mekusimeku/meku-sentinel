@@ -10,6 +10,7 @@ import { devnetTxLimitsFor, resolveDevnetTxGuestCap } from './devnet-tx-limits';
 import {
   MAX_DEVNET_STOP_EPOCH_STEP,
   MAX_DEVNET_STOP_EPOCH_VALUE,
+  devnetStopEpochAfterKillSwitch,
   parseDevnetStopEpochEnv,
   resolveDevnetTxPolicyRevision,
   type DevnetStopEpochSyncResult,
@@ -672,13 +673,16 @@ export class SentinelCore extends DurableObject<Env> {
       const revoked = this.db.tx(() => {
         this.db.setMeta(KILL_SWITCH_META, enabled ? '1' : '0');
         if (enabled) {
-          // When devnet STOP epoch tracking is active (>= 1), engaging SENTINEL's kill switch atomically
-          // advances `devnet_stop_epoch` by +1 so pre-kill-switch ALLOW receipts are permanently invalidated
-          // even after kill-switch release.
-          const currentDevnetEpoch = this.devnetActiveStopEpoch();
-          if (currentDevnetEpoch >= 1) {
-            this.db.setMeta('devnet_stop_epoch', String(currentDevnetEpoch + 1));
-          }
+          // When devnet STOP epoch tracking is active (>= 1), engaging the kill switch advances `devnet_stop_epoch` by one in
+          // the same transaction. A verifier that expects the new epoch then refuses every devnet ALLOW signed before the
+          // switch, also after the switch is released. What this does NOT do: SENTINEL keeps no revocation list for devnet
+          // receipts and cannot recall one, so a verifier that still expects the old epoch accepts such a receipt until it
+          // expires (<= 5 min), and nothing here reverses a transaction that was already submitted. With tracking at 0 the
+          // epoch is not moved at all.
+          // S2-04: a malformed SENTINEL_DEVNET_STOP_EPOCH makes the epoch read throw; it must never keep the switch from
+          // engaging, so the stored value alone is used in that case.
+          const nextDevnetEpoch = devnetStopEpochAfterKillSwitch(() => this.devnetActiveStopEpoch(), this.devnetStoredStopEpoch());
+          if (nextDevnetEpoch !== null) this.db.setMeta('devnet_stop_epoch', String(nextDevnetEpoch));
         }
         return enabled ? this.store!.killSwitchSweepInTx(now) : 0;
       });
@@ -1158,12 +1162,17 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   // ---------- additive: Solana devnet tx assessment guard & Ed25519 signing (WS-3A) ----------
-  private devnetActiveStopEpoch(callerStopEpoch = 0): number {
-    const envEpoch = parseDevnetStopEpochEnv(this.env.SENTINEL_DEVNET_STOP_EPOCH);
+  /** The STOP epoch persisted in this object's storage (0 when none): never throws. */
+  private devnetStoredStopEpoch(): number {
     const rawMeta = this.db.getMeta('devnet_stop_epoch');
     const metaEpoch = rawMeta !== null && /^\d{1,12}$/.test(rawMeta) ? Number(rawMeta) : 0;
+    return Number.isSafeInteger(metaEpoch) && metaEpoch >= 0 ? metaEpoch : 0;
+  }
+
+  private devnetActiveStopEpoch(callerStopEpoch = 0): number {
+    const envEpoch = parseDevnetStopEpochEnv(this.env.SENTINEL_DEVNET_STOP_EPOCH);
     const safeCaller = typeof callerStopEpoch === 'number' && Number.isSafeInteger(callerStopEpoch) && callerStopEpoch >= 0 ? callerStopEpoch : 0;
-    return Math.max(envEpoch, Number.isSafeInteger(metaEpoch) && metaEpoch >= 0 ? metaEpoch : 0, safeCaller);
+    return Math.max(envEpoch, this.devnetStoredStopEpoch(), safeCaller);
   }
 
   private devnetTxLimits(p: Principal): Limit[] {

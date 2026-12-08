@@ -7,10 +7,11 @@
  *    not an admin credential; an unset or malformed secret disables the route instead of opening it.
  *  - SYNC-02: defect S2-03. The request parser never echoes caller-supplied text in its error message.
  *  - SYNC-03: accepted and refused request bodies; env floor parsing fails closed.
+ *  - SYNC-04: defect S2-04. A malformed epoch variable can never keep the operator kill switch from engaging.
  */
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@sentinel/contracts';
-import { MAX_DEVNET_STOP_EPOCH_VALUE, parseDevnetStopEpochEnv, parseDevnetStopEpochSyncBody, resolveDevnetTxPolicyRevision } from '../../apps/worker/src/devnet-tx-route';
+import { MAX_DEVNET_STOP_EPOCH_VALUE, devnetStopEpochAfterKillSwitch, parseDevnetStopEpochEnv, parseDevnetStopEpochSyncBody, resolveDevnetTxPolicyRevision } from '../../apps/worker/src/devnet-tx-route';
 import { DEVNET_STOP_SYNC_TOKEN_RE, adminAuthorized, devnetStopSyncAuthorized, extractCredential } from '../../apps/worker/src/sessions';
 
 /** Assembled at run time so no token-shaped literal is stored in the repository (secret-scan hygiene). */
@@ -141,5 +142,33 @@ describe('STOP-epoch sync boundary', () => {
     // label instead of failing closed; that behaviour is asserted by the existing route test and is not changed here.)
     expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: ' sentinel-devnet-tx-v1 ' })).toBe('sentinel-devnet-tx-v1');
     for (const rev of ['a', 'A.b_c:d/e+f-1', 'x'.repeat(128)]) expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: rev })).toBe(rev);
+  });
+
+  it('SYNC-04 (S2-04) the epoch written when the kill switch engages: +1 while tracking is on, never a throw', () => {
+    // Normal: the active epoch (max of variable, stored value) moves by exactly one.
+    expect(devnetStopEpochAfterKillSwitch(() => 1, 0)).toBe(2);
+    expect(devnetStopEpochAfterKillSwitch(() => 9, 7)).toBe(10);
+    // Tracking off (0): nothing is written.
+    expect(devnetStopEpochAfterKillSwitch(() => 0, 0)).toBeNull();
+
+    // The variable is malformed: reading the active epoch throws exactly as SentinelCore.devnetActiveStopEpoch does.
+    for (const bad of ['ten', '-1', '1.5', '1e3']) {
+      const readActive = (): number => Math.max(parseDevnetStopEpochEnv(bad), 6);
+      let threw = false;
+      try {
+        readActive();
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+      // ... and the helper still answers, from the stored value alone.
+      expect(devnetStopEpochAfterKillSwitch(readActive, 6)).toBe(7);
+      expect(devnetStopEpochAfterKillSwitch(readActive, 0)).toBeNull();
+    }
+    // Nonsense from either source never produces a write.
+    for (const v of [Number.NaN, -3, 2.5, Number.POSITIVE_INFINITY]) {
+      expect(devnetStopEpochAfterKillSwitch(() => v, 0)).toBeNull();
+      expect(devnetStopEpochAfterKillSwitch(() => { throw new Error('unreadable'); }, v)).toBeNull();
+    }
   });
 });
