@@ -1,10 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  ApiError, DEVNET_TX_MAX_TTL_MS, DEVNET_TX_REASON_CODES, base58Encode, canonicalize, isPlainObject, sha256Hex, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
-  toRfc3339, validateDevnetTxAssessmentDecision, validateIntent, type ApiErrorCode, type Assessment, type DevnetTxAssessmentDecision, type DevnetTxReasonCode, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
+  ApiError, base58Encode, canonicalize, isPlainObject, sha256Hex, exactKeys, normalizeIntent, intentHash as computeIntentHash, parseProviderDecimal, randomId, systemClock,
+  toRfc3339, validateIntent, type ApiErrorCode, type Assessment, type DevnetTxAssessmentDecision, type Environment, type KeySet, type NormalizedIntent, type PolicyEvidence,
   type ReceiptStatus, type SignedReceipt, type StreamStatus, type WatchEvent, type WatchState,
 } from '@sentinel/contracts';
-import { buildDevnetTxReceipt, signDevnetTxReceipt, type SignedDevnetTxReceipt } from '@sentinel/receipts';
+import type { SignedDevnetTxReceipt } from '@sentinel/receipts';
+import { signDevnetTxDecisionGuarded } from './devnet-tx-signing';
 import {
   MAX_DEVNET_STOP_EPOCH_STEP,
   MAX_DEVNET_STOP_EPOCH_VALUE,
@@ -1293,44 +1294,18 @@ export class SentinelCore extends DurableObject<Env> {
   ): Promise<RpcResult<SignedDevnetTxReceipt>> {
     return this.call(environment, async () => {
       if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
-      if (this.store!.principalRevoked(p.sessionId)) {
-        throw new ApiError('UNAUTHORIZED', 'credential was revoked while assessment was in flight');
-      }
-      const checked = validateDevnetTxAssessmentDecision(decisionInput);
-      if (!checked.ok) {
-        throw new ApiError('INTERNAL', 'invalid devnet tx decision');
-      }
-      const now = Date.now();
-      const killSwitchActive = this.killSwitch();
-      const activeStopEpoch = this.devnetActiveStopEpoch(opts?.envStopEpoch);
-      const base = checked.value;
-      const reasonOrder = new Map(DEVNET_TX_REASON_CODES.map((c, idx) => [c, idx] as const));
-      const reasons = new Set<DevnetTxReasonCode>(base.reasonCodes);
-
-      if (killSwitchActive) reasons.add('KILL_SWITCH_ACTIVE');
-      if (base.decision === 'ALLOW') {
-        if (base.stopEpoch !== activeStopEpoch) reasons.add('STALE_STOP_EPOCH');
-        if (now >= base.expiresAtMs || base.expiresAtMs - now > DEVNET_TX_MAX_TTL_MS) {
-          reasons.add('ASSESSMENT_EXPIRED_OR_TTL_EXCEEDED');
-        }
-      }
-
-      const sortedReasons = [...reasons].sort(
-        (a, b) => (reasonOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (reasonOrder.get(b) ?? Number.MAX_SAFE_INTEGER),
-      );
-      const finalDecision: DevnetTxAssessmentDecision = {
-        ...base,
-        decision: sortedReasons.length === 0 ? 'ALLOW' : 'DENY',
-        reasonCodes: sortedReasons,
-        stopEpoch: activeStopEpoch,
-        evaluatedAtMs: now,
-        coinGeckoUsed: false,
-      };
-
-      const key = await this.keys!.signingKey(now);
-      const receiptId = randomId('dtx_', 16);
-      const receipt = buildDevnetTxReceipt(finalDecision, { receiptId, keyId: key.kid });
-      return signDevnetTxReceipt(receipt, key);
+      // S2-01: the revocation, the kill switch and the STOP epoch are read synchronously AFTER the signing key has been
+      // obtained, in the same section that builds the receipt, and once more after the signature (devnet-tx-signing.ts).
+      return signDevnetTxDecisionGuarded(decisionInput, {
+        now: () => Date.now(),
+        signingKey: (now) => this.keys!.signingKey(now),
+        readLive: () => ({
+          principalRevoked: this.store!.principalRevoked(p.sessionId),
+          killSwitchActive: this.killSwitch(),
+          activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
+        }),
+        newReceiptId: () => randomId('dtx_', 16),
+      });
     });
   }
 }
