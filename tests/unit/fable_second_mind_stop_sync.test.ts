@@ -138,7 +138,7 @@ describe('STOP-epoch sync boundary', () => {
       expect((caught as ApiError).message).not.toContain(bad);
     }
 
-    // Policy revision: a well-formed value is used as is. (Observation S2-06: a malformed value is replaced by the default
+    // Policy revision: a well-formed value is used as is. (Observation S2-O3: a malformed value is replaced by the default
     // label instead of failing closed; that behaviour is asserted by the existing route test and is not changed here.)
     expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: ' sentinel-devnet-tx-v1 ' })).toBe('sentinel-devnet-tx-v1');
     for (const rev of ['a', 'A.b_c:d/e+f-1', 'x'.repeat(128)]) expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: rev })).toBe(rev);

@@ -15,13 +15,13 @@ import { ApiError, DEVNET_TX_MAX_TTL_MS, base64UrlDecode, randomId, type DevnetT
 import { generateSigningKey, verifyDevnetTxReceiptSignature, type SigningKey } from '@sentinel/receipts';
 import { verifyDevnetTxReceiptForAction } from '@sentinel/client';
 import { finalizeDevnetTxDecision, signDevnetTxDecisionGuarded, type DevnetTxLiveGuard, type DevnetTxSigningDeps } from '../../apps/worker/src/devnet-tx-signing';
-import { NOW_MS, POLICY_REVISION, allowDecision, buildPayoutRequest, deferred } from './fable_second_mind_support';
+import { NOW_MS, POLICY_REVISION, allowDecision, buildPayoutRequest, deferred, type Deferred } from './fable_second_mind_support';
 
 interface World {
   live: DevnetTxLiveGuard;
   key: SigningKey;
   /** Resolve to let the key load finish. Null: the key is available at once. */
-  keyGate: ReturnType<typeof deferred> | null;
+  keyGate: Deferred | null;
   liveReads: number;
   ids: string[];
   deps: DevnetTxSigningDeps;

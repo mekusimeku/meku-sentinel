@@ -347,7 +347,7 @@ describe('devnet tx pre-sign verifier: boundaries', () => {
       expect(res.reasonCodes).toContain('POLICY_REVISION_MISMATCH');
     }
     // The only accepted cluster is devnet.
-    const wrongCluster = await verifyDevnetTxReceiptForAction(input({ receipt: s.receipt, signatureBase64: s.signature, publicKeyJwkOrBytes: s.pub, expectedCluster: 'mainnet-beta' as 'devnet' }));
+    const wrongCluster = await verifyDevnetTxReceiptForAction(input({ receipt: s.receipt, signatureBase64: s.signature, publicKeyJwkOrBytes: s.pub, expectedCluster: 'mainnet-beta' as unknown as 'devnet' }));
     expect(wrongCluster.reasonCodes).toEqual(['CLUSTER_MISMATCH']);
   });
 
