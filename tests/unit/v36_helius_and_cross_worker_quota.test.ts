@@ -31,6 +31,18 @@ describe('V36 Helius dedicated-quota auth, durable DO genesis cache & cross-Work
       'https://solana-devnet.gateway.tatum.io',
     ]);
 
+    expect(
+      resolveDevnetRpcCandidateUrls({
+        SOLANA_DEVNET_EXEC_RPC_URL: `https://devnet.helius-rpc.com/?api-key=${HELIUS_KEY}`,
+        SOLANA_DEVNET_RPC_URL: 'https://solana-devnet.api.onfinality.io/public',
+        SOLANA_DEVNET_RPC_URLS: 'https://solana-devnet.api.onfinality.io/public,https://solana-devnet.gateway.tatum.io',
+      }),
+    ).toEqual([
+      `https://devnet.helius-rpc.com/?api-key=${HELIUS_KEY}`,
+      'https://solana-devnet.api.onfinality.io/public',
+      'https://solana-devnet.gateway.tatum.io',
+    ]);
+
     const { key } = await generateSigningKey('live', NOW_MS);
     const { request, messageBytes } = buildPayoutRequest();
     const seenUrls: string[] = [];

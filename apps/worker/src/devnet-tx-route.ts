@@ -137,7 +137,7 @@ export function resolveDevnetGenesisCacheTtlMs(
  * Strictly isolated from mainnet `SOLANA_RPC_URL` / `SOLANA_RPC_FALLBACK_URLS`.
  */
 export function resolveDevnetRpcCandidateUrls(
-  env: Pick<Env, 'SOLANA_DEVNET_RPC_URL' | 'SOLANA_DEVNET_RPC_URLS'>,
+  env: Pick<Env, 'SOLANA_DEVNET_EXEC_RPC_URL' | 'SOLANA_DEVNET_RPC_URL' | 'SOLANA_DEVNET_RPC_URLS'>,
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -150,6 +150,7 @@ export function resolveDevnetRpcCandidateUrls(
       out.push(trimmed);
     }
   };
+  pushRaw(env.SOLANA_DEVNET_EXEC_RPC_URL);
   pushRaw(env.SOLANA_DEVNET_RPC_URL);
   pushRaw(env.SOLANA_DEVNET_RPC_URLS);
   return out;
@@ -388,15 +389,22 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
     }
   }
 
-  const effectiveRpcApiKey =
-    typeof input.env.SOLANA_DEVNET_RPC_API_KEY === 'string' && input.env.SOLANA_DEVNET_RPC_API_KEY.trim().length > 0
+  const usingDedicatedEmbedded =
+    typeof input.env.SOLANA_DEVNET_EXEC_RPC_URL === 'string' &&
+    input.env.SOLANA_DEVNET_EXEC_RPC_URL.trim().length > 0 &&
+    Boolean(primaryEmbeddedApiKey);
+  const effectiveRpcApiKey = usingDedicatedEmbedded
+    ? primaryEmbeddedApiKey
+    : typeof input.env.SOLANA_DEVNET_RPC_API_KEY === 'string' && input.env.SOLANA_DEVNET_RPC_API_KEY.trim().length > 0
       ? input.env.SOLANA_DEVNET_RPC_API_KEY
       : primaryEmbeddedApiKey;
   const effectiveRpcApiKeyHeader =
     typeof input.env.SOLANA_DEVNET_RPC_API_KEY_HEADER === 'string' &&
     input.env.SOLANA_DEVNET_RPC_API_KEY_HEADER.trim().length > 0
       ? input.env.SOLANA_DEVNET_RPC_API_KEY_HEADER
-      : primaryEmbeddedHeaderSpec;
+      : usingDedicatedEmbedded
+        ? primaryEmbeddedHeaderSpec
+        : primaryEmbeddedHeaderSpec;
 
   const rpcRes = await verifyDevnetGenesisAndSimulateTx({
     rpcUrl: validatedRpcUrls[0]!,

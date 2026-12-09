@@ -29,7 +29,9 @@ export interface Env {
   COINGECKO_API_KEY?: string;
   SENTINEL_SIGNING_KEY?: string; // optional private JWK JSON for the live issuer
   SENTINEL_ADMIN_TOKEN?: string;
-  // additive (Operation Eternal WS-3A / V35): Solana devnet serialized tx assessment config (strictly isolated from mainnet)
+  // additive (Operation Eternal WS-3A / V35 / V37): Solana devnet serialized tx assessment config (strictly isolated from mainnet)
+  /** Optional dedicated encrypted secret RPC URL (`https://devnet.helius-rpc.com/?api-key=...`) taking highest precedence over plain `SOLANA_DEVNET_RPC_URL`. */
+  SOLANA_DEVNET_EXEC_RPC_URL?: string;
   SOLANA_DEVNET_RPC_URL?: string;
   /** Optional comma-separated ordered list of Solana Devnet HTTPS RPC endpoints for multi-provider failover (strictly Devnet-only). */
   SOLANA_DEVNET_RPC_URLS?: string;
