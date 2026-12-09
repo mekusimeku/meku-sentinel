@@ -126,6 +126,7 @@ describe('devnet tx assessment receipts (Ed25519 domain-separated)', () => {
     const mutations: Array<Partial<DevnetTxAssessmentReceipt>> = [
       { receiptId: 'dtx_tamper_000002' },
       { policyRevision: 'devnet-tx-policy-v2' },
+      { audience: 'other-audience-v1' },
       { txMessageSha256: 'f'.repeat(64) },
       { correlationId: 'corr-other' },
       { taskId: 'task-other' },

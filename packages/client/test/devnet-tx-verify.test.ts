@@ -226,6 +226,19 @@ describe('@sentinel/client verifyDevnetTxReceiptForAction (pre-sign binding)', (
     expect(wrongRev.ok).toBe(false);
     expect(wrongRev.reasonCodes).toEqual(['POLICY_REVISION_MISMATCH']);
 
+    // Wrong expectedAudience (R2)
+    const wrongAud = await verifyDevnetTxReceiptForAction({
+      receipt: signed.receipt,
+      signatureBase64: signed.signature,
+      publicKeyJwkOrBytes: pubBytes,
+      expectedTxMessageBytes: TX_BYTES,
+      expectedAudience: 'neura-2500-private-staging',
+      expectedStopEpoch: 3,
+      nowMs: T0 + 1_000,
+    });
+    expect(wrongAud.ok).toBe(false);
+    expect(wrongAud.reasonCodes).toEqual(['AUDIENCE_MISMATCH']);
+
     // 1-bit tampered signature
     const sigBytes = decodeBase64Strict(signed.signature)!;
     sigBytes[63] = sigBytes[63]! ^ 0x80;

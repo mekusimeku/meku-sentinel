@@ -37,6 +37,7 @@ const ED25519 = { name: 'Ed25519' } as const;
 const MAX_RECEIPT_JSON_CHARS = 16 * 1024;
 const MAX_FUTURE_SKEW_CAP_MS = 5_000;
 const POLICY_REVISION_RE = /^[A-Za-z0-9._:/+-]{1,128}$/;
+const AUDIENCE_RE = /^[\x21-\x7e]{1,128}$/;
 const REASON_CODE_SET: ReadonlySet<string> = new Set(DEVNET_TX_REASON_CODES);
 
 const RECEIPT_REQUIRED_KEYS = [
@@ -47,6 +48,7 @@ const RECEIPT_REQUIRED_KEYS = [
   'decision',
   'reasonCodes',
   'policyRevision',
+  'audience',
   'txMessageSha256',
   'correlationId',
   'taskId',
@@ -78,6 +80,7 @@ export const DEVNET_TX_VERIFY_REASON_CODES = [
   'TTL_EXCEEDED',
   'STOP_EPOCH_MISMATCH',
   'POLICY_REVISION_MISMATCH',
+  'AUDIENCE_MISMATCH',
   'INVALID_EXPECTED_TX_MESSAGE',
   'TX_MESSAGE_HASH_MISMATCH',
 ] as const;
@@ -91,6 +94,7 @@ export interface VerifyDevnetTxReceiptInput {
   expectedTxMessageBytes: Uint8Array;
   expectedCluster?: 'devnet';
   expectedPolicyRevision?: string;
+  expectedAudience?: string;
   expectedStopEpoch: number;
   nowMs: number;
   maxFutureSkewMs?: number;
@@ -131,6 +135,7 @@ function hasValidReceiptSchema(r: Record<string, unknown>): boolean {
   if (r.decision === 'ALLOW' && r.reasonCodes.length !== 0) return false;
   if (r.decision === 'DENY' && r.reasonCodes.length === 0) return false;
   if (typeof r.policyRevision !== 'string' || !POLICY_REVISION_RE.test(r.policyRevision)) return false;
+  if (typeof r.audience !== 'string' || !AUDIENCE_RE.test(r.audience)) return false;
   if (typeof r.txMessageSha256 !== 'string' || !HASH_RE.test(r.txMessageSha256)) return false;
   if (typeof r.correlationId !== 'string' || !DEVNET_TX_ID_RE.test(r.correlationId)) return false;
   if (typeof r.taskId !== 'string' || !DEVNET_TX_ID_RE.test(r.taskId)) return false;
@@ -348,6 +353,15 @@ export async function verifyDevnetTxReceiptForAction(
         snap.policyRevision !== input.expectedPolicyRevision
       ) {
         add('POLICY_REVISION_MISMATCH');
+      }
+    }
+    if (input.expectedAudience !== undefined) {
+      if (
+        typeof input.expectedAudience !== 'string' ||
+        !AUDIENCE_RE.test(input.expectedAudience) ||
+        snap.audience !== input.expectedAudience
+      ) {
+        add('AUDIENCE_MISMATCH');
       }
     }
 

@@ -39,6 +39,21 @@ export interface Env {
   SENTINEL_DEVNET_STOP_EPOCH?: string;
   /** Least-privilege bearer secret (`sntsync_<43 base64url>`) for monotonic devnet STOP-epoch sync from NEURA #2500. */
   SENTINEL_DEVNET_STOP_SYNC_TOKEN?: string;
+  /**
+   * SECRET (D-07; `wrangler secret put` or the dashboard's encrypted secret field, never a wrangler var): a free-tier
+   * provider key for the devnet RPC gateway. Optional: without it the gateway is called keyless, as before. It is sent
+   * as one request header only to the exact https host of SOLANA_DEVNET_RPC_URL, never on a redirect, and is never
+   * logged, returned, signed into a receipt or placed in an error. Changing SOLANA_DEVNET_RPC_URL to another provider
+   * re-binds the key to that host: remove or replace this secret first.
+   */
+  SOLANA_DEVNET_RPC_API_KEY?: string;
+  /** Plain var, not a secret: the header name the provider expects for that key (default `x-api-key`). */
+  SOLANA_DEVNET_RPC_API_KEY_HEADER?: string;
+  /**
+   * Plain var: devnet tx assessments per hour for ALL guest sessions together (0..3600, default 120; `0` = API key
+   * required). Bounds the devnet RPC calls anonymous callers can cause; partner API keys keep their own per-key cap.
+   */
+  SENTINEL_DEVNET_TX_GUEST_PER_HOUR?: string;
 }
 
 export interface Settings {
