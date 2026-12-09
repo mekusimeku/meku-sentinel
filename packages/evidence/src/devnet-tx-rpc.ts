@@ -21,7 +21,7 @@ import {
   type FetchLike,
 } from '@sentinel/contracts';
 
-export const DEVNET_RPC_DEFAULT_TIMEOUT_MS = 5_000 as const;
+export const DEVNET_RPC_DEFAULT_TIMEOUT_MS = 8_000 as const;
 export const DEVNET_RPC_MIN_TIMEOUT_MS = 100 as const;
 export const DEVNET_RPC_MAX_TIMEOUT_MS = 15_000 as const;
 export const DEVNET_RPC_DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -308,6 +308,7 @@ type JsonRpcPostResult =
       rpcCode: number | null;
       retryAfterSec: number | null;
       remainingDay: string | null;
+      remainingSec: string | null;
       retryable: boolean;
     };
 
@@ -352,6 +353,7 @@ async function postJsonRpc(
       rpcCode?: number | null;
       retryAfterSec?: number | null;
       remainingDay?: string | null;
+      remainingSec?: string | null;
       retryable?: boolean;
     } = {},
   ): JsonRpcPostResult => ({
@@ -361,6 +363,7 @@ async function postJsonRpc(
     rpcCode: opts.rpcCode ?? null,
     retryAfterSec: opts.retryAfterSec ?? null,
     remainingDay: opts.remainingDay ?? null,
+    remainingSec: opts.remainingSec ?? null,
     retryable: opts.retryable ?? false,
   });
 
@@ -402,6 +405,7 @@ async function postJsonRpc(
         httpStatus: res.status,
         retryAfterSec,
         remainingDay,
+        remainingSec,
         retryable: retryableHttp,
       });
     }
@@ -635,17 +639,38 @@ export async function verifyDevnetGenesisAndSimulateTx(
       pool.nextAllowedAtByUrl.delete(targetUrl);
     }
 
+    const postWith1RpsPacing = async (
+      reqId: number,
+      method: 'getGenesisHash' | 'simulateTransaction',
+      params: unknown[],
+    ): Promise<JsonRpcPostResult> => {
+      const callBudget = () => {
+        const rem = overallDeadlineMs - Date.now();
+        return hasMoreCandidates ? Math.max(1, Math.min(4_500, rem)) : Math.max(1, rem);
+      };
+      let res = await postJsonRpc(fetchFn, targetUrl, reqId, method, params, callBudget(), maxBodyBytes);
+      for (let rpsRetry = 0; rpsRetry < 2; rpsRetry++) {
+        if (
+          !res.ok &&
+          res.httpStatus === 429 &&
+          res.remainingDay !== null &&
+          res.remainingDay !== '0' &&
+          res.remainingSec === '0' &&
+          (res.retryAfterSec === null || res.retryAfterSec <= 2) &&
+          overallDeadlineMs - Date.now() > 1_800
+        ) {
+          await sleepMs(1_150);
+          res = await postJsonRpc(fetchFn, targetUrl, reqId, method, params, callBudget(), maxBodyBytes);
+          continue;
+        }
+        break;
+      }
+      return res;
+    };
+
     let observedGenesisHash: string = SOLANA_DEVNET_GENESIS_HASH;
     if (!isGenesisCached) {
-      const genesisRes = await postJsonRpc(
-        fetchFn,
-        targetUrl,
-        1,
-        'getGenesisHash',
-        [],
-        Math.max(1, Math.min(perProviderCapMs, overallDeadlineMs - Date.now())),
-        maxBodyBytes,
-      );
+      const genesisRes = await postWith1RpsPacing(1, 'getGenesisHash', []);
       if (!genesisRes.ok) {
         recordPoolCooldown(pool, targetUrl, genesisRes, nowCheckMs);
         lastFailResult = fail('DEVNET_RPC_UNAVAILABLE', `GENESIS_${genesisRes.note}`);
@@ -667,13 +692,13 @@ export async function verifyDevnetGenesisAndSimulateTx(
         pool.verifiedGenesisUntil.set(targetUrl, nowCheckMs + genesisCacheTtlMs);
       }
       // If a 1-req/sec provider (e.g. OnFinality) reports 0 remaining in current second but still has daily quota,
-      // pace 1.05s on cold start so simulateTransaction succeeds on the same provider.
+      // pace 1.15s on cold start so simulateTransaction succeeds on the same provider.
       if (
         genesisRes.remainingSec === '0' &&
         genesisRes.remainingDay !== '0' &&
-        overallDeadlineMs - Date.now() > 2_200
+        overallDeadlineMs - Date.now() > 2_000
       ) {
-        await sleepMs(1_050);
+        await sleepMs(1_150);
       }
     }
 
@@ -682,25 +707,17 @@ export async function verifyDevnetGenesisAndSimulateTx(
       return lastFailResult ?? fail('DEVNET_SIMULATION_FAILED', 'SIMULATION_RPC_TIMEOUT', observedGenesisHash);
     }
 
-    const simRes = await postJsonRpc(
-      fetchFn,
-      targetUrl,
-      2,
-      'simulateTransaction',
-      [
-        unsignedTxBase64,
-        {
-          encoding: 'base64',
-          sigVerify: false,
-          replaceRecentBlockhash: true,
-          commitment: 'processed',
-        },
-      ],
-      hasMoreCandidates ? Math.max(1, Math.min(perProviderCapMs, remainingMs)) : remainingMs,
-      maxBodyBytes,
-    );
+    const simRes = await postWith1RpsPacing(2, 'simulateTransaction', [
+      unsignedTxBase64,
+      {
+        encoding: 'base64',
+        sigVerify: false,
+        replaceRecentBlockhash: true,
+        commitment: 'processed',
+      },
+    ]);
     if (simRes.ok && simRes.remainingSec === '0' && simRes.remainingDay !== '0' && pool?.nextAllowedAtByUrl) {
-      pool.nextAllowedAtByUrl.set(targetUrl, Date.now() + 1_050);
+      pool.nextAllowedAtByUrl.set(targetUrl, Date.now() + 1_150);
     }
     if (!simRes.ok) {
       recordPoolCooldown(pool, targetUrl, simRes, nowCheckMs);

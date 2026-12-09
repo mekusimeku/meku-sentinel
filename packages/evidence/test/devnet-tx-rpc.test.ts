@@ -536,5 +536,48 @@ describe('verifyDevnetGenesisAndSimulateTx', () => {
       code: 'INVALID_RPC_URL',
       reason: 'FORBIDDEN_RPC_PROVIDER',
     });
+
+    // 5. Cross-isolate 1-RPS collision (429 with x-ratelimit-remaining-day > 0 and x-ratelimit-remaining-sec === 0) paces and succeeds on OnFinality with 0 Tatum calls
+    const rpsPool = createDevnetTxRpcPoolState();
+    let ofAttempts = 0;
+    let tatumTouched = 0;
+    const rpsRes = await verifyDevnetGenesisAndSimulateTx({
+      rpcUrl: 'https://solana-devnet.api.onfinality.io/public',
+      rpcUrls: [
+        'https://solana-devnet.api.onfinality.io/public',
+        'https://solana-devnet.gateway.tatum.io',
+      ],
+      serializedMessageBase64: msgB64,
+      feePayer: FEE_PAYER,
+      rpcPoolState: rpsPool,
+      genesisCacheTtlMs: 300_000,
+      fetchFn: async (u: string | URL | Request, init?: RequestInit) => {
+        const url = String(u);
+        if (url.includes('tatum.io')) {
+          tatumTouched++;
+          throw new Error('must not spill onto Tatum during 1-RPS pacing');
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        ofAttempts++;
+        if (ofAttempts === 1) {
+          return jsonResp(
+            { jsonrpc: '2.0', id: body.id, error: { code: -32029, message: 'Too Many Requests' } },
+            429,
+            { 'x-ratelimit-remaining-day': '997', 'x-ratelimit-remaining-sec': '0' },
+          );
+        }
+        if (body.method === 'getGenesisHash') {
+          return jsonResp({ jsonrpc: '2.0', id: body.id, result: SOLANA_DEVNET_GENESIS_HASH });
+        }
+        return jsonResp({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { context: { slot: 531_010_000 }, value: { err: null, unitsConsumed: 480 } },
+        });
+      },
+    });
+    expect(rpsRes.ok).toBe(true);
+    expect(tatumTouched).toBe(0);
+    expect(ofAttempts).toBe(3);
   });
 });
