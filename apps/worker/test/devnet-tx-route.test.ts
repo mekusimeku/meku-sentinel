@@ -534,3 +534,89 @@ describe('POST /api/v1/tx-assessments route handler (WS-3A)', () => {
     expect(calls).toEqual([]);
   });
 });
+
+/**
+ * SENTINEL-3 (Operation Eternal — Second Mind). The guard state used to be read once, before the
+ * devnet genesis + simulation RPC await, and reused for the decision that is signed afterwards.
+ * These tests change the guard WHILE the simulation call is in flight.
+ */
+describe('SENTINEL-3: guard state is re-read immediately before the signed decision', () => {
+  async function assessWithGuardChangeDuringSimulation(
+    change: Partial<DevnetTxGuardState> | null,
+    opts: { failSecondRead?: boolean } = {},
+  ) {
+    const { key } = await generateSigningKey('live', NOW_MS);
+    const { request } = buildPayoutRequest({ mode: 'STANDARD_95_5' });
+    const live: DevnetTxGuardState = {
+      killSwitchActive: false,
+      activeStopEpoch: 0,
+      policyRevision: DEFAULT_DEVNET_TX_POLICY_REVISION,
+    };
+    const rpc = mockDevnetRpcFetch();
+    const rpcMethods: string[] = [];
+    let guardReads = 0;
+    let signedDecisions = 0;
+    const run = handleDevnetTxAssessmentRoute({
+      env: { SOLANA_DEVNET_RPC_URL: 'https://api.devnet.solana.com' } as unknown as Env,
+      body: request,
+      getGuardState: async () => {
+        guardReads++;
+        if (opts.failSecondRead && guardReads >= 2) throw new Error('guard store unavailable');
+        return { ...live };
+      },
+      signDecision: async (d) => {
+        signedDecisions++;
+        return signDevnetTxReceipt(buildDevnetTxReceipt(d, { receiptId: 'dtx_s3_01', keyId: key.kid }), key);
+      },
+      fetchFn: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const method = String((JSON.parse(String(init?.body)) as { method?: string }).method);
+        rpcMethods.push(method);
+        const res = await rpc(input, init);
+        // The change lands after the simulation request left and before its result is used.
+        if (method === 'simulateTransaction' && change) Object.assign(live, change);
+        return res;
+      }) as typeof fetch,
+      nowMs: () => NOW_MS,
+    });
+    return { run, key, state: () => ({ guardReads, signedDecisions, rpcMethods }) };
+  }
+
+  it('kill switch activated during simulation -> signed DENY KILL_SWITCH_ACTIVE, never a stale ALLOW', async () => {
+    const t = await assessWithGuardChangeDuringSimulation({ killSwitchActive: true });
+    const data = (await (await t.run).json()) as TxAssessmentApiResponse;
+    expect(t.state().rpcMethods).toContain('simulateTransaction');
+    expect(data.receipt.decision).toBe('DENY');
+    expect(data.ok).toBe(false);
+    expect(data.receipt.reasonCodes).toContain('KILL_SWITCH_ACTIVE');
+    expect(t.state().guardReads).toBe(2);
+  });
+
+  it('STOP epoch advanced during simulation -> signed DENY STALE_STOP_EPOCH carrying the live epoch', async () => {
+    const t = await assessWithGuardChangeDuringSimulation({ activeStopEpoch: 1 });
+    const data = (await (await t.run).json()) as TxAssessmentApiResponse;
+    expect(data.receipt.decision).toBe('DENY');
+    expect(data.receipt.reasonCodes).toContain('STALE_STOP_EPOCH');
+    expect(data.receipt.stopEpoch).toBe(1);
+  });
+
+  it('unchanged guard -> ALLOW as before, guard read exactly twice (before and after the RPC await)', async () => {
+    const t = await assessWithGuardChangeDuringSimulation(null);
+    const data = (await (await t.run).json()) as TxAssessmentApiResponse;
+    expect(data.receipt.decision).toBe('ALLOW');
+    expect(data.ok).toBe(true);
+    expect(t.state().guardReads).toBe(2);
+    expect(t.state().signedDecisions).toBe(1);
+  });
+
+  it('guard store failing on the re-read -> no receipt is signed at all (fail closed)', async () => {
+    const t = await assessWithGuardChangeDuringSimulation(null, { failSecondRead: true });
+    let threw = false;
+    try {
+      await t.run;
+    } catch {
+      threw = true;
+    }
+    expect(threw).toBe(true);
+    expect(t.state().signedDecisions).toBe(0);
+  });
+});

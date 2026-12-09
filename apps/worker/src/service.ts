@@ -19,8 +19,9 @@ export interface Principal {
   bucket?: string;
   /** Additive: keyed, daily-rotated hash of the client's network (IPv6 /48 or IPv4 /24); quota key for network totals only. */
   network?: string;
-  /** Additive (partner API keys): key scope and per-key limits; absent on guest sessions. */
+  /** Additive (partner API keys): key scope, audience label, and per-key limits; absent on guest sessions. */
   scope?: ApiKeyScope;
+  audience?: string;
   limits?: PrincipalLimits;
 }
 
