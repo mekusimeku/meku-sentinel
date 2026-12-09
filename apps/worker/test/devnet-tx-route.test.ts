@@ -28,10 +28,12 @@ import {
   type DevnetTxAssessmentReceipt,
 } from '@sentinel/receipts';
 import { verifyDevnetTxReceiptForAction } from '@sentinel/client';
+import { createDevnetTxRpcPoolState } from '@sentinel/evidence';
 import {
   DEFAULT_DEVNET_TX_POLICY_REVISION,
   handleDevnetTxAssessmentRoute,
   parseDevnetStopEpochEnv,
+  resolveDevnetRpcCandidateUrls,
   resolveDevnetTxPolicyRevision,
   type DevnetTxGuardState,
 } from '../src/devnet-tx-route';
@@ -433,5 +435,102 @@ describe('POST /api/v1/tx-assessments route handler (WS-3A)', () => {
     expect(resolveDevnetTxPolicyRevision({})).toBe(DEFAULT_DEVNET_TX_POLICY_REVISION);
     expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: 'devnet-tx-policy-v2' })).toBe('devnet-tx-policy-v2');
     expect(resolveDevnetTxPolicyRevision({ SENTINEL_DEVNET_TX_POLICY_REVISION: 'bad revision with spaces!' })).toBe(DEFAULT_DEVNET_TX_POLICY_REVISION);
+  });
+
+  it('supports multi-provider SOLANA_DEVNET_RPC_URLS failover + genesis cache across assess & reauthorize while rejecting any mainnet fallback URL fail-closed', async () => {
+    const { key } = await generateSigningKey('live', NOW_MS);
+    const { request } = buildPayoutRequest({ mode: 'STANDARD_95_5' });
+    const pool = createDevnetTxRpcPoolState();
+    const calls: string[] = [];
+
+    expect(
+      resolveDevnetRpcCandidateUrls({
+        SOLANA_DEVNET_RPC_URLS: 'https://solana-devnet.api.onfinality.io/public, https://solana-devnet.gateway.tatum.io',
+        SOLANA_DEVNET_RPC_URL: 'https://solana-devnet.api.onfinality.io/public',
+      }),
+    ).toEqual([
+      'https://solana-devnet.api.onfinality.io/public',
+      'https://solana-devnet.gateway.tatum.io',
+    ]);
+
+    const env = {
+      SOLANA_DEVNET_RPC_URL: 'https://solana-devnet.api.onfinality.io/public',
+      SOLANA_DEVNET_RPC_URLS: 'https://solana-devnet.api.onfinality.io/public,https://solana-devnet.gateway.tatum.io',
+    } as unknown as Env;
+
+    const failOverFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+      calls.push(`${body.method}@${url}`);
+      if (url.includes('onfinality.io')) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32029, message: 'rate limited' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'x-ratelimit-remaining-day': '0' },
+        });
+      }
+      if (body.method === 'getGenesisHash') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: SOLANA_DEVNET_GENESIS_HASH }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { context: { slot: 531_000_000 }, value: { err: null, unitsConsumed: 500 } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    // Assessment #1 (Step 3): OnFinality 429 -> fails over to Tatum -> ALLOW
+    const resp1 = await handleDevnetTxAssessmentRoute({
+      env,
+      body: request,
+      getGuardState: async () => ({ killSwitchActive: false, activeStopEpoch: 0, policyRevision: DEFAULT_DEVNET_TX_POLICY_REVISION }),
+      signDecision: async (d) => signDevnetTxReceipt(buildDevnetTxReceipt(d, { receiptId: 'dtx_v35_01', keyId: key.kid }), key),
+      fetchFn: failOverFetch,
+      rpcPoolState: pool,
+      nowMs: () => NOW_MS,
+    });
+    const d1 = (await resp1.json()) as TxAssessmentApiResponse;
+    expect(d1.ok).toBe(true);
+    expect(d1.receipt.decision).toBe('ALLOW');
+
+    // Assessment #2 (Step 4b final-message reauth 3s later): skips cooled-down OnFinality AND skips cached getGenesisHash -> 1 single RPC call!
+    calls.length = 0;
+    const resp2 = await handleDevnetTxAssessmentRoute({
+      env,
+      body: request,
+      getGuardState: async () => ({ killSwitchActive: false, activeStopEpoch: 0, policyRevision: DEFAULT_DEVNET_TX_POLICY_REVISION }),
+      signDecision: async (d) => signDevnetTxReceipt(buildDevnetTxReceipt(d, { receiptId: 'dtx_v35_02', keyId: key.kid }), key),
+      fetchFn: failOverFetch,
+      rpcPoolState: pool,
+      nowMs: () => NOW_MS + 3_000,
+    });
+    const d2 = (await resp2.json()) as TxAssessmentApiResponse;
+    expect(d2.ok).toBe(true);
+    expect(calls).toEqual(['simulateTransaction@https://solana-devnet.gateway.tatum.io/']);
+
+    // Misconfigured mainnet URL anywhere in SOLANA_DEVNET_RPC_URLS fails closed with ZERO network calls
+    calls.length = 0;
+    const badEnv = {
+      SOLANA_DEVNET_RPC_URLS: 'https://solana-devnet.gateway.tatum.io,https://api.mainnet-beta.solana.com',
+    } as unknown as Env;
+    const respBad = await handleDevnetTxAssessmentRoute({
+      env: badEnv,
+      body: request,
+      getGuardState: async () => ({ killSwitchActive: false, activeStopEpoch: 0, policyRevision: DEFAULT_DEVNET_TX_POLICY_REVISION }),
+      signDecision: async (d) => signDevnetTxReceipt(buildDevnetTxReceipt(d, { receiptId: 'dtx_v35_bad', keyId: key.kid }), key),
+      fetchFn: failOverFetch,
+      rpcPoolState: pool,
+      nowMs: () => NOW_MS + 4_000,
+    });
+    const dBad = (await respBad.json()) as TxAssessmentApiResponse;
+    expect(dBad.ok).toBe(false);
+    expect(dBad.receipt.decision).toBe('DENY');
+    expect(dBad.receipt.reasonCodes).toContain('NON_DEVNET_CLUSTER_FORBIDDEN');
+    expect(calls).toEqual([]);
   });
 });

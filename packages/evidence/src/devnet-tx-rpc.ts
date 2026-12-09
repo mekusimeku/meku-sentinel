@@ -27,6 +27,7 @@ export const DEVNET_RPC_MAX_TIMEOUT_MS = 15_000 as const;
 export const DEVNET_RPC_DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export const DEVNET_RPC_MAX_BODY_BYTES_CAP = 256 * 1024;
 export const DEVNET_RPC_MAX_URL_CHARS = 512 as const;
+export const DEVNET_RPC_DEFAULT_GENESIS_CACHE_TTL_MS = 300_000 as const;
 const MAX_REQUIRED_SIGNATURES = 16;
 const SIGNATURE_BYTE_LENGTH = 64;
 
@@ -44,6 +45,8 @@ const BLOCKED_NON_DEVNET_HOSTS: ReadonlySet<string> = new Set([
   'api.coingecko.com',
   'stream.coingecko.com',
 ]);
+
+const FORBIDDEN_PROVIDER_HOST_RE = /(^|\.)(pokt\.network|grove\.city|pocket\.network)$/i;
 
 const NON_DEVNET_HOST_TOKEN_RE = /(^|[.-])(mainnet|mainnet-beta|testnet)([.-]|$)/i;
 const NON_DEVNET_PATH_TOKEN_RE = /(^|\/)(mainnet|mainnet-beta|testnet)(\/|$)/i;
@@ -68,14 +71,32 @@ export type ValidateDevnetRpcUrlResult =
   | { ok: true; url: string; hostname: string }
   | { ok: false; code: 'INVALID_RPC_URL' | 'NON_DEVNET_CLUSTER_FORBIDDEN'; reason: string };
 
+export interface DevnetTxRpcPoolState {
+  verifiedGenesisUntil: Map<string, number>;
+  cooldownUntil: Map<string, { untilMs: number; note: string }>;
+  nextAllowedAtByUrl: Map<string, number>;
+}
+
+export function createDevnetTxRpcPoolState(): DevnetTxRpcPoolState {
+  return {
+    verifiedGenesisUntil: new Map(),
+    cooldownUntil: new Map(),
+    nextAllowedAtByUrl: new Map(),
+  };
+}
+
 export interface VerifyDevnetGenesisAndSimulateTxInput {
   rpcUrl: string;
+  rpcUrls?: readonly string[];
   serializedMessageBase64: string;
   feePayer?: string;
   fetchFn?: FetchLike | typeof fetch;
   timeoutMs?: number;
   maxBodyBytes?: number;
   allowInsecureLocalhost?: boolean;
+  rpcPoolState?: DevnetTxRpcPoolState;
+  genesisCacheTtlMs?: number;
+  nowMs?: number;
 }
 
 export interface VerifyDevnetTxRpcResult {
@@ -156,19 +177,23 @@ export function validateDevnetRpcUrl(
   }
 
   const rawHost = parsed.hostname.toLowerCase();
-  if (rawHost.endsWith('.') || rawHost.includes('..')) {
-    return { ok: false, code: 'INVALID_RPC_URL', reason: 'INVALID_DEVNET_RPC_URL' };
+  const strippedHost = rawHost.replace(/\.+$/, '');
+  if (FORBIDDEN_PROVIDER_HOST_RE.test(strippedHost)) {
+    return { ok: false, code: 'INVALID_RPC_URL', reason: 'FORBIDDEN_RPC_PROVIDER' };
   }
-  const host = rawHost;
   if (
-    BLOCKED_NON_DEVNET_HOSTS.has(host) ||
-    NON_DEVNET_HOST_TOKEN_RE.test(host) ||
+    BLOCKED_NON_DEVNET_HOSTS.has(strippedHost) ||
+    NON_DEVNET_HOST_TOKEN_RE.test(strippedHost) ||
     NON_DEVNET_PATH_TOKEN_RE.test(parsed.pathname) ||
     NON_DEVNET_QUERY_RE.test(parsed.search) ||
-    (host === 'rpc.ankr.com' && !parsed.pathname.toLowerCase().includes('devnet'))
+    (strippedHost === 'rpc.ankr.com' && !parsed.pathname.toLowerCase().includes('devnet'))
   ) {
     return { ok: false, code: 'NON_DEVNET_CLUSTER_FORBIDDEN', reason: 'MAINNET_RPC_URL_FORBIDDEN' };
   }
+  if (!strippedHost || rawHost.endsWith('.') || rawHost.startsWith('.') || rawHost.includes('..')) {
+    return { ok: false, code: 'INVALID_RPC_URL', reason: 'INVALID_DEVNET_RPC_URL' };
+  }
+  const host = rawHost;
 
   const allowLocalhost = opts.allowInsecureLocalhost === true;
   if (parsed.protocol === 'https:') {
@@ -270,10 +295,46 @@ async function readBoundedBody(res: Response, maxBytes: number): Promise<Uint8Ar
 }
 
 type JsonRpcPostResult =
-  | { ok: true; result: unknown }
-  | { ok: false; note: string };
+  | {
+      ok: true;
+      result: unknown;
+      remainingSec: string | null;
+      remainingDay: string | null;
+    }
+  | {
+      ok: false;
+      note: string;
+      httpStatus: number | null;
+      rpcCode: number | null;
+      retryAfterSec: number | null;
+      remainingDay: string | null;
+      retryable: boolean;
+    };
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+function parseRetryAfterSec(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d{1,5}$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 && n <= 3600 ? n : null;
+}
+
+function isRetryableRpcErrorCode(code: number | null): boolean {
+  if (code === null) return false;
+  // Rate-limit / method-restriction / overloaded JSON-RPC codes eligible for multi-provider failover
+  return (
+    code === -32029 ||
+    code === -32011 ||
+    code === -32012 ||
+    code === -32005 ||
+    code === -32429 ||
+    code === -16401 ||
+    code === -16402 ||
+    code === 429
+  );
+}
 
 async function postJsonRpc(
   fetchFn: FetchLike,
@@ -284,7 +345,26 @@ async function postJsonRpc(
   timeoutMs: number,
   maxBodyBytes: number,
 ): Promise<JsonRpcPostResult> {
-  if (timeoutMs <= 0) return { ok: false, note: 'RPC_TIMEOUT' };
+  const failPost = (
+    note: string,
+    opts: {
+      httpStatus?: number | null;
+      rpcCode?: number | null;
+      retryAfterSec?: number | null;
+      remainingDay?: string | null;
+      retryable?: boolean;
+    } = {},
+  ): JsonRpcPostResult => ({
+    ok: false,
+    note,
+    httpStatus: opts.httpStatus ?? null,
+    rpcCode: opts.rpcCode ?? null,
+    retryAfterSec: opts.retryAfterSec ?? null,
+    remainingDay: opts.remainingDay ?? null,
+    retryable: opts.retryable ?? false,
+  });
+
+  if (timeoutMs <= 0) return failPost('RPC_TIMEOUT', { retryable: true });
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -306,55 +386,121 @@ async function postJsonRpc(
         signal: ctrl.signal,
       });
     } catch {
-      return { ok: false, note: timedOut ? 'RPC_TIMEOUT' : 'RPC_NETWORK_ERROR' };
+      return failPost(timedOut ? 'RPC_TIMEOUT' : 'RPC_NETWORK_ERROR', { retryable: true });
     }
+
+    const retryAfterSec = parseRetryAfterSec(res.headers.get('retry-after'));
+    const remainingDay = res.headers.get('x-ratelimit-remaining-day')?.trim() ?? null;
+    const remainingSec = res.headers.get('x-ratelimit-remaining-sec')?.trim() ?? null;
 
     if (res.status < 200 || res.status > 299) {
       await discardResponse(res);
-      return { ok: false, note: `RPC_HTTP_${res.status}` };
+      const isRedirect = res.status >= 300 && res.status < 400;
+      const retryableHttp =
+        !isRedirect && (res.status === 402 || res.status === 403 || res.status === 408 || res.status === 429 || res.status >= 500);
+      return failPost(`RPC_HTTP_${res.status}`, {
+        httpStatus: res.status,
+        retryAfterSec,
+        remainingDay,
+        retryable: retryableHttp,
+      });
     }
 
     const cl = res.headers.get('content-length');
     if (cl !== null && /^\d{1,15}$/.test(cl.trim()) && Number(cl.trim()) > maxBodyBytes) {
       await discardResponse(res);
-      return { ok: false, note: 'RPC_RESPONSE_TOO_LARGE' };
+      return failPost('RPC_RESPONSE_TOO_LARGE', { retryable: false });
     }
 
     const bytes = await readBoundedBody(res, maxBodyBytes);
-    if (bytes === null) return { ok: false, note: 'RPC_RESPONSE_TOO_LARGE' };
+    if (bytes === null) return failPost('RPC_RESPONSE_TOO_LARGE', { retryable: false });
 
     let text: string;
     try {
       text = utf8Decoder.decode(bytes);
     } catch {
-      return { ok: false, note: 'RPC_INVALID_UTF8' };
+      return failPost('RPC_INVALID_UTF8', { retryable: false });
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
-      return { ok: false, note: 'RPC_INVALID_JSON' };
+      return failPost('RPC_INVALID_JSON', { retryable: false });
     }
 
     if (!isPlainObject(parsed) || parsed.jsonrpc !== '2.0' || parsed.id !== id) {
-      return { ok: false, note: 'RPC_MALFORMED_ENVELOPE' };
+      return failPost('RPC_MALFORMED_ENVELOPE', { retryable: false });
     }
     if (parsed.error !== undefined) {
-      const code = isPlainObject(parsed.error) && Number.isSafeInteger(parsed.error.code)
-        ? String(parsed.error.code)
-        : 'UNKNOWN';
-      return { ok: false, note: `RPC_ERROR_${code}` };
+      const numCode = isPlainObject(parsed.error) && Number.isSafeInteger(parsed.error.code)
+        ? (parsed.error.code as number)
+        : null;
+      const code = numCode !== null ? String(numCode) : 'UNKNOWN';
+      return failPost(`RPC_ERROR_${code}`, {
+        rpcCode: numCode,
+        retryAfterSec,
+        remainingDay,
+        retryable: isRetryableRpcErrorCode(numCode),
+      });
     }
     if (!('result' in parsed)) {
-      return { ok: false, note: 'RPC_MISSING_RESULT' };
+      return failPost('RPC_MISSING_RESULT', { retryable: false });
     }
-    return { ok: true, result: parsed.result };
+    return { ok: true, result: parsed.result, remainingSec, remainingDay };
   } catch {
-    return { ok: false, note: timedOut ? 'RPC_TIMEOUT' : 'RPC_NETWORK_ERROR' };
+    return failPost(timedOut ? 'RPC_TIMEOUT' : 'RPC_NETWORK_ERROR', { retryable: true });
   } finally {
     clearTimeout(timer);
   }
+}
+
+function recordPoolCooldown(
+  pool: DevnetTxRpcPoolState | undefined,
+  url: string,
+  failure: Extract<JsonRpcPostResult, { ok: false }>,
+  nowMs: number,
+): void {
+  if (!pool) return;
+  if (failure.remainingDay === '0' || failure.httpStatus === 402 || failure.httpStatus === 403) {
+    pool.cooldownUntil.set(url, { untilMs: nowMs + 600_000, note: failure.note });
+    return;
+  }
+  if (failure.httpStatus === 429 || failure.rpcCode === -32029 || failure.rpcCode === -32011) {
+    const cooldownMs =
+      failure.retryAfterSec !== null && failure.retryAfterSec >= 5
+        ? Math.min(failure.retryAfterSec, 65) * 1_000
+        : 15_000;
+    pool.cooldownUntil.set(url, { untilMs: nowMs + cooldownMs, note: failure.note });
+    return;
+  }
+  if (failure.retryable) {
+    pool.cooldownUntil.set(url, { untilMs: nowMs + 12_000, note: failure.note });
+  }
+}
+
+function orderPoolCandidates(
+  urls: readonly string[],
+  pool: DevnetTxRpcPoolState | undefined,
+  nowMs: number,
+): string[] {
+  if (!pool || urls.length <= 1) return [...urls];
+  const healthy: string[] = [];
+  const cooled: string[] = [];
+  for (const u of urls) {
+    const entry = pool.cooldownUntil.get(u);
+    if (entry && nowMs < entry.untilMs) {
+      cooled.push(u);
+    } else {
+      if (entry) pool.cooldownUntil.delete(u);
+      healthy.push(u);
+    }
+  }
+  return [...healthy, ...cooled];
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function formatSimulationErr(err: unknown): string {
@@ -403,11 +549,26 @@ export async function verifyDevnetGenesisAndSimulateTx(
     return fail('INVALID_RPC_URL', 'INVALID_INPUT');
   }
 
-  const urlCheck = validateDevnetRpcUrl(input.rpcUrl, {
-    allowInsecureLocalhost: input.allowInsecureLocalhost === true,
-  });
-  if (!urlCheck.ok) {
-    return fail(urlCheck.code, urlCheck.reason);
+  const allowInsecureLocalhost = input.allowInsecureLocalhost === true;
+  const rawCandidateList =
+    Array.isArray(input.rpcUrls) && input.rpcUrls.length > 0
+      ? input.rpcUrls
+      : [input.rpcUrl];
+
+  const normalizedCandidates: string[] = [];
+  const seenNormalized = new Set<string>();
+  for (const rawCandidate of rawCandidateList) {
+    const urlCheck = validateDevnetRpcUrl(rawCandidate, { allowInsecureLocalhost });
+    if (!urlCheck.ok) {
+      return fail(urlCheck.code, urlCheck.reason);
+    }
+    if (!seenNormalized.has(urlCheck.url)) {
+      seenNormalized.add(urlCheck.url);
+      normalizedCandidates.push(urlCheck.url);
+    }
+  }
+  if (normalizedCandidates.length === 0) {
+    return fail('INVALID_RPC_URL', 'INVALID_DEVNET_RPC_URL');
   }
 
   const msgBytes = decodeBase64Strict(input.serializedMessageBase64);
@@ -441,85 +602,151 @@ export async function verifyDevnetGenesisAndSimulateTx(
   const fetchFn: FetchLike = (u, init) => (rawFetch as typeof fetch)(u, init);
   const timeoutMs = clampTimeoutMs(input.timeoutMs);
   const maxBodyBytes = clampMaxBodyBytes(input.maxBodyBytes);
-  const deadlineMs = Date.now() + timeoutMs;
+  const pool = input.rpcPoolState;
+  const genesisCacheTtlMs =
+    typeof input.genesisCacheTtlMs === 'number' && Number.isFinite(input.genesisCacheTtlMs) && input.genesisCacheTtlMs > 0
+      ? Math.min(Math.floor(input.genesisCacheTtlMs), DEVNET_RPC_DEFAULT_GENESIS_CACHE_TTL_MS)
+      : 0;
+  const startNowMs = typeof input.nowMs === 'number' && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now();
+  const orderedCandidates = orderPoolCandidates(normalizedCandidates, pool, startNowMs);
+  const overallDeadlineMs = Date.now() + timeoutMs;
 
-  // Step 1: Verify cluster genesis hash === SOLANA_DEVNET_GENESIS_HASH
-  const genesisRes = await postJsonRpc(
-    fetchFn,
-    urlCheck.url,
-    1,
-    'getGenesisHash',
-    [],
-    Math.max(1, deadlineMs - Date.now()),
-    maxBodyBytes,
-  );
-  if (!genesisRes.ok) {
-    return fail('DEVNET_RPC_UNAVAILABLE', `GENESIS_${genesisRes.note}`);
-  }
-  if (typeof genesisRes.result !== 'string' || !isSolanaAddress(genesisRes.result)) {
-    return fail('DEVNET_RPC_UNAVAILABLE', 'INVALID_GENESIS_HASH_RESPONSE');
-  }
+  let lastFailResult: VerifyDevnetTxRpcResult | null = null;
 
-  const observedGenesisHash = genesisRes.result;
-  if (observedGenesisHash !== SOLANA_DEVNET_GENESIS_HASH) {
-    return fail('NON_DEVNET_CLUSTER_FORBIDDEN', 'NON_DEVNET_CLUSTER_FORBIDDEN', observedGenesisHash);
-  }
+  for (let idx = 0; idx < orderedCandidates.length; idx++) {
+    const targetUrl = orderedCandidates[idx]!;
+    const hasMoreCandidates = idx < orderedCandidates.length - 1;
+    const remBeforeGenesis = overallDeadlineMs - Date.now();
+    if (remBeforeGenesis <= 0) {
+      return lastFailResult ?? fail('DEVNET_SIMULATION_FAILED', 'SIMULATION_RPC_TIMEOUT');
+    }
+    // Cap per-provider attempt budget when multiple providers remain so a hung primary still leaves budget for fallback
+    const perProviderCapMs = hasMoreCandidates ? Math.max(1_500, Math.floor(remBeforeGenesis * 0.65)) : remBeforeGenesis;
+    const nowCheckMs = typeof input.nowMs === 'number' && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now();
+    const cachedUntil = pool && genesisCacheTtlMs > 0 ? pool.verifiedGenesisUntil.get(targetUrl) : undefined;
+    const isGenesisCached = typeof cachedUntil === 'number' && nowCheckMs < cachedUntil;
 
-  // Step 2: Simulate unsigned wire Transaction on verified devnet RPC (NEVER broadcast)
-  const remainingMs = deadlineMs - Date.now();
-  if (remainingMs <= 0) {
-    return fail('DEVNET_SIMULATION_FAILED', 'SIMULATION_RPC_TIMEOUT', observedGenesisHash);
-  }
+    if (pool?.nextAllowedAtByUrl) {
+      const nextAt = pool.nextAllowedAtByUrl.get(targetUrl);
+      const wallNow = Date.now();
+      if (typeof nextAt === 'number' && nextAt > wallNow && overallDeadlineMs - wallNow > 1_800) {
+        await sleepMs(Math.min(nextAt - wallNow, 1_100));
+      }
+      pool.nextAllowedAtByUrl.delete(targetUrl);
+    }
 
-  const simRes = await postJsonRpc(
-    fetchFn,
-    urlCheck.url,
-    2,
-    'simulateTransaction',
-    [
-      unsignedTxBase64,
-      {
-        encoding: 'base64',
-        sigVerify: false,
-        replaceRecentBlockhash: true,
-        commitment: 'processed',
-      },
-    ],
-    remainingMs,
-    maxBodyBytes,
-  );
-  if (!simRes.ok) {
-    return fail('DEVNET_SIMULATION_FAILED', `SIMULATION_${simRes.note}`, observedGenesisHash);
-  }
+    let observedGenesisHash: string = SOLANA_DEVNET_GENESIS_HASH;
+    if (!isGenesisCached) {
+      const genesisRes = await postJsonRpc(
+        fetchFn,
+        targetUrl,
+        1,
+        'getGenesisHash',
+        [],
+        Math.max(1, Math.min(perProviderCapMs, overallDeadlineMs - Date.now())),
+        maxBodyBytes,
+      );
+      if (!genesisRes.ok) {
+        recordPoolCooldown(pool, targetUrl, genesisRes, nowCheckMs);
+        lastFailResult = fail('DEVNET_RPC_UNAVAILABLE', `GENESIS_${genesisRes.note}`);
+        if (genesisRes.retryable && hasMoreCandidates) {
+          continue;
+        }
+        return lastFailResult;
+      }
+      if (typeof genesisRes.result !== 'string' || !isSolanaAddress(genesisRes.result)) {
+        lastFailResult = fail('DEVNET_RPC_UNAVAILABLE', 'INVALID_GENESIS_HASH_RESPONSE');
+        return lastFailResult;
+      }
+      observedGenesisHash = genesisRes.result;
+      if (observedGenesisHash !== SOLANA_DEVNET_GENESIS_HASH) {
+        pool?.verifiedGenesisUntil.delete(targetUrl);
+        return fail('NON_DEVNET_CLUSTER_FORBIDDEN', 'NON_DEVNET_CLUSTER_FORBIDDEN', observedGenesisHash);
+      }
+      if (pool && genesisCacheTtlMs > 0) {
+        pool.verifiedGenesisUntil.set(targetUrl, nowCheckMs + genesisCacheTtlMs);
+      }
+      // If a 1-req/sec provider (e.g. OnFinality) reports 0 remaining in current second but still has daily quota,
+      // pace 1.05s on cold start so simulateTransaction succeeds on the same provider.
+      if (
+        genesisRes.remainingSec === '0' &&
+        genesisRes.remainingDay !== '0' &&
+        overallDeadlineMs - Date.now() > 2_200
+      ) {
+        await sleepMs(1_050);
+      }
+    }
 
-  const simBody = simRes.result;
-  if (
-    !isPlainObject(simBody) ||
-    !isPlainObject(simBody.context) ||
-    !isNonNegSafeInt(simBody.context.slot) ||
-    !isPlainObject(simBody.value) ||
-    !('err' in simBody.value)
-  ) {
-    return fail('DEVNET_SIMULATION_FAILED', 'INVALID_SIMULATION_RESPONSE', observedGenesisHash);
-  }
+    const remainingMs = overallDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      return lastFailResult ?? fail('DEVNET_SIMULATION_FAILED', 'SIMULATION_RPC_TIMEOUT', observedGenesisHash);
+    }
 
-  const unitsConsumed = isNonNegSafeInt(simBody.value.unitsConsumed) ? simBody.value.unitsConsumed : null;
-  if (simBody.value.err !== null) {
-    return fail(
-      'DEVNET_SIMULATION_FAILED',
-      formatSimulationErr(simBody.value.err),
-      observedGenesisHash,
-      unitsConsumed,
+    const simRes = await postJsonRpc(
+      fetchFn,
+      targetUrl,
+      2,
+      'simulateTransaction',
+      [
+        unsignedTxBase64,
+        {
+          encoding: 'base64',
+          sigVerify: false,
+          replaceRecentBlockhash: true,
+          commitment: 'processed',
+        },
+      ],
+      hasMoreCandidates ? Math.max(1, Math.min(perProviderCapMs, remainingMs)) : remainingMs,
+      maxBodyBytes,
     );
+    if (simRes.ok && simRes.remainingSec === '0' && simRes.remainingDay !== '0' && pool?.nextAllowedAtByUrl) {
+      pool.nextAllowedAtByUrl.set(targetUrl, Date.now() + 1_050);
+    }
+    if (!simRes.ok) {
+      recordPoolCooldown(pool, targetUrl, simRes, nowCheckMs);
+      lastFailResult = fail(
+        simRes.retryable ? 'DEVNET_RPC_UNAVAILABLE' : 'DEVNET_SIMULATION_FAILED',
+        `SIMULATION_${simRes.note}`,
+        observedGenesisHash,
+      );
+      if (simRes.retryable && hasMoreCandidates) {
+        continue;
+      }
+      // Preserve single-URL errorCode backwards compatibility (`DEVNET_SIMULATION_FAILED` on single-provider simulation failure)
+      return fail('DEVNET_SIMULATION_FAILED', `SIMULATION_${simRes.note}`, observedGenesisHash);
+    }
+
+    const simBody = simRes.result;
+    if (
+      !isPlainObject(simBody) ||
+      !isPlainObject(simBody.context) ||
+      !isNonNegSafeInt(simBody.context.slot) ||
+      !isPlainObject(simBody.value) ||
+      !('err' in simBody.value)
+    ) {
+      return fail('DEVNET_SIMULATION_FAILED', 'INVALID_SIMULATION_RESPONSE', observedGenesisHash);
+    }
+
+    const unitsConsumed = isNonNegSafeInt(simBody.value.unitsConsumed) ? simBody.value.unitsConsumed : null;
+    if (simBody.value.err !== null) {
+      return fail(
+        'DEVNET_SIMULATION_FAILED',
+        formatSimulationErr(simBody.value.err),
+        observedGenesisHash,
+        unitsConsumed,
+      );
+    }
+
+    return {
+      ok: true,
+      observedGenesisHash,
+      simulatedOk: true,
+      simulationError: null,
+      unitsConsumed,
+      coinGeckoUsed: false,
+      errorCode: null,
+    };
   }
 
-  return {
-    ok: true,
-    observedGenesisHash,
-    simulatedOk: true,
-    simulationError: null,
-    unitsConsumed,
-    coinGeckoUsed: false,
-    errorCode: null,
-  };
+  return lastFailResult ?? fail('DEVNET_RPC_UNAVAILABLE', 'ALL_DEVNET_RPC_PROVIDERS_UNAVAILABLE');
 }

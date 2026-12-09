@@ -14,6 +14,7 @@ import {
   encodeBase64,
 } from '@sentinel/contracts';
 import {
+  createDevnetTxRpcPoolState,
   validateDevnetRpcUrl,
   verifyDevnetGenesisAndSimulateTx,
   wrapUnsignedSolanaTransaction,
@@ -411,5 +412,129 @@ describe('verifyDevnetGenesisAndSimulateTx', () => {
     });
     expect(timedOut.ok).toBe(false);
     expect(timedOut.simulationError).toBe('GENESIS_RPC_TIMEOUT');
+  });
+
+  it('rejects forbidden Pocket / POKT / Grove RPC hosts fail-closed before network I/O', () => {
+    for (const url of [
+      'https://solana-devnet.pokt.network',
+      'https://solana-devnet.rpc.grove.city/v1/abc',
+      'https://devnet.pocket.network',
+    ]) {
+      const r = validateDevnetRpcUrl(url);
+      expect(r.ok, url).toBe(false);
+      if (!r.ok) {
+        expect(r.code).toBe('INVALID_RPC_URL');
+        expect(r.reason).toBe('FORBIDDEN_RPC_PROVIDER');
+      }
+    }
+  });
+
+  it('fails over across multi-provider rpcUrls on HTTP 429 / daily-limit / RPC -32029, caches verified Devnet genesis, and halts fail-closed on mainnet genesis or simulation err', async () => {
+    const msgB64 = encodeBase64(buildValidLegacyMessage());
+    const pool = createDevnetTxRpcPoolState();
+    const calls: string[] = [];
+
+    // 1. Primary (OnFinality) returns HTTP 429 with x-ratelimit-remaining-day: 0 -> immediate failover to Tatum + genesis cache
+    const res1 = await verifyDevnetGenesisAndSimulateTx({
+      rpcUrl: 'https://solana-devnet.api.onfinality.io/public',
+      rpcUrls: [
+        'https://solana-devnet.api.onfinality.io/public',
+        'https://solana-devnet.gateway.tatum.io',
+      ],
+      serializedMessageBase64: msgB64,
+      feePayer: FEE_PAYER,
+      rpcPoolState: pool,
+      genesisCacheTtlMs: 300_000,
+      nowMs: 1_000_000,
+      fetchFn: async (u: string | URL | Request, init?: RequestInit) => {
+        const url = String(u);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        calls.push(`${body.method}@${url}`);
+        if (url.includes('onfinality.io')) {
+          return jsonResp(
+            { jsonrpc: '2.0', id: body.id, error: { code: -32029, message: 'Too Many Requests' } },
+            429,
+            { 'x-ratelimit-remaining-day': '0' },
+          );
+        }
+        if (body.method === 'getGenesisHash') {
+          return jsonResp({ jsonrpc: '2.0', id: body.id, result: SOLANA_DEVNET_GENESIS_HASH });
+        }
+        return jsonResp({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { context: { slot: 530_999_001 }, value: { err: null, unitsConsumed: 520 } },
+        });
+      },
+    });
+    expect(res1.ok).toBe(true);
+    expect(res1.unitsConsumed).toBe(520);
+    expect(calls).toEqual([
+      'getGenesisHash@https://solana-devnet.api.onfinality.io/public',
+      'getGenesisHash@https://solana-devnet.gateway.tatum.io/',
+      'simulateTransaction@https://solana-devnet.gateway.tatum.io/',
+    ]);
+
+    // 2. Subsequent reauthorization call within 5 min skips cooled-down OnFinality AND skips cached getGenesisHash -> 1 single simulateTransaction call!
+    calls.length = 0;
+    const res2 = await verifyDevnetGenesisAndSimulateTx({
+      rpcUrl: 'https://solana-devnet.api.onfinality.io/public',
+      rpcUrls: [
+        'https://solana-devnet.api.onfinality.io/public',
+        'https://solana-devnet.gateway.tatum.io',
+      ],
+      serializedMessageBase64: msgB64,
+      feePayer: FEE_PAYER,
+      rpcPoolState: pool,
+      genesisCacheTtlMs: 300_000,
+      nowMs: 1_005_000,
+      fetchFn: async (u: string | URL | Request, init?: RequestInit) => {
+        const url = String(u);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        calls.push(`${body.method}@${url}`);
+        return jsonResp({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { context: { slot: 530_999_010 }, value: { err: null, unitsConsumed: 610 } },
+        });
+      },
+    });
+    expect(res2.ok).toBe(true);
+    expect(res2.unitsConsumed).toBe(610);
+    expect(calls).toEqual(['simulateTransaction@https://solana-devnet.gateway.tatum.io/']);
+
+    // 3. NEVER fails over past a provider that returns mainnet genesis hash
+    const mainnetClusterCalls: string[] = [];
+    const mainnetFail = await verifyDevnetGenesisAndSimulateTx({
+      rpcUrl: 'https://solana-devnet.api.onfinality.io/public',
+      rpcUrls: [
+        'https://solana-devnet.api.onfinality.io/public',
+        'https://solana-devnet.gateway.tatum.io',
+      ],
+      serializedMessageBase64: msgB64,
+      feePayer: FEE_PAYER,
+      fetchFn: async (u: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        mainnetClusterCalls.push(`${body.method}@${String(u)}`);
+        return jsonResp({ jsonrpc: '2.0', id: body.id, result: SOLANA_MAINNET_GENESIS_HASH });
+      },
+    });
+    expect(mainnetFail.ok).toBe(false);
+    expect(mainnetFail.errorCode).toBe('NON_DEVNET_CLUSTER_FORBIDDEN');
+    expect(mainnetClusterCalls).toEqual(['getGenesisHash@https://solana-devnet.api.onfinality.io/public']);
+
+    // 4. Trailing-dot mainnet and POKT/Grove classification precedence
+    const trailingMainnet = validateDevnetRpcUrl('https://api.mainnet-beta.solana.com.');
+    expect(trailingMainnet).toEqual({
+      ok: false,
+      code: 'NON_DEVNET_CLUSTER_FORBIDDEN',
+      reason: 'MAINNET_RPC_URL_FORBIDDEN',
+    });
+    const trailingPokt = validateDevnetRpcUrl('https://solana-devnet.pokt.network.');
+    expect(trailingPokt).toEqual({
+      ok: false,
+      code: 'INVALID_RPC_URL',
+      reason: 'FORBIDDEN_RPC_PROVIDER',
+    });
   });
 });

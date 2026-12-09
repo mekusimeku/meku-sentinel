@@ -18,7 +18,13 @@ import {
   type FetchLike,
 } from '@sentinel/contracts';
 import { evaluateDevnetTxPolicy } from '@sentinel/policy';
-import { validateDevnetRpcUrl, verifyDevnetGenesisAndSimulateTx } from '@sentinel/evidence';
+import {
+  DEVNET_RPC_DEFAULT_GENESIS_CACHE_TTL_MS,
+  createDevnetTxRpcPoolState,
+  validateDevnetRpcUrl,
+  verifyDevnetGenesisAndSimulateTx,
+  type DevnetTxRpcPoolState,
+} from '@sentinel/evidence';
 import type { SignedDevnetTxReceipt } from '@sentinel/receipts';
 import type { Env } from './env';
 import { json } from './http';
@@ -79,6 +85,45 @@ export interface DevnetTxRouteInput {
   nowMs?: () => number;
   rpcTimeoutMs?: number;
   allowInsecureLocalhost?: boolean;
+  rpcPoolState?: DevnetTxRpcPoolState;
+  genesisCacheTtlMs?: number;
+}
+
+const LIVE_DEVNET_TX_RPC_POOL_STATE: DevnetTxRpcPoolState = createDevnetTxRpcPoolState();
+
+export function resolveDevnetGenesisCacheTtlMs(
+  env: Pick<Env, 'SENTINEL_DEVNET_GENESIS_CACHE_TTL_MS'>,
+): number {
+  const raw = typeof env.SENTINEL_DEVNET_GENESIS_CACHE_TTL_MS === 'string'
+    ? env.SENTINEL_DEVNET_GENESIS_CACHE_TTL_MS.trim()
+    : '';
+  if (raw.length === 0 || !/^\d{1,7}$/.test(raw)) return 0;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return 0;
+  return Math.min(n, DEVNET_RPC_DEFAULT_GENESIS_CACHE_TTL_MS);
+}
+
+/**
+ * Resolves ordered, deduplicated Solana Devnet RPC candidate URLs from `SOLANA_DEVNET_RPC_URLS`
+ * and `SOLANA_DEVNET_RPC_URL`. Strictly isolated from mainnet `SOLANA_RPC_URL` / `SOLANA_RPC_FALLBACK_URLS`.
+ */
+export function resolveDevnetRpcCandidateUrls(
+  env: Pick<Env, 'SOLANA_DEVNET_RPC_URL' | 'SOLANA_DEVNET_RPC_URLS'>,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushRaw = (raw: string | undefined): void => {
+    if (typeof raw !== 'string') return;
+    for (const part of raw.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed.length === 0 || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+  pushRaw(env.SOLANA_DEVNET_RPC_URLS);
+  pushRaw(env.SOLANA_DEVNET_RPC_URL);
+  return out;
 }
 
 /** Resolves the configured devnet tx policy revision or falls back to the pinned default. */
@@ -151,11 +196,9 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
     return receiptResponse(signed);
   }
 
-  // 2. Strictly resolve SOLANA_DEVNET_RPC_URL (NEVER falls back to mainnet SOLANA_RPC_URL!).
-  const rawRpcUrl = typeof input.env.SOLANA_DEVNET_RPC_URL === 'string'
-    ? input.env.SOLANA_DEVNET_RPC_URL.trim()
-    : '';
-  if (rawRpcUrl.length === 0) {
+  // 2. Strictly resolve SOLANA_DEVNET_RPC_URLS / SOLANA_DEVNET_RPC_URL (NEVER falls back to mainnet SOLANA_RPC_URL!).
+  const rawRpcCandidates = resolveDevnetRpcCandidateUrls(input.env);
+  if (rawRpcCandidates.length === 0) {
     const denied = evaluateDevnetTxPolicy({
       request,
       observedGenesisHash: '',
@@ -171,21 +214,27 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
   }
 
   const allowInsecureLocalhost = input.allowInsecureLocalhost === true;
-  const urlCheck = validateDevnetRpcUrl(rawRpcUrl, { allowInsecureLocalhost });
-  if (!urlCheck.ok) {
-    const denied = evaluateDevnetTxPolicy({
-      request,
-      observedGenesisHash: '',
-      nowMs: t0,
-      killSwitchActive: false,
-      activeStopEpoch: guard.activeStopEpoch,
-      policyRevision: guard.policyRevision,
-      ...(urlCheck.code === 'NON_DEVNET_CLUSTER_FORBIDDEN'
-        ? {}
-        : { simulatedOk: false, simulationError: urlCheck.reason }),
-    });
-    const signed = await input.signDecision(denied);
-    return receiptResponse(signed);
+  const validatedRpcUrls: string[] = [];
+  for (const rawCandidate of rawRpcCandidates) {
+    const urlCheck = validateDevnetRpcUrl(rawCandidate, { allowInsecureLocalhost });
+    if (!urlCheck.ok) {
+      const denied = evaluateDevnetTxPolicy({
+        request,
+        observedGenesisHash: '',
+        nowMs: t0,
+        killSwitchActive: false,
+        activeStopEpoch: guard.activeStopEpoch,
+        policyRevision: guard.policyRevision,
+        ...(urlCheck.code === 'NON_DEVNET_CLUSTER_FORBIDDEN'
+          ? {}
+          : { simulatedOk: false, simulationError: urlCheck.reason }),
+      });
+      const signed = await input.signDecision(denied);
+      return receiptResponse(signed);
+    }
+    if (!validatedRpcUrls.includes(urlCheck.url)) {
+      validatedRpcUrls.push(urlCheck.url);
+    }
   }
 
   // 3. Deterministic local policy pre-check before outbound RPC (avoids wasting devnet RPC on invalid intents).
@@ -202,14 +251,28 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
     return receiptResponse(signed);
   }
 
-  // 4. Live devnet RPC genesis hash verification + unsigned tx simulation (ZERO broadcast, ZERO CoinGecko).
+  // 4. Live devnet RPC genesis hash verification + unsigned tx simulation across verified multi-provider pool (ZERO broadcast, ZERO CoinGecko).
+  const envGenesisTtl = resolveDevnetGenesisCacheTtlMs(input.env);
+  const usePool =
+    input.rpcPoolState !== undefined ||
+    validatedRpcUrls.length > 1 ||
+    envGenesisTtl > 0;
+  const effectivePool = input.rpcPoolState ?? (usePool ? LIVE_DEVNET_TX_RPC_POOL_STATE : undefined);
+  const effectiveGenesisTtl =
+    input.genesisCacheTtlMs ??
+    (input.rpcPoolState !== undefined ? DEVNET_RPC_DEFAULT_GENESIS_CACHE_TTL_MS : envGenesisTtl);
+
   const rpcRes = await verifyDevnetGenesisAndSimulateTx({
-    rpcUrl: urlCheck.url,
+    rpcUrl: validatedRpcUrls[0]!,
+    rpcUrls: validatedRpcUrls,
     serializedMessageBase64: request.serializedMessageBase64,
     feePayer: request.feePayer,
     fetchFn: input.fetchFn,
     timeoutMs: input.rpcTimeoutMs,
     allowInsecureLocalhost,
+    rpcPoolState: effectivePool,
+    genesisCacheTtlMs: effectiveGenesisTtl,
+    nowMs: t0,
   });
 
   const observedGenesisHash = rpcRes.observedGenesisHash ?? '';
