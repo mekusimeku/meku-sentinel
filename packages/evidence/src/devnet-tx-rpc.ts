@@ -23,6 +23,7 @@ import {
   isPlainObject,
   isSolanaAddress,
   parseSolanaTransactionMessage,
+  utf8,
   type FetchLike,
 } from '@sentinel/contracts';
 
@@ -337,6 +338,27 @@ export function bindDevnetRpcApiKey(
       // The same key as it appears inside JSON text (quotes and backslashes escaped).
       const escaped = JSON.stringify(key).slice(1, -1);
       if (escaped !== key && out.includes(escaped)) out = out.split(escaped).join('[REDACTED]');
+      // K-03: percent-encoded, base64/base64url-encoded, and separator-interleaved echoes of the key.
+      const pct = Array.from(utf8(key), (b) => `%${b.toString(16).padStart(2, '0')}`).join('');
+      const pctRe = new RegExp(pct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      out = out.replace(pctRe, '[REDACTED]');
+      const partialPct = encodeURIComponent(key);
+      if (partialPct !== key) {
+        const partialPctRe = new RegExp(partialPct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        out = out.replace(partialPctRe, '[REDACTED]');
+      }
+      const b64 = encodeBase64(utf8(key));
+      const b64NoPad = b64.replace(/=+$/, '');
+      const b64uNoPad = b64NoPad.replace(/\+/g, '-').replace(/\//g, '_');
+      for (const variant of [b64, b64NoPad, b64uNoPad]) {
+        if (variant.length >= 8 && out.includes(variant)) out = out.split(variant).join('[REDACTED]');
+      }
+      if (key.length >= 8 && key.length <= 128) {
+        const sepPat = Array.from(key)
+          .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('[\\s._:/\\\\|-]{0,2}');
+        out = out.replace(new RegExp(sepPat, 'g'), '[REDACTED]');
+      }
       return out;
     },
   };
@@ -360,7 +382,10 @@ export function classifyDevnetRpcRetryAfter(
  * `stage=GENESIS note=RPC_HTTP_429 status=429 host=rpc.example.org method=getGenesisHash attempts=2 retry_after=SHORT key=sent`.
  * Every field is re-validated here, so a detail object built elsewhere cannot smuggle free text through.
  */
-export function formatDevnetRpcFailureDetail(d: DevnetRpcFailureDetail): string {
+export function formatDevnetRpcFailureDetail(
+  d: DevnetRpcFailureDetail,
+  opts?: { includeHost?: boolean },
+): string {
   const stage = d.stage === 'SIMULATION' ? 'SIMULATION' : 'GENESIS';
   const method = d.method === 'simulateTransaction' ? 'simulateTransaction' : 'getGenesisHash';
   const note = typeof d.note === 'string' && FAILURE_NOTE_RE.test(d.note) ? d.note : 'UNKNOWN';
@@ -374,7 +399,8 @@ export function formatDevnetRpcFailureDetail(d: DevnetRpcFailureDetail): string 
     d.retryAfter === 'ABSENT' || d.retryAfter === 'SHORT' || d.retryAfter === 'LONG' || d.retryAfter === 'UNSUPPORTED'
       ? d.retryAfter
       : 'none';
-  return `stage=${stage} note=${note} status=${status} host=${host} method=${method} attempts=${attempts} retry_after=${retryAfter} key=${d.keyHeaderSent === true ? 'sent' : 'none'}`;
+  const hostPart = opts?.includeHost === false ? '' : ` host=${host}`;
+  return `stage=${stage} note=${note} status=${status}${hostPart} method=${method} attempts=${attempts} retry_after=${retryAfter} key=${d.keyHeaderSent === true ? 'sent' : 'none'}`;
 }
 
 /**

@@ -4,6 +4,7 @@ import type { Env } from './env';
 import { DEFAULT_ORIGIN } from './env';
 import { errorResponse, fromRpcError, json, newRequestId, readEmptyObject, readJson, withHeaders } from './http';
 import { ADMIN_TOKEN_RE, adminAuthorized, bucketOf, devnetStopSyncAuthorized, extractCredential } from './sessions';
+import { resolveDevnetTxGuestCap } from './devnet-tx-limits';
 import { buildAgentCard, buildLlmsTxt, buildMcpDiscovery, DISCOVERY_CACHE_CONTROL, safeBuildSha } from './discovery';
 import { UI_ASSETS } from './ui-assets';
 import { createMcpHttpHandler } from './mcp/handler';
@@ -14,6 +15,7 @@ import {
   guardReaderForRequest,
   handleDevnetTxAssessmentRoute,
   parseDevnetStopEpochEnv,
+  parseDevnetStopEpochEnvBestEffort,
   parseDevnetStopEpochSyncBody,
   resolveDevnetTxPolicyRevision,
 } from './devnet-tx-route';
@@ -140,16 +142,19 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     const body = await readJson(req);
     const envStopEpoch = parseDevnetStopEpochEnv(env.SENTINEL_DEVNET_STOP_EPOCH);
     const envPolicyRevision = resolveDevnetTxPolicyRevision(env);
+    const envGuestCap = resolveDevnetTxGuestCap(env.SENTINEL_DEVNET_TX_GUEST_PER_HOUR);
     return handleDevnetTxAssessmentRoute({
       env,
       body,
+      callerKind: p.kind,
       // S2-05: one quota unit per assessment. The first guard read admits the request (and consumes the quota); any later
       // read by the same request is the read-only guard, which still refuses a revoked credential.
       getGuardState: guardReaderForRequest(
-        () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision })),
+        () => unwrap(core(env, 'live').devnetTxGuardState('live', p, { envStopEpoch, envPolicyRevision, envGuestCap })),
         () => unwrap(core(env, 'live').devnetTxGuardReadOnly('live', p, { envStopEpoch, envPolicyRevision })),
       ),
-      signDecision: (decision) => unwrap(core(env, 'live').signDevnetTxDecision('live', p, decision, { envStopEpoch })),
+      admitRpc: () => unwrap(core(env, 'live').devnetTxAdmitRpc('live', p, { envGuestCap })),
+      signDecision: (decision) => unwrap(core(env, 'live').signDevnetTxDecision('live', p, decision, { envStopEpoch, envPolicyRevision })),
     });
   }],
   ['GET', /^\/api\/v1\/tx-assessments\/guard$/, async (env, req) => {
@@ -169,7 +174,8 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
       throw new ApiError('UNAUTHORIZED', 'missing or invalid devnet stop epoch sync bearer token');
     }
     const parsed = parseDevnetStopEpochSyncBody(await readJson(req, 256));
-    const envStopEpoch = parseDevnetStopEpochEnv(env.SENTINEL_DEVNET_STOP_EPOCH);
+    // U-02: emergency STOP-epoch sync works whatever SENTINEL_DEVNET_STOP_EPOCH holds.
+    const envStopEpoch = parseDevnetStopEpochEnvBestEffort(env.SENTINEL_DEVNET_STOP_EPOCH);
     const envPolicyRevision = resolveDevnetTxPolicyRevision(env);
     const res = await unwrap(
       core(env, 'live').syncDevnetStopEpoch('live', {
@@ -249,7 +255,7 @@ const routes: Array<[string, RegExp, (env: Env, req: Request, m: RegExpExecArray
     const body = await readJson(req, 64);
     if (typeof body !== 'object' || body === null || typeof (body as { enabled?: unknown }).enabled !== 'boolean' || Object.keys(body).length !== 1) throw new ApiError('INVALID_REQUEST', 'body must be {"enabled": boolean}');
     const enabled = (body as { enabled: boolean }).enabled;
-    const live = await unwrap(core(env, 'live').adminKillSwitch('live', enabled));
+    const live = await unwrap(core(env, 'live').adminKillSwitch('live', enabled, env.SENTINEL_DEVNET_STOP_EPOCH));
     return json({ live });
   }],
   ['POST', /^\/api\/v1\/admin\/keys$/, async (env, req) => {

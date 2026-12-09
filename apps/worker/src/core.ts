@@ -6,12 +6,13 @@ import {
 } from '@sentinel/contracts';
 import type { SignedDevnetTxReceipt } from '@sentinel/receipts';
 import { signDevnetTxDecisionGuarded } from './devnet-tx-signing';
-import { devnetTxLimitsFor, resolveDevnetTxGuestCap } from './devnet-tx-limits';
+import { devnetTxEntryLimitsFor, devnetTxRpcLimitsFor, resolveDevnetTxGuestCap } from './devnet-tx-limits';
 import {
   MAX_DEVNET_STOP_EPOCH_STEP,
   MAX_DEVNET_STOP_EPOCH_VALUE,
   devnetStopEpochAfterKillSwitch,
   parseDevnetStopEpochEnv,
+  parseDevnetStopEpochEnvBestEffort,
   resolveDevnetTxPolicyRevision,
   type DevnetStopEpochSyncResult,
   type DevnetTxGuardState,
@@ -25,7 +26,7 @@ import { KeyRing } from './keys';
 import { KILL_SWITCH_META, Store, toWatchState, type WatchRow } from './store';
 import { currentPolicyHash, replaySubjectKey, runAssessment, subjectKeyFor, type EngineContext, type StreamObservation } from './engine';
 import { StreamSupervisor, type StreamDiagnostics } from './stream';
-import { authenticateToken, bucketOf, createSession, networkOf, ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
+import { authenticateToken, bucketOf, createSession, networkOf, principalAudienceFor, ASSESSMENTS_PER_CLIENT_PER_HOUR, ASSESSMENTS_PER_NETWORK_PER_HOUR, ASSESSMENTS_PER_SESSION_PER_HOUR, SESSION_TTL_MS } from './sessions';
 import { API_KEY_ID_RE, SESSION_ID_RE, createApiKey, listApiKeys, type ApiKeyMetadata } from './api-keys';
 import { HOUR, MINUTE, consumeAllInTx, consumeInTx, tryConsume, DAY } from './counters';
 import { BUCKET_SHARE, NETWORK_SHARE } from './budget';
@@ -664,7 +665,7 @@ export class SentinelCore extends DurableObject<Env> {
   }
 
   // ---------- admin ----------
-  async adminKillSwitch(environment: Environment, enabled: boolean): Promise<RpcResult<{ killSwitch: boolean; revoked: number }>> {
+  async adminKillSwitch(environment: Environment, enabled: boolean, rawEnvStopEpoch?: string): Promise<RpcResult<{ killSwitch: boolean; revoked: number }>> {
     return this.call(environment, async () => {
       // One transaction: the switch and the sweep. The sweep revokes EVERY current, unexpired ALLOW receipt (interactive ones
       // included) plus every ACTIVE watch's current receipt; Store.commit refuses any ALLOW while the switch is on, so an
@@ -681,8 +682,12 @@ export class SentinelCore extends DurableObject<Env> {
           // epoch is not moved at all.
           // S2-04: a malformed SENTINEL_DEVNET_STOP_EPOCH makes the epoch read throw; it must never keep the switch from
           // engaging, so the stored value alone is used in that case.
-          const nextDevnetEpoch = devnetStopEpochAfterKillSwitch(() => this.devnetActiveStopEpoch(), this.devnetStoredStopEpoch());
-          if (nextDevnetEpoch !== null) this.db.setMeta('devnet_stop_epoch', String(nextDevnetEpoch));
+          const readActiveEpoch = () => {
+            const envEpoch = parseDevnetStopEpochEnv(rawEnvStopEpoch !== undefined ? rawEnvStopEpoch : this.env.SENTINEL_DEVNET_STOP_EPOCH);
+            return Math.max(envEpoch, this.devnetStoredStopEpoch());
+          };
+          const nextDevnetEpoch = devnetStopEpochAfterKillSwitch(readActiveEpoch, this.devnetStoredStopEpoch());
+          if (nextDevnetEpoch !== null) this.persistDevnetStopEpochMonotonic(nextDevnetEpoch);
         }
         return enabled ? this.store!.killSwitchSweepInTx(now) : 0;
       });
@@ -1165,38 +1170,83 @@ export class SentinelCore extends DurableObject<Env> {
   /** The STOP epoch persisted in this object's storage (0 when none): never throws. */
   private devnetStoredStopEpoch(): number {
     const rawMeta = this.db.getMeta('devnet_stop_epoch');
-    const metaEpoch = rawMeta !== null && /^\d{1,12}$/.test(rawMeta) ? Number(rawMeta) : 0;
+    const metaEpoch = rawMeta !== null && /^\d{1,15}$/.test(rawMeta) ? Number(rawMeta) : 0;
     return Number.isSafeInteger(metaEpoch) && metaEpoch >= 0 ? metaEpoch : 0;
   }
 
-  private devnetActiveStopEpoch(callerStopEpoch = 0): number {
-    const envEpoch = parseDevnetStopEpochEnv(this.env.SENTINEL_DEVNET_STOP_EPOCH);
-    const safeCaller = typeof callerStopEpoch === 'number' && Number.isSafeInteger(callerStopEpoch) && callerStopEpoch >= 0 ? callerStopEpoch : 0;
-    return Math.max(envEpoch, this.devnetStoredStopEpoch(), safeCaller);
+  /** R-04 / R-05: writes `devnet_stop_epoch` only forward and only as a safe integer readable by `devnetStoredStopEpoch`. */
+  private persistDevnetStopEpochMonotonic(nextEpoch: number): void {
+    if (!Number.isSafeInteger(nextEpoch) || nextEpoch < 1) return;
+    if (nextEpoch > this.devnetStoredStopEpoch()) {
+      this.db.setMeta('devnet_stop_epoch', String(nextEpoch));
+    }
   }
 
-  private devnetTxLimits(p: Principal): Limit[] {
-    // S2-02: guest sessions additionally share one hourly ceiling (devnet-tx-limits.ts); API keys keep their own cap.
-    return devnetTxLimitsFor(p, resolveDevnetTxGuestCap(this.env.SENTINEL_DEVNET_TX_GUEST_PER_HOUR));
+  private devnetActiveStopEpoch(envStopEpochOverride?: number): number {
+    const envEpoch =
+      typeof envStopEpochOverride === 'number' && Number.isSafeInteger(envStopEpochOverride) && envStopEpochOverride >= 0
+        ? envStopEpochOverride
+        : parseDevnetStopEpochEnv(this.env.SENTINEL_DEVNET_STOP_EPOCH);
+    return Math.max(envEpoch, this.devnetStoredStopEpoch());
+  }
+
+  private devnetActiveStopEpochBestEffort(envStopEpochOverride?: number): number {
+    const envEpoch =
+      typeof envStopEpochOverride === 'number' && Number.isSafeInteger(envStopEpochOverride) && envStopEpochOverride >= 0
+        ? envStopEpochOverride
+        : parseDevnetStopEpochEnvBestEffort(this.env.SENTINEL_DEVNET_STOP_EPOCH);
+    return Math.max(envEpoch, this.devnetStoredStopEpoch());
+  }
+
+  private devnetTxEntryLimits(p: Principal, envGuestCap?: number): Limit[] {
+    return devnetTxEntryLimitsFor(p, envGuestCap ?? resolveDevnetTxGuestCap(this.env.SENTINEL_DEVNET_TX_GUEST_PER_HOUR));
+  }
+
+  private devnetTxRpcLimits(p: Principal, envGuestCap?: number): Limit[] {
+    return devnetTxRpcLimitsFor(p, envGuestCap ?? resolveDevnetTxGuestCap(this.env.SENTINEL_DEVNET_TX_GUEST_PER_HOUR));
   }
 
   async devnetTxGuardState(
     environment: Environment,
     p: Principal,
-    opts?: { envStopEpoch?: number; envPolicyRevision?: string },
+    opts?: { envStopEpoch?: number; envPolicyRevision?: string; envGuestCap?: number },
   ): Promise<RpcResult<DevnetTxGuardState>> {
     return this.call(environment, () => {
       if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
       if (this.store!.principalRevoked(p.sessionId)) {
         throw new ApiError('UNAUTHORIZED', 'credential was revoked');
       }
-      const refused = this.db.tx(() => consumeAllInTx(this.db, this.devnetTxLimits(p), 1, Date.now(), HOUR));
+      const activeStopEpoch = this.devnetActiveStopEpoch(opts?.envStopEpoch);
+      const refused = this.db.tx(() => {
+        const limitErr = consumeAllInTx(this.db, this.devnetTxEntryLimits(p, opts?.envGuestCap), 1, Date.now(), HOUR);
+        if (limitErr) return limitErr;
+        this.persistDevnetStopEpochMonotonic(activeStopEpoch);
+        return null;
+      });
       if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
       return {
         killSwitchActive: this.killSwitch(),
-        activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
+        activeStopEpoch,
         policyRevision: opts?.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env),
       };
+    });
+  }
+
+  /** R-01: charges the shared guest provider-call ceiling (`rl:devnet_tx:guests`) only right before outbound Devnet RPC. */
+  async devnetTxAdmitRpc(
+    environment: Environment,
+    p: Principal,
+    opts?: { envGuestCap?: number },
+  ): Promise<RpcResult<void>> {
+    return this.call(environment, () => {
+      if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
+      if (this.store!.principalRevoked(p.sessionId)) {
+        throw new ApiError('UNAUTHORIZED', 'credential was revoked');
+      }
+      const rpcLimits = this.devnetTxRpcLimits(p, opts?.envGuestCap);
+      if (rpcLimits.length === 0) return;
+      const refused = this.db.tx(() => consumeAllInTx(this.db, rpcLimits, 1, Date.now(), HOUR));
+      if (refused) throw new ApiError('QUOTA_EXCEEDED', refused.message, 600);
     });
   }
 
@@ -1243,7 +1293,8 @@ export class SentinelCore extends DurableObject<Env> {
       }
       const policyRevision = opts.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env);
       return this.db.tx(() => {
-        const previousStopEpoch = this.devnetActiveStopEpoch(opts.envStopEpoch);
+        // U-02: emergency STOP-epoch sync must succeed even when SENTINEL_DEVNET_STOP_EPOCH is malformed.
+        const previousStopEpoch = this.devnetActiveStopEpochBestEffort(opts.envStopEpoch);
         const killSwitchActive = this.killSwitch();
         if (requested < previousStopEpoch) {
           return {
@@ -1261,9 +1312,7 @@ export class SentinelCore extends DurableObject<Env> {
           throw new ApiError('INVALID_REQUEST', `devnet stopEpoch advance exceeds single-step safety bound (${MAX_DEVNET_STOP_EPOCH_STEP})`);
         }
         if (requested === previousStopEpoch) {
-          if (this.db.getMeta('devnet_stop_epoch') === null && previousStopEpoch > 0) {
-            this.db.setMeta('devnet_stop_epoch', String(previousStopEpoch));
-          }
+          this.persistDevnetStopEpochMonotonic(previousStopEpoch);
           return {
             ok: true,
             stale: false,
@@ -1275,7 +1324,7 @@ export class SentinelCore extends DurableObject<Env> {
             policyRevision,
           };
         }
-        this.db.setMeta('devnet_stop_epoch', String(requested));
+        this.persistDevnetStopEpochMonotonic(requested);
         return {
           ok: true,
           stale: false,
@@ -1294,12 +1343,12 @@ export class SentinelCore extends DurableObject<Env> {
     environment: Environment,
     p: Principal,
     decisionInput: DevnetTxAssessmentDecision,
-    opts?: { envStopEpoch?: number },
+    opts?: { envStopEpoch?: number; envPolicyRevision?: string },
   ): Promise<RpcResult<SignedDevnetTxReceipt>> {
     return this.call(environment, async () => {
       if (environment !== 'live') throw new ApiError('FORBIDDEN', 'devnet tx assessments require live issuer');
-      // S2-01: the revocation, the kill switch and the STOP epoch are read synchronously AFTER the signing key has been
-      // obtained, in the same section that builds the receipt, and once more after the signature (devnet-tx-signing.ts).
+      // S2-01 + R1 + R2 + R-05: revocation, kill switch, STOP epoch and policy revision are read synchronously AFTER
+      // the signing key await and re-checked after signing; signed ALLOW ratchets stored devnet_stop_epoch monotonically.
       return signDevnetTxDecisionGuarded(decisionInput, {
         now: () => Date.now(),
         signingKey: (now) => this.keys!.signingKey(now),
@@ -1307,8 +1356,11 @@ export class SentinelCore extends DurableObject<Env> {
           principalRevoked: this.store!.principalRevoked(p.sessionId),
           killSwitchActive: this.killSwitch(),
           activeStopEpoch: this.devnetActiveStopEpoch(opts?.envStopEpoch),
+          policyRevision: opts?.envPolicyRevision ?? resolveDevnetTxPolicyRevision(this.env),
         }),
         newReceiptId: () => randomId('dtx_', 16),
+        audience: principalAudienceFor(p),
+        onSignedAllow: (ep) => this.db.tx(() => this.persistDevnetStopEpochMonotonic(ep)),
       });
     });
   }

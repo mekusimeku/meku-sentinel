@@ -41,6 +41,8 @@ describe('quota units per assessment', () => {
       else { firstRefusal = { status: r.status, code: r.json?.error?.code }; rpcAtRefusal = seen.length - before; }
     }
     console.log(JSON.stringify({ probe: 'QUOTA-PROBE-01', allowBeforeCap: allow, firstRefusal, rpcCallsSpentByTheRefusedRequest: rpcAtRefusal }));
-    expect(allow).toBeGreaterThan(0);
+    expect(allow).toBe(30);
+    expect(firstRefusal).toEqual({ status: 429, code: 'QUOTA_EXCEEDED' });
+    expect(rpcAtRefusal).toBe(0);
   });
 });

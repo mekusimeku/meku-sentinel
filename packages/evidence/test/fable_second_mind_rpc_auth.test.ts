@@ -597,6 +597,28 @@ describe('D-07 sanitized failure detail and secrecy of the key', () => {
     expect(JSON.stringify(binding)).not.toContain(RPC_KEY);
     expect(Object.values(binding).filter((v) => typeof v === 'string' && v.includes(RPC_KEY))).toHaveLength(0);
     expect(binding.redact(`a ${RPC_KEY} b ${RPC_KEY}`)).toBe('a [REDACTED] b [REDACTED]');
+    // K-03: percent-encoded, base64-encoded, and separator-interleaved echoes are also redacted before sanitization.
+    const pctEncoded = Array.from(new TextEncoder().encode(RPC_KEY), (b) => `%${b.toString(16).padStart(2, '0')}`).join('');
+    const b64Encoded = Buffer.from(RPC_KEY, 'utf8').toString('base64');
+    const sepInterleaved = Array.from(RPC_KEY).join('-');
+    expect(binding.redact(`err=${pctEncoded}`)).toBe('err=[REDACTED]');
+    expect(binding.redact(`err=${b64Encoded}`)).toBe('err=[REDACTED]');
+    expect(binding.redact(`err=${sepInterleaved}`)).toBe('err=[REDACTED]');
+    expect(
+      formatDevnetRpcFailureDetail(
+        {
+          stage: 'GENESIS',
+          method: 'getGenesisHash',
+          note: 'RPC_HTTP_503',
+          host: 'rpc.example',
+          httpStatus: 503,
+          attempts: 1,
+          retryAfter: null,
+          keyHeaderSent: false,
+        },
+        { includeHost: false },
+      ),
+    ).not.toContain('host=');
   });
 
   it('RPC-AUTH-12 nothing is written to the console on success, on failure or on a retried 429', async () => {

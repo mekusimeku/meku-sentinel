@@ -100,18 +100,19 @@ describe('devnet tx assessment limits', () => {
     expect(admit(db, guest(20, 4, 1), cap)).toContain('network');
   });
 
-  it('LIMIT-04 the configured ceiling is parsed strictly; 0 refuses guests but not API keys', () => {
+  it('LIMIT-04 the configured ceiling is parsed strictly; 0 and malformed values fail closed for guests without affecting API keys', () => {
     expect(resolveDevnetTxGuestCap(undefined)).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_DEFAULT);
     expect(resolveDevnetTxGuestCap('')).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_DEFAULT);
+    expect(resolveDevnetTxGuestCap('   ')).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_DEFAULT);
     expect(resolveDevnetTxGuestCap(' 300 ')).toBe(300);
     expect(resolveDevnetTxGuestCap('0')).toBe(0);
     expect(resolveDevnetTxGuestCap('3600')).toBe(3600);
     expect(resolveDevnetTxGuestCap('9999')).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_MAX);
-    // Malformed values never widen the ceiling: they fall back to the conservative default.
-    for (const bad of ['-1', '1e9', '12.5', 'unlimited', '99999', '0x10', '\u0967\u0968', 'Infinity']) {
-      expect(resolveDevnetTxGuestCap(bad)).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_DEFAULT);
+    // R-03: present-but-malformed values fail closed (0), never widening a restrictive setting to 120.
+    for (const bad of ['-1', '1e9', '12.5', 'unlimited', '99999', '0x10', '\u0967\u0968', 'Infinity', '00000', '-0', '0.0', 'off', 'none', 'false']) {
+      expect(resolveDevnetTxGuestCap(bad)).toBe(0);
     }
-    expect(resolveDevnetTxGuestCap(500 as unknown as string)).toBe(DEVNET_TX_GUEST_ASSESSMENTS_PER_HOUR_DEFAULT);
+    expect(resolveDevnetTxGuestCap(500 as unknown as string)).toBe(0);
 
     const db = memoryDb();
     expect(admit(db, guest(1, 1, 1), 0)).toContain('capacity for guest sessions');

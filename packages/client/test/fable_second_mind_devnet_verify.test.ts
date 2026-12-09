@@ -85,10 +85,10 @@ const input = (over: Partial<VerifyDevnetTxReceiptInput> & Pick<VerifyDevnetTxRe
 });
 
 describe('devnet tx pre-sign verifier: boundaries', () => {
-  it('VERIFY-01 a change to any one of the 19 signed fields is refused', async () => {
+  it('VERIFY-01 a change to any one of the 20 signed fields is refused', async () => {
     const s = await signedAllow();
     expect((await verifyDevnetTxReceiptForAction(input({ receipt: s.receipt, signatureBase64: s.signature, publicKeyJwkOrBytes: s.pub }))).proceed).toBe(true);
-    expect(DEVNET_TX_RECEIPT_REQUIRED_KEYS).toHaveLength(19);
+    expect(DEVNET_TX_RECEIPT_REQUIRED_KEYS).toHaveLength(20);
     expect(Object.keys(s.receipt).sort()).toEqual([...DEVNET_TX_RECEIPT_REQUIRED_KEYS].sort());
 
     // A schema-valid replacement value for every field, so the refusal comes from the signature, not from the schema.
@@ -100,6 +100,7 @@ describe('devnet tx pre-sign verifier: boundaries', () => {
       decision: null, // handled in VERIFY-02
       reasonCodes: null, // handled in VERIFY-02
       policyRevision: 'sentinel-devnet-tx-v2',
+      audience: 'other-consumer-v1',
       txMessageSha256: TX_SHA.replace(/^./, TX_SHA[0] === 'a' ? 'b' : 'a'),
       correlationId: 'corr-boundary-02',
       taskId: 'task-boundary-02',
@@ -127,6 +128,7 @@ describe('devnet tx pre-sign verifier: boundaries', () => {
             // Give the tampered value every chance: the verifier is told to expect it.
             expectedStopEpoch: field === 'stopEpoch' ? 4 : 3,
             ...(field === 'policyRevision' ? { expectedPolicyRevision: 'sentinel-devnet-tx-v2' } : {}),
+            ...(field === 'audience' ? { expectedAudience: 'other-consumer-v1' } : {}),
           }),
         );
         expect(res.proceed).toBe(false);

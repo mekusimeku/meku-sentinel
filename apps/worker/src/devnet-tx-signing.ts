@@ -20,6 +20,7 @@ export interface DevnetTxLiveGuard {
   principalRevoked: boolean;
   killSwitchActive: boolean;
   activeStopEpoch: number;
+  policyRevision?: string;
 }
 
 export interface DevnetTxSigningDeps {
@@ -29,6 +30,10 @@ export interface DevnetTxSigningDeps {
   /** SYNCHRONOUS read of the live guard from storage. */
   readLive: () => DevnetTxLiveGuard;
   newReceiptId: () => string;
+  /** R2: authenticated audience label bound into the signed receipt. */
+  audience?: string;
+  /** R-05: synchronous hook invoked when an ALLOW receipt is about to be returned (persists activeStopEpoch floor). */
+  onSignedAllow?: (stopEpoch: number) => void;
 }
 
 const REASON_ORDER: ReadonlyMap<DevnetTxReasonCode, number> = new Map(DEVNET_TX_REASON_CODES.map((c, idx) => [c, idx] as const));
@@ -39,7 +44,7 @@ const REASON_ORDER: ReadonlyMap<DevnetTxReasonCode, number> = new Map(DEVNET_TX_
  */
 export function finalizeDevnetTxDecision(
   base: DevnetTxAssessmentDecision,
-  live: Pick<DevnetTxLiveGuard, 'killSwitchActive' | 'activeStopEpoch'>,
+  live: Pick<DevnetTxLiveGuard, 'killSwitchActive' | 'activeStopEpoch' | 'policyRevision'>,
   nowMs: number,
 ): DevnetTxAssessmentDecision {
   const reasons = new Set<DevnetTxReasonCode>(base.reasonCodes);
@@ -55,6 +60,9 @@ export function finalizeDevnetTxDecision(
   );
   return {
     ...base,
+    ...(typeof live.policyRevision === 'string' && live.policyRevision.length > 0
+      ? { policyRevision: live.policyRevision }
+      : {}),
     decision: base.decision === 'ALLOW' && sortedReasons.length === 0 ? 'ALLOW' : 'DENY',
     reasonCodes: sortedReasons,
     stopEpoch: live.activeStopEpoch,
@@ -103,7 +111,11 @@ export async function signDevnetTxDecisionGuarded(
     const live = deps.readLive();
     if (live.principalRevoked) throw revokedInFlight();
     const finalDecision = finalizeDevnetTxDecision(base, live, now);
-    const receipt = buildDevnetTxReceipt(finalDecision, { receiptId: deps.newReceiptId(), keyId });
+    const receipt = buildDevnetTxReceipt(finalDecision, {
+      receiptId: deps.newReceiptId(),
+      keyId,
+      ...(deps.audience !== undefined ? { audience: deps.audience } : {}),
+    });
     // ---- end of synchronous section ----
 
     const signed = await signDevnetTxReceipt(receipt, key);
@@ -111,7 +123,14 @@ export async function signDevnetTxDecisionGuarded(
 
     const after = deps.readLive();
     if (after.principalRevoked) throw revokedInFlight();
-    if (after.killSwitchActive === false && after.activeStopEpoch === live.activeStopEpoch) return signed;
+    if (
+      after.killSwitchActive === false &&
+      after.activeStopEpoch === live.activeStopEpoch &&
+      (after.policyRevision === undefined || after.policyRevision === live.policyRevision)
+    ) {
+      deps.onSignedAllow?.(signed.receipt.stopEpoch);
+      return signed;
+    }
     // The guard changed while the ALLOW was being signed: drop it and sign what is true now.
   }
   // Unreachable in practice (a changed guard makes the next pass a DENY, which returns above); never release an ALLOW here.

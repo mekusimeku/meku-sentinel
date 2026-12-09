@@ -82,6 +82,10 @@ export interface DevnetTxRouteInput {
   env: Env;
   body: unknown;
   getGuardState: () => Promise<DevnetTxGuardState>;
+  /** R-01: charges the shared guest provider-call ceiling right before outbound RPC (no-op for partner API keys). */
+  admitRpc?: () => Promise<void>;
+  /** R-02: when 'session', omits the configured RPC hostname from `x-sentinel-rpc-failure`. */
+  callerKind?: 'session' | 'api_key';
   signDecision: (decision: DevnetTxAssessmentDecision) => Promise<SignedDevnetTxReceipt>;
   fetchFn?: FetchLike | typeof fetch;
   nowMs?: () => number;
@@ -120,21 +124,36 @@ export function resolveDevnetTxPolicyRevision(env: Pick<Env, 'SENTINEL_DEVNET_TX
 }
 
 /**
- * Parses optional `SENTINEL_DEVNET_STOP_EPOCH` (non-negative safe integer, default 0).
- * Fails closed (503) if explicitly set to a malformed non-empty value.
+ * Parses optional `SENTINEL_DEVNET_STOP_EPOCH` (integer `0..MAX_DEVNET_STOP_EPOCH_VALUE`, default 0).
+ * Fails closed (503) if explicitly set to a malformed non-empty value or above `MAX_DEVNET_STOP_EPOCH_VALUE` (R-04).
  */
 export function parseDevnetStopEpochEnv(raw: string | undefined): number {
-  if (raw === undefined) return 0;
+  if (typeof raw !== 'string') {
+    if (raw === undefined) return 0;
+    throw new ApiError('PROVIDER_UNAVAILABLE', 'invalid devnet stop epoch configuration');
+  }
   const trimmed = raw.trim();
   if (trimmed.length === 0) return 0;
   if (!STOP_EPOCH_RE.test(trimmed)) {
     throw new ApiError('PROVIDER_UNAVAILABLE', 'invalid devnet stop epoch configuration');
   }
   const n = Number(trimmed);
-  if (!Number.isSafeInteger(n) || n < 0) {
+  if (!Number.isSafeInteger(n) || n < 0 || n > MAX_DEVNET_STOP_EPOCH_VALUE) {
     throw new ApiError('PROVIDER_UNAVAILABLE', 'invalid devnet stop epoch configuration');
   }
   return n;
+}
+
+/**
+ * U-02: safe parser for emergency STOP-epoch sync and kill-switch paths that must never fail with 503 when
+ * `SENTINEL_DEVNET_STOP_EPOCH` is malformed (returns 0 so the stored epoch floor governs cleanly).
+ */
+export function parseDevnetStopEpochEnvBestEffort(raw: string | undefined): number {
+  try {
+    return parseDevnetStopEpochEnv(raw);
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -258,6 +277,10 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
   }
 
   // 4. Live devnet RPC genesis hash verification + unsigned tx simulation (ZERO broadcast, ZERO CoinGecko).
+  // R-01: charge the shared guest provider-call ceiling ONLY now, after kill-switch, URL, and pre-check exits passed.
+  if (input.admitRpc) {
+    await input.admitRpc();
+  }
   const rpcRes = await verifyDevnetGenesisAndSimulateTx({
     rpcUrl: urlCheck.url,
     serializedMessageBase64: request.serializedMessageBase64,
@@ -271,7 +294,10 @@ export async function handleDevnetTxAssessmentRoute(input: DevnetTxRouteInput): 
     rpcApiKeyHeader: input.env.SOLANA_DEVNET_RPC_API_KEY_HEADER,
     sleepFn: input.rpcSleepFn,
   });
-  const rpcFailureNote = rpcRes.rpcFailure ? formatDevnetRpcFailureDetail(rpcRes.rpcFailure) : null;
+  // R-02: guest sessions receive diagnostic status/method/stage without the configured provider hostname.
+  const rpcFailureNote = rpcRes.rpcFailure
+    ? formatDevnetRpcFailureDetail(rpcRes.rpcFailure, { includeHost: input.callerKind !== 'session' })
+    : null;
 
   const observedGenesisHash = rpcRes.observedGenesisHash ?? '';
   const clusterRejected = rpcRes.errorCode === 'NON_DEVNET_CLUSTER_FORBIDDEN';

@@ -30,8 +30,11 @@ export const SENTINEL_DEVNET_TX_RECEIPT_DOMAIN = 'meku.sentinel.devnet_tx_assess
 
 const ED25519 = { name: 'Ed25519' } as const;
 const POLICY_REVISION_RE = /^[A-Za-z0-9._:/+-]{1,128}$/;
+const AUDIENCE_RE = /^[\x21-\x7e]{1,128}$/;
 const REASON_CODE_SET: ReadonlySet<string> = new Set(DEVNET_TX_REASON_CODES);
 const MAX_RECEIPT_JSON_CHARS = 16 * 1024;
+
+export const DEFAULT_DEVNET_TX_AUDIENCE = 'sentinel-consumer-v1' as const;
 
 export const DEVNET_TX_RECEIPT_REQUIRED_KEYS = [
   'receiptId',
@@ -41,6 +44,7 @@ export const DEVNET_TX_RECEIPT_REQUIRED_KEYS = [
   'decision',
   'reasonCodes',
   'policyRevision',
+  'audience',
   'txMessageSha256',
   'correlationId',
   'taskId',
@@ -63,6 +67,7 @@ export interface DevnetTxAssessmentReceipt {
   decision: 'ALLOW' | 'DENY';
   reasonCodes: DevnetTxReasonCode[];
   policyRevision: string;
+  audience: string;
   txMessageSha256: string;
   correlationId: string;
   taskId: string;
@@ -102,6 +107,7 @@ function cloneCleanReceipt(r: DevnetTxAssessmentReceipt): DevnetTxAssessmentRece
     decision: r.decision,
     reasonCodes: [...r.reasonCodes],
     policyRevision: r.policyRevision,
+    audience: r.audience,
     txMessageSha256: r.txMessageSha256,
     correlationId: r.correlationId,
     taskId: r.taskId,
@@ -163,6 +169,9 @@ export function validateDevnetTxReceipt(input: unknown): Result<DevnetTxAssessme
   if ('policyRevision' in input && (typeof input.policyRevision !== 'string' || !POLICY_REVISION_RE.test(input.policyRevision))) {
     errors.push('policyRevision must match ^[A-Za-z0-9._:/+-]{1,128}$');
   }
+  if ('audience' in input && (typeof input.audience !== 'string' || !AUDIENCE_RE.test(input.audience))) {
+    errors.push('audience must match ^[\\x21-\\x7e]{1,128}$');
+  }
   if ('txMessageSha256' in input && (typeof input.txMessageSha256 !== 'string' || !HASH_RE.test(input.txMessageSha256))) {
     errors.push('txMessageSha256 must be 64 lowercase hex characters');
   }
@@ -216,10 +225,10 @@ export function validateDevnetTxReceipt(input: unknown): Result<DevnetTxAssessme
   return { ok: true, value: cloneCleanReceipt(input as unknown as DevnetTxAssessmentReceipt) };
 }
 
-/** Builds a validated 19-field DevnetTxAssessmentReceipt from a deterministic policy decision. */
+/** Builds a validated 20-field DevnetTxAssessmentReceipt from a deterministic policy decision. */
 export function buildDevnetTxReceipt(
   decision: DevnetTxAssessmentDecision,
-  opts: { receiptId: string; keyId: string },
+  opts: { receiptId: string; keyId: string; audience?: string },
 ): DevnetTxAssessmentReceipt {
   if (!isPlainObject(decision) || !isPlainObject(opts)) {
     throw new TypeError('decision and opts objects are required');
@@ -232,6 +241,7 @@ export function buildDevnetTxReceipt(
     decision: decision.decision,
     reasonCodes: Array.isArray(decision.reasonCodes) ? [...decision.reasonCodes] : ([] as DevnetTxReasonCode[]),
     policyRevision: decision.policyRevision,
+    audience: opts.audience === undefined ? DEFAULT_DEVNET_TX_AUDIENCE : opts.audience,
     txMessageSha256: decision.txMessageSha256,
     correlationId: decision.correlationId,
     taskId: decision.taskId,

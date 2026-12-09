@@ -23,6 +23,19 @@ export const SESSION_ROW_RETENTION_MS = 24 * HOUR;
 const TOKEN_RE = /^sntl_[A-Za-z0-9_-]{43}$/;
 const BUCKET_RE = /^[0-9a-f]{32}$/;
 const KEY_BUCKET_RE = /^key:key_[0-9a-f]{40}$/;
+export const GUEST_SESSION_AUDIENCE = 'sentinel-guest-session' as const;
+
+/** Normalizes a partner API key label (`1..64` printable ASCII) into a receipt-safe audience token (`^[\x21-\x7e]{1,128}$`). */
+export function normalizeApiKeyAudience(rawLabel: string | null | undefined, fallbackId: string): string {
+  const cleaned = typeof rawLabel === 'string' ? rawLabel.trim().replace(/\s+/g, '-') : '';
+  if (cleaned.length > 0 && /^[\x21-\x7e]{1,128}$/.test(cleaned)) return cleaned;
+  return `api-key:${fallbackId}`;
+}
+
+export function principalAudienceFor(p: Principal): string {
+  if (typeof p.audience === 'string' && /^[\x21-\x7e]{1,128}$/.test(p.audience)) return p.audience;
+  return p.kind === 'session' ? GUEST_SESSION_AUDIENCE : `api-key:${p.sessionId}`;
+}
 
 export function newSessionToken(): string {
   const b = new Uint8Array(32);
@@ -143,15 +156,15 @@ export async function authenticateToken(db: Db, token: string | null, now: numbe
     const id = await sessionIdFor(token);
     const r = db.first<{ expires_at: number; revoked: number; ip_hash: string; net_hash: string | null }>('SELECT expires_at, revoked, ip_hash, net_hash FROM sessions WHERE id = ?', id);
     if (!r || r.revoked || r.expires_at <= now) return null;
-    const p: Principal = { kind: 'session', sessionId: id };
+    const p: Principal = { kind: 'session', sessionId: id, audience: GUEST_SESSION_AUDIENCE };
     if (BUCKET_RE.test(r.ip_hash)) p.bucket = r.ip_hash;
     if (typeof r.net_hash === 'string' && BUCKET_RE.test(r.net_hash)) p.network = r.net_hash;
     return p;
   }
   if (API_KEY_TOKEN_RE.test(token)) {
     const id = await apiKeyIdFor(token);
-    const r = db.first<{ scope: string; expires_at: number | null; revoked_at: number | null; assessments_per_hour: number; max_watches: number }>(
-      'SELECT scope, expires_at, revoked_at, assessments_per_hour, max_watches FROM api_keys WHERE id = ?', id);
+    const r = db.first<{ label: string; scope: string; expires_at: number | null; revoked_at: number | null; assessments_per_hour: number; max_watches: number }>(
+      'SELECT label, scope, expires_at, revoked_at, assessments_per_hour, max_watches FROM api_keys WHERE id = ?', id);
     if (!r || r.revoked_at !== null || (r.expires_at !== null && r.expires_at <= now)) return null;
     const bucket = `key:${id}`;
     return {
@@ -160,6 +173,7 @@ export async function authenticateToken(db: Db, token: string | null, now: numbe
       bucket,
       network: bucket,
       scope: r.scope === 'assess' ? 'assess' : 'full',
+      audience: normalizeApiKeyAudience(r.label, id),
       limits: { assessmentsPerHour: r.assessments_per_hour, maxWatches: r.max_watches },
     };
   }
