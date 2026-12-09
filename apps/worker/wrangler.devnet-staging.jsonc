@@ -29,7 +29,9 @@
     "SENTINEL_LIVE_ENABLED": "false",
     "SENTINEL_ACCESS_ENDS_AT": "none",
     "COINGECKO_WS_ENABLED": "false",
-    "SOLANA_DEVNET_RPC_URL": "https://solana-devnet.gateway.tatum.io",
+    "SOLANA_DEVNET_RPC_URL": "https://solana-devnet.api.onfinality.io/public",
+    "SOLANA_DEVNET_RPC_URLS": "https://solana-devnet.api.onfinality.io/public,https://solana-devnet.gateway.tatum.io",
+    "SENTINEL_DEVNET_GENESIS_CACHE_TTL_MS": "300000",
     "SENTINEL_DEVNET_TX_POLICY_REVISION": "sentinel-devnet-tx-v1",
     "SENTINEL_DEVNET_STOP_EPOCH": "1",
     "BUILD_SHA": "9a77837e6c740c18a8f2f23441bd7ebcebd87b84"

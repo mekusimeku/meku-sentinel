@@ -29,8 +29,12 @@ export interface Env {
   COINGECKO_API_KEY?: string;
   SENTINEL_SIGNING_KEY?: string; // optional private JWK JSON for the live issuer
   SENTINEL_ADMIN_TOKEN?: string;
-  // additive (Operation Eternal WS-3A): Solana devnet serialized tx assessment config (strictly isolated from mainnet)
+  // additive (Operation Eternal WS-3A / V35): Solana devnet serialized tx assessment config (strictly isolated from mainnet)
   SOLANA_DEVNET_RPC_URL?: string;
+  /** Optional comma-separated ordered list of Solana Devnet HTTPS RPC endpoints for multi-provider failover (strictly Devnet-only). */
+  SOLANA_DEVNET_RPC_URLS?: string;
+  /** Optional bounded per-URL verified Devnet genesis cache TTL in ms (0..300000; default 0 uncached). */
+  SENTINEL_DEVNET_GENESIS_CACHE_TTL_MS?: string;
   SENTINEL_DEVNET_TX_POLICY_REVISION?: string;
   SENTINEL_DEVNET_STOP_EPOCH?: string;
   /** Least-privilege bearer secret (`sntsync_<43 base64url>`) for monotonic devnet STOP-epoch sync from NEURA #2500. */
